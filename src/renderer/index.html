@@ -21,7 +21,7 @@
         </div>
         <div>
           <div class="brand-title">PDF Studio Pro</div>
-          <div class="brand-sub">Suite PDF Offline &bull; v2.0</div>
+          <div class="brand-sub">Suite PDF Offline</div>
         </div>
       </div>
 
@@ -1451,29 +1451,28 @@
     </div>
   </div>
 
-  <!-- Auto-Update Center Modal -->
+  <!-- Auto-Update Center Modal (Zero Manual Config) -->
   <div class="modal-backdrop" id="updater-modal" role="dialog" aria-modal="true">
-    <div class="modal" style="max-width: 600px;">
+    <div class="modal" style="max-width: 480px;">
       <div class="modal-header">
-        <h2 class="modal-title">Pembaruan Aplikasi (Auto-Update)</h2>
+        <h2 class="modal-title">Pembaruan Aplikasi</h2>
         <button class="btn btn-ghost btn-icon" id="btn-close-updater-modal" type="button">&times;</button>
       </div>
-      <div style="padding: 18px 20px; display:flex; flex-direction:column; gap:14px; overflow-y:auto;">
-        <!-- Status Card -->
+      <div style="padding: 18px 20px; display:flex; flex-direction:column; gap:14px;">
         <div class="card form-stack" style="background: var(--bg-subtle);">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
             <div>
               <div style="font-size:12px; color:var(--text-muted);">Versi Terpasang</div>
-              <div class="meta-mono" id="upd-current-version" style="font-size:17px; font-weight:800;">v2.0.0</div>
+              <div class="meta-mono" id="upd-current-version" style="font-size:18px; font-weight:800;">v2.0.1</div>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm" id="btn-upd-check" type="button">Periksa Pembaruan</button>
               <button class="btn btn-success btn-sm hidden" id="btn-upd-download" type="button">Unduh Pembaruan</button>
-              <button class="btn btn-success btn-sm hidden" id="btn-upd-install" type="button">Restart &amp; Pasang Sekarang</button>
+              <button class="btn btn-success btn-sm hidden" id="btn-upd-install" type="button">Restart &amp; Pasang</button>
             </div>
           </div>
 
-          <div id="upd-status-msg" style="font-size:13px; color:var(--text-secondary);">Siap memeriksa pembaruan.</div>
+          <div id="upd-status-msg" style="font-size:13px; color:var(--text-secondary);">Pembaruan berjalan otomatis saat versi terbaru tersedia.</div>
 
           <div id="upd-progress-wrap" class="hidden" style="display:flex; flex-direction:column; gap:5px;">
             <div class="progress-text">
@@ -1484,57 +1483,10 @@
           </div>
         </div>
 
-        <!-- Update Source Config -->
-        <div class="card form-stack">
-          <div class="card-label"><span>Pengaturan Sumber Pembaruan</span></div>
-          <div class="field">
-            <label for="upd-provider">Sumber Server / Metode Pembaruan</label>
-            <select id="upd-provider" class="select">
-              <option value="none">Belum Diatur (Manual / Offline Saja)</option>
-              <option value="github">GitHub Releases (Otomatis &amp; Gratis)</option>
-              <option value="generic">URL Server / Hosting Sendiri (HTTPS/HTTP)</option>
-              <option value="local">Folder Lokal / Jaringan LAN Kantor (Offline)</option>
-            </select>
-          </div>
-
-          <div class="field-row hidden" id="upd-fields-github">
-            <div class="field">
-              <label for="upd-gh-owner">Username / Org GitHub</label>
-              <input type="text" id="upd-gh-owner" class="input" placeholder="contoh: nama-anda" />
-            </div>
-            <div class="field">
-              <label for="upd-gh-repo">Nama Repositori</label>
-              <input type="text" id="upd-gh-repo" class="input" placeholder="contoh: pdf-studio-pro" />
-            </div>
-          </div>
-
-          <div class="field hidden" id="upd-fields-generic">
-            <label for="upd-generic-url">URL Folder Update (berisi latest.yml &amp; Setup .exe)</label>
-            <input type="text" id="upd-generic-url" class="input mono" placeholder="https://domain-anda.com/updates/pdf-studio-pro" />
-          </div>
-
-          <div class="field hidden" id="upd-fields-local">
-            <label for="upd-local-folder">Path Folder Lokal / Share LAN (berisi latest.yml &amp; Setup .exe)</label>
-            <div style="display:flex; gap:8px;">
-              <input type="text" id="upd-local-folder" class="input mono" placeholder="Contoh: \\SERVER\Updates\PDFStudioPro atau D:\Updates" />
-              <button class="btn btn-sm" id="btn-upd-pick-folder" type="button">Pilih...</button>
-            </div>
-          </div>
-
-          <label class="check-toggle">
-            <input type="checkbox" id="upd-auto-startup" checked />
-            Periksa pembaruan otomatis saat aplikasi dibuka
-          </label>
-
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px;">
-            <button class="btn btn-sm" id="btn-upd-manual-exe" type="button">Pasang dari File .exe...</button>
-            <button class="btn btn-primary btn-sm" id="btn-upd-save-config" type="button">Simpan Pengaturan</button>
-          </div>
-        </div>
-
-        <div style="font-size:11.5px; color:var(--text-muted); line-height:1.5;">
-          <strong>Cara merilis versi baru:</strong> Naikkan nomor <code>"version"</code> di <code>package.json</code> (mis. <code>2.1.0</code>), jalankan <code>npm.cmd run build:installer</code>, lalu unggah 3 file dari folder <code>dist\</code> (<code>PDF-Studio-Pro-Setup-*.exe</code>, <code>.blockmap</code>, dan <code>latest.yml</code>) ke GitHub Releases, server Anda, atau folder LAN.
-        </div>
+        <label class="check-toggle">
+          <input type="checkbox" id="upd-auto-startup" checked />
+          Periksa pembaruan secara otomatis saat aplikasi dibuka
+        </label>
       </div>
     </div>
   </div>

@@ -591,17 +591,10 @@
     }
   });
 
-  // ==================== AUTO-UPDATER MODAL CONTROLLER ====================
-  function syncUpdaterProviderFields() {
-    const prov = $('upd-provider').value;
-    $('upd-fields-github').classList.toggle('hidden', prov !== 'github');
-    $('upd-fields-generic').classList.toggle('hidden', prov !== 'generic');
-    $('upd-fields-local').classList.toggle('hidden', prov !== 'local');
-  }
-
+  // ==================== AUTO-UPDATER MODAL CONTROLLER (ZERO MANUAL CONFIG) ====================
   function renderUpdaterStatus(st) {
     if (!st) return;
-    $('upd-current-version').textContent = `v${st.currentVersion || '2.0.0'}`;
+    $('upd-current-version').textContent = `v${st.currentVersion || '2.0.1'}`;
     const msgEl = $('upd-status-msg');
     msgEl.textContent = st.message || '';
     msgEl.style.color =
@@ -672,13 +665,7 @@
   async function openUpdaterModal() {
     const st = await window.pdfApi.updaterGetState();
     const cfg = st.config || {};
-    $('upd-provider').value = cfg.provider || 'none';
-    $('upd-gh-owner').value = cfg.githubOwner || '';
-    $('upd-gh-repo').value = cfg.githubRepo || '';
-    $('upd-generic-url').value = cfg.genericUrl || '';
-    $('upd-local-folder').value = cfg.localFolder || '';
     $('upd-auto-startup').checked = cfg.autoCheckOnStartup !== false;
-    syncUpdaterProviderFields();
     renderUpdaterStatus(st);
     $('updater-modal').classList.add('open');
   }
@@ -689,37 +676,13 @@
     if (e.target === $('updater-modal')) $('updater-modal').classList.remove('open');
   });
 
-  $('upd-provider')?.addEventListener('change', syncUpdaterProviderFields);
-  $('btn-upd-pick-folder')?.addEventListener('click', async () => {
-    const dir = await window.pdfApi.pickOutputFolder();
-    if (dir) $('upd-local-folder').value = dir;
-  });
-
-  $('btn-upd-save-config')?.addEventListener('click', async () => {
-    const res = await window.pdfApi.updaterSaveConfig({
-      provider: $('upd-provider').value,
-      githubOwner: $('upd-gh-owner').value,
-      githubRepo: $('upd-gh-repo').value,
-      genericUrl: $('upd-generic-url').value,
-      localFolder: $('upd-local-folder').value,
-      autoCheckOnStartup: $('upd-auto-startup').checked,
-    });
-    if (res.ok) {
-      showToast('Pengaturan pembaruan disimpan!', 'success');
-    }
+  $('upd-auto-startup')?.addEventListener('change', async (e) => {
+    await window.pdfApi.updaterSaveConfig({ autoCheckOnStartup: e.target.checked });
+    showToast(e.target.checked ? 'Cek pembaruan otomatis diaktifkan.' : 'Cek pembaruan otomatis dimatikan.', 'info');
   });
 
   $('btn-upd-check')?.addEventListener('click', async () => {
     reader.updateBannerDismissed = false;
-    // Save current form config automatically before checking so user never forgets!
-    await window.pdfApi.updaterSaveConfig({
-      provider: $('upd-provider').value,
-      githubOwner: $('upd-gh-owner').value,
-      githubRepo: $('upd-gh-repo').value,
-      genericUrl: $('upd-generic-url').value,
-      localFolder: $('upd-local-folder').value,
-      autoCheckOnStartup: $('upd-auto-startup').checked,
-    });
     await window.pdfApi.updaterCheck();
   });
 
@@ -730,13 +693,6 @@
   $('btn-upd-install')?.addEventListener('click', async () => {
     const res = await window.pdfApi.updaterInstall();
     if (!res.ok) showToast(res.error || 'Gagal menjalankan pemasangan pembaruan.', 'error');
-  });
-
-  $('btn-upd-manual-exe')?.addEventListener('click', async () => {
-    const exePath = await window.pdfApi.pickInstallerExe();
-    if (!exePath) return;
-    showToast('Menjalankan installer pembaruan...', 'info');
-    await window.pdfApi.updaterInstall(exePath);
   });
 
   window.pdfApi.onUpdaterStatus((st) => {

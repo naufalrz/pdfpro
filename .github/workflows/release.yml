@@ -27,10 +27,23 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Run automated test suite (36 tests)
+      - name: Run automated test suite
         run: npm test
 
-      - name: Build NSIS Installer & Publish to GitHub Releases
+      - name: Build Windows NSIS Installer & Update Metadata
+        run: npx electron-builder --win nsis --publish never
+
+      - name: Publish Single Atomic GitHub Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win nsis --publish always
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$($pkg.version)" }
+          gh release delete $tag --yes 2>$null
+          gh release create $tag `
+            "dist/PDF-Studio-Pro-Setup.exe" `
+            "dist/PDF-Studio-Pro-Setup.exe.blockmap" `
+            "dist/latest.yml" `
+            --title "PDF Studio Pro $tag" `
+            --generate-notes

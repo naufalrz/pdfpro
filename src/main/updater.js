@@ -119,10 +119,13 @@ function checkLocalFolderUpdate(folderPath, currentVersion) {
 // ============================================================================
 // RUNTIME ELECTRON AUTO-UPDATER CONTROLLER
 // ============================================================================
+const FIXED_GITHUB_OWNER = 'naufalrz';
+const FIXED_GITHUB_REPO = 'pdfpro';
+
 const DEFAULT_CONFIG = {
   provider: 'github',
-  githubOwner: 'naufalrz',
-  githubRepo: 'pdfpro',
+  githubOwner: FIXED_GITHUB_OWNER,
+  githubRepo: FIXED_GITHUB_REPO,
   genericUrl: '',
   localFolder: '',
   autoCheckOnStartup: true,
@@ -196,7 +199,10 @@ function createUpdaterController(electronApp, getMainWindow) {
     try {
       if (fs.existsSync(configPath)) {
         const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        return { ...DEFAULT_CONFIG, ...parsed };
+        return {
+          ...DEFAULT_CONFIG,
+          autoCheckOnStartup: parsed.autoCheckOnStartup !== false,
+        };
       }
     } catch {
       // ignore corrupted config
@@ -207,20 +213,10 @@ function createUpdaterController(electronApp, getMainWindow) {
   function saveConfig(next) {
     config = {
       ...DEFAULT_CONFIG,
-      provider: ['none', 'github', 'generic', 'local'].includes(next.provider) ? next.provider : 'none',
-      githubOwner: String(next.githubOwner || '').trim(),
-      githubRepo: String(next.githubRepo || '').trim(),
-      genericUrl: String(next.genericUrl || '').trim().replace(/\/+$/, ''),
-      localFolder: String(next.localFolder || '').trim(),
-      autoCheckOnStartup: Boolean(next.autoCheckOnStartup),
+      autoCheckOnStartup: next.autoCheckOnStartup !== false,
     };
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
-    emitStatus({
-      state: 'idle',
-      source: config.provider,
-      message: 'Pengaturan pembaruan berhasil disimpan.',
-    });
     return { ok: true, config };
   }
 
@@ -283,10 +279,13 @@ function createUpdaterController(electronApp, getMainWindow) {
         });
       });
       autoUpdater.on('error', (err) => {
-        const raw = String(err?.message || err || 'Gagal memeriksa pembaruan.');
-        const friendly = /ENOTFOUND|ECONNREFUSED|ERR_INTERNET_DISCONNECTED|net::/i.test(raw)
-          ? 'Tidak dapat terhubung ke server pembaruan. Pastikan koneksi internet/jaringan aktif dan alamat sumber sudah benar.'
-          : raw;
+        const raw = String(err?.message || err || '');
+        let friendly = 'Gagal memeriksa pembaruan sementara waktu. Silakan coba beberapa saat lagi.';
+        if (/ENOTFOUND|ECONNREFUSED|ERR_INTERNET_DISCONNECTED|ETIMEDOUT|net::/i.test(raw)) {
+          friendly = 'Tidak dapat terhubung ke internet. Pastikan koneksi aktif lalu coba lagi.';
+        } else if (/404|Cannot find latest\.yml|No published versions/i.test(raw)) {
+          friendly = `Belum ada pembaruan baru yang siap diunduh (versi Anda saat ini v${currentVersion}).`;
+        }
         emitStatus({ state: 'error', message: friendly });
       });
     }
@@ -294,59 +293,27 @@ function createUpdaterController(electronApp, getMainWindow) {
   }
 
   async function checkForUpdates({ silent = false } = {}) {
-    if (config.provider === 'none') {
-      if (!silent) {
-        emitStatus({
-          state: 'unconfigured',
-          message: 'Sumber pembaruan belum diatur. Pilih GitHub Releases, URL Server, atau Folder Lokal/LAN di bawah ini.',
-        });
-      }
-      return { ok: false, state: 'unconfigured' };
-    }
-
-    if (config.provider === 'local') {
-      emitStatus({ state: 'checking', source: 'local', message: 'Memeriksa folder pembaruan lokal/LAN...' });
-      const res = checkLocalFolderUpdate(config.localFolder, currentVersion);
-      emitStatus(res);
-      return res;
-    }
-
-    // Online providers (GitHub Releases / Generic HTTP URL)
     if (!electronApp.isPackaged) {
-      const msg =
-        'Auto-update online aktif saat aplikasi dijalankan dari hasil instalasi (PDF Studio Pro Setup .exe). Untuk mengetes di mode pengembangan, gunakan mode Folder Lokal/LAN.';
-      if (!silent) emitStatus({ state: 'error', message: msg });
-      return { ok: false, state: 'error', message: msg };
+      const msg = `Versi pengembangan v${currentVersion}. Pembaruan otomatis berjalan penuh pada versi terinstal (PDF Studio Pro Setup.exe).`;
+      if (!silent) emitStatus({ state: 'not-available', message: msg });
+      return { ok: true, state: 'not-available', message: msg };
     }
 
     try {
       const updater = ensureElectronUpdater();
-      if (config.provider === 'github') {
-        if (!config.githubOwner || !config.githubRepo) {
-          emitStatus({ state: 'error', message: 'Isi Nama Pemilik (Owner) dan Nama Repositori GitHub terlebih dahulu.' });
-          return { ok: false, state: 'error' };
-        }
-        updater.setFeedURL({
-          provider: 'github',
-          owner: config.githubOwner,
-          repo: config.githubRepo,
-        });
-      } else if (config.provider === 'generic') {
-        if (!/^https?:\/\//i.test(config.genericUrl)) {
-          emitStatus({ state: 'error', message: 'URL Server harus diawali https:// atau http://.' });
-          return { ok: false, state: 'error' };
-        }
-        updater.setFeedURL({
-          provider: 'generic',
-          url: config.genericUrl,
-        });
-      }
+      updater.setFeedURL({
+        provider: 'github',
+        owner: FIXED_GITHUB_OWNER,
+        repo: FIXED_GITHUB_REPO,
+      });
 
       await updater.checkForUpdates();
       return { ok: true, state: state.state };
     } catch (err) {
-      emitStatus({ state: 'error', message: err?.message || 'Gagal memeriksa pembaruan.' });
-      return { ok: false, state: 'error', message: err?.message };
+      if (!silent) {
+        emitStatus({ state: 'error', message: 'Tidak dapat memeriksa pembaruan saat ini. Pastikan koneksi internet aktif.' });
+      }
+      return { ok: false, state: 'error' };
     }
   }
 
