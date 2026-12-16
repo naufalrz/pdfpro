@@ -1,77 +1,60 @@
-# PDF Studio Pro Desktop
+# PDF Studio Pro
 
-Aplikasi desktop Windows (Electron + MuPDF WebAssembly) dengan **12 alat PDF lengkap setara Adobe Acrobat Pro**, berjalan **100% offline** di komputer Anda tanpa mengirim dokumen ke internet.
+**Aplikasi PDF Desktop Windows Lengkap, Cepat, & 100% Offline**
 
-## Daftar Lengkap 12 Alat PDF Studio Pro
+PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — mencakup pembaca PDF multi-tab, editor visual interaktif, konverter Office (Word, Excel, HTML, Gambar), penghapus password & proteksi, redaksi permanen, tanda tangan, hingga pengelola halaman — semuanya berjalan langsung di komputer Anda tanpa mengunggah file ke internet.
 
-### Keamanan & Privasi
-1. **Buka Kunci PDF (Batch & ZIP)**: Hapus password buka (*User Password*) dan hapus batasan izin (*Owner Password*: cetak, salin, edit) otomatis tanpa password untuk satu maupun banyak file sekaligus, dengan pilihan simpan ke folder asal (`_unlocked.pdf`), folder tujuan, atau arsip `.zip`.
-2. **Proteksi & Enkripsi PDF**: Kunci dokumen dengan standar `AES-256` (PDF 2.0), `AES-128`, atau `RC4-128`, lengkap dengan pengaturan password buka, password owner, dan 8 izin granular.
-3. **Sensor / Redaksi Permanen**: Cari kata sensitif atau gunakan **Mode Regex** (dengan preset cepat Email, No. HP Indonesia, NIK 16 Digit, dan Kartu/Rekening), lalu hitamkan dan hapus teks aslinya **secara permanen** dari aliran data PDF sehingga tidak dapat disalin lagi.
-4. **Cek & Verifikasi Keamanan 6-Poin**: Audit struktur PDF, password buka, kamus `/Encrypt`, matriks izin, keterbacaan halaman, serta pratinjau dokumen.
+---
 
-### Organisasi Halaman
-5. **Gabung PDF (Merge)**: Satukan banyak file PDF, atur urutan naik/turun, dan pilih rentang halaman opsional per file (mis. `1-3, 5`).
-6. **Pisah & Ekstrak Halaman (Split)**: Pecah PDF setiap `N` halaman, pisahkan per rentang (`1-3; 4-6; 7-end`), atau ekstrak halaman tertentu ke folder maupun arsip `.zip`.
-7. **Atur Halaman Visual (Organize Pages)**: Tampilan grid thumbnail seluruh halaman untuk memutar (`±90°`), menggeser urutan, menduplikat, membalik urutan, atau menghapus halaman sebelum disimpan.
+## Fitur Utama
 
-### Optimasi & Konversi
-8. **Kompres & Optimasi PDF**: 3 tingkat kompresi (*Lossless 100%*, *Seimbang 144 DPI*, dan *Maksimal 96 DPI*) lengkap dengan statistik ukuran sebelum vs sesudah serta persentase penghematan.
-9. **Konversi Dokumen Lengkap (Office, Web, Gambar, Teks)**:
-   - **PDF → Word (`.docx`)**: Mode teks/format dapat diedit (paragraf, judul, tebal/miring) atau mode tata letak presisi untuk PDF scan.
-   - **PDF → Excel (`.xlsx`)**: Deteksi otomatis koordinat baris & kolom per halaman ke sheet terpisah dengan format angka otomatis.
-   - **PDF → HTML (`.html`)**: Halaman web mandiri siap buka atau cetak.
-   - **Word (`.docx`) / Excel (`.xlsx`, `.csv`) / HTML / TXT → PDF**: Konversi dokumen Office dan web menjadi PDF vektor tajam 100% offline.
-   - **PDF → Gambar (PNG / JPG)**: Ekspor hingga `300 DPI` ke folder atau `.zip`.
-   - **Gambar → PDF**: Gabungkan banyak gambar menjadi PDF dengan pilihan A4/Letter/Otomatis, orientasi, dan margin.
-   - **Ekstrak Teks (`.TXT`)**: Ekstrak teks terstruktur per halaman dengan tombol Salin & Simpan `.txt`.
+### Pembaca PDF Multi-Tab
+- **Buka Banyak PDF dalam Tab**: Buka beberapa dokumen sekaligus dalam satu jendela, termasuk saat klik dua kali file `.pdf` dari Windows Explorer.
+- **Panel Thumbnail & Daftar Isi (Bookmarks)**: Navigasi cepat antar halaman dan bab dokumen.
+- **Pencarian Teks (`Ctrl+F`)**: Cari kata lintas halaman dengan sorotan otomatis pada posisi kecocokan.
+- **Cetak Native Windows (`Ctrl+P`)**: Cetak langsung ke printer fisik maupun PDF virtual.
+- **Kontrol Tampilan**: Zoom (`Ctrl+Scroll`), putar halaman (`Ctrl+R`), layar penuh (`F11`), serta integrasi **Aplikasi Default `.pdf` Windows**.
 
-### Edit & Penandatanganan
-10. **Edit PDF Interaktif (Visual Editor)**:
-    - Tambah teks bebas langsung di halaman (pilihan font, ukuran, warna, tebal/miring, latar putih untuk menimpa teks lama) + **Cari & Ganti Teks Otomatis** di seluruh PDF.
-    - **Whiteout** (tutup teks/bagian lama), **Stabilo / Highlight** transparan, **Bentuk** (kotak, lingkaran, garis, panah), **Pena Bebas**, **Sisip Gambar/Logo**, dan **Stempel Cepat** (`DISETUJUI`, `LUNAS`, `RAHASIA`, `DRAFT`, `DITOLAK`, `SELESAI`).
-    - Mendukung pilih/geser/ubah ukuran objek, Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), zoom, multi-halaman, dan simpan permanen sebagai vektor PDF.
-11. **Watermark & Nomor Halaman**: Cap teks transparan (tengah, atas, bawah, atau pola berulang/tile) dan penomoran halaman 6 posisi dengan **pratinjau langsung**.
-12. **Tanda Tangan PDF (Fill & Sign)**: Gambar tanda tangan di pad interaktif (pilihan tinta Hitam/Biru/Merah) atau unggah file PNG tanda tangan, tambahkan keterangan/tanggal, lalu klik langsung di halaman PDF untuk menempatkannya.
-13. **Edit & Sanitasi Metadata**: Perbarui judul, penulis, subjek, kata kunci, pembuat, dan produser — atau hapus seluruh metadata & XMP tersembunyi dalam satu klik.
+### Keamanan & Privasi Dokumen
+- **Buka Kunci PDF (Tunggal & Batch)**: Hapus password buka (*User Password*) dan hilangkan batasan izin (*Owner Password*: cetak, salin, edit) secara otomatis tanpa perlu password buka. Mendukung proses banyak file sekaligus ke folder tujuan maupun arsip `.zip`.
+- **Proteksi & Enkripsi PDF**: Kunci dokumen dengan standar keamanan tinggi (`AES-256`, `AES-128`, `RC4-128`), lengkapi dengan password buka, password izin, serta kontrol izin granular.
+- **Sensor / Redaksi Permanen**: Cari teks sensitif atau gunakan pola otomatis (Email, Nomor HP, NIK 16 Digit, Nomor Kartu/Rekening) lalu hitamkan dan hapus permanen teks aslinya dari dokumen agar tidak dapat disalin kembali.
+- **Cek & Verifikasi Keamanan 6-Poin**: Periksa status enkripsi, keutuhan struktur, matriks izin, serta pratinjau dokumen PDF.
 
-## Cara Instalasi & Jadikan Aplikasi Default .PDF (Seperti Adobe Reader / Foxit / Nitro)
+### Edit PDF & Penandatanganan
+- **Edit PDF Visual Interaktif**:
+  - Tambah dan edit teks langsung di atas halaman (pilihan font, ukuran, warna, tebal/miring, serta latar putih untuk menimpa teks lama).
+  - **Cari & Ganti Teks Otomatis** di seluruh halaman dokumen.
+  - **Whiteout** (menutup bagian lama), **Stabilo / Highlight** transparan, **Bentuk** (kotak, lingkaran, panah, garis), **Pena Bebas**, **Sisip Gambar / Logo**, serta **Stempel Cepat** (`DISETUJUI`, `LUNAS`, `RAHASIA`, `DRAFT`, `DITOLAK`, `SELESAI`).
+  - Mendukung geser & ubah ukuran objek, Undo/Redo, serta penyimpanan vektor tajam.
+- **Tanda Tangan PDF (Fill & Sign)**: Gambar tanda tangan langsung di pad (tinta Hitam, Biru, Merah) atau unggah file PNG tanda tangan, tambahkan keterangan/tanggal, lalu tempatkan langsung di halaman PDF.
+- **Watermark & Nomor Halaman**: Tambahkan cap transparan (tengah, atas, bawah, atau pola berulang) dan penomoran halaman 6 posisi dengan pratinjau langsung.
+- **Edit & Sanitasi Metadata**: Ubah properti dokumen (Judul, Penulis, Subjek, Kata Kunci) atau bersihkan seluruh metadata & data tersembunyi dalam satu klik.
 
-1. **Instal dengan Installer Windows (Disarankan)**:
-   Jalankan **`dist\PDF-Studio-Pro-Setup-2.0.0.exe`** (wizard instalasi lengkap dengan pilihan folder, shortcut Desktop & Start Menu, Uninstaller Windows, serta pendaftaran otomatis asosiasi file `.pdf`).
-2. **Jadikan Aplikasi Default `.pdf`**:
-   - Setelah terpasang, buka **PDF Studio Pro** lalu klik tombol **"Atur sebagai Default .PDF"** di Beranda (atau menu **File → Jadikan Aplikasi PDF Default Windows...**).
-   - Pada jendela *Default Apps* Windows yang terbuka, pilih **PDF Studio Pro** untuk ekstensi `.pdf`.
-   - Selesai! Klik dua kali file `.pdf` mana saja di Windows Explorer akan langsung membukanya di tab **Pembaca PDF Studio Pro**.
-3. **Menjalankan Langsung Tanpa Install (Mode Dev)**:
-   Klik dua kali [Jalankan-Aplikasi.bat](Jalankan-Aplikasi.bat) atau jalankan `npm.cmd start`.
+### Konversi Dokumen Lengkap
+- **PDF → Microsoft Word (`.docx`)**: Pilihan mode teks/format yang dapat diedit atau mode tata letak presisi untuk dokumen hasil scan.
+- **PDF → Microsoft Excel (`.xlsx`)**: Ekstraksi tabel ke sheet per halaman dengan deteksi kolom dan angka otomatis.
+- **PDF → HTML (`.html`)**: Konversi ke halaman web mandiri siap buka atau cetak.
+- **Word (`.docx`), Excel (`.xlsx`, `.csv`), HTML, & Teks → PDF**: Buat dokumen PDF vektor rapi dari file Office maupun teks.
+- **PDF ↔ Gambar & Teks**: Ekspor halaman PDF ke PNG/JPEG hingga `300 DPI` (folder atau `.zip`), gabungkan banyak gambar menjadi satu PDF, serta ekstrak seluruh teks ke `.txt`.
 
-## Sistem Auto-Update & Rilis Otomatis via GitHub (`naufalrz/pdfpro`)
+### Organisasi & Optimasi Halaman
+- **Gabung PDF (Merge)**: Satukan banyak file PDF dengan urutan bebas dan pilihan rentang halaman per file.
+- **Pisah & Ekstrak Halaman (Split)**: Pecah dokumen setiap `N` halaman, pisahkan per rentang, atau ekstrak halaman tertentu ke folder maupun `.zip`.
+- **Atur Halaman Visual**: Putar (`±90°`), geser urutan, duplikat, balik urutan, atau hapus halaman lewat tampilan grid thumbnail.
+- **Kompres & Optimasi PDF**: Perkecil ukuran file dengan 3 tingkat kompresi (*Lossless*, *Seimbang*, dan *Maksimal*) lengkap dengan perbandingan ukuran sebelum dan sesudah.
 
-Aplikasi sudah terhubung secara default ke **GitHub Releases** (`https://github.com/naufalrz/pdfpro`) dan otomatis memeriksa pembaruan saat dibuka maupun tiap 3 jam. Saat versi baru tersedia, muncul **banner notifikasi pembaruan di bagian atas aplikasi** + **notifikasi Windows** untuk mengunduh delta update dan langsung *Restart & Pasang*.
+---
 
-### Cara Merilis Versi Baru ke Semua Pengguna (Otomatis 100%)
-1. Pastikan seluruh perubahan sudah di-commit ke branch `main`.
-2. Jalankan salah satu perintah berikut di terminal:
-   - Update perbaikan kecil (`2.0.0` → `2.0.1`):
-     ```powershell
-     npm.cmd run release:patch
-     ```
-   - Update fitur baru (`2.0.0` → `2.1.0`):
-     ```powershell
-     npm.cmd run release:minor
-     ```
-3. **GitHub Actions** (`.github/workflows/release.yml`) otomatis menjalankan 36 pengujian, mem-build `PDF-Studio-Pro-Setup-*.exe` + `.blockmap` + `latest.yml`, dan menerbitkannya ke **GitHub Releases**. Dalam ~2–3 menit, semua aplikasi pengguna yang terpasang otomatis mendapat notifikasi update!
+## Keunggulan
+- **100% Offline & Privat**: Dokumen sensitif Anda tidak pernah meninggalkan komputer.
+- **Kualitas Lossless**: Teks vektor, font, dan ketajaman dokumen tetap terjaga.
+- **Mode Terang & Mode Gelap**: Antarmuka modern yang nyaman digunakan seharian.
+- **Pembaruan Otomatis**: Notifikasi otomatis di aplikasi ketika versi baru tersedia.
 
-> **Catatan**: Anda juga tetap bisa mengganti sumber update ke **URL Server Sendiri** atau **Folder Lokal / LAN** lewat tombol **Update** di kiri bawah (atau menu **Bantuan → Periksa Pembaruan...**).
+---
 
-## Pengujian & Build Ulang Installer `.exe`
-
-- Jalankan seluruh 36 pengujian otomatis:
-  ```powershell
-  npm.cmd test
-  ```
-- Bangun ulang installer Windows (`.exe`):
-  ```powershell
-  npm.cmd run build:installer
-  ```
+## Unduh & Instalasi (Windows)
+1. Buka halaman **[Releases](https://github.com/naufalrz/pdfpro/releases/latest)** dan unduh file **`PDF-Studio-Pro-Setup-*.exe`**.
+2. Jalankan file installer dan ikuti panduan pemasangan hingga selesai *(jika Windows SmartScreen muncul saat instalasi pertama, klik **More info → Run anyway**)*.
+3. Untuk menjadikan aplikasi default saat membuka file PDF, klik **"Atur sebagai Default .PDF"** di layar Beranda aplikasi lalu pilih **PDF Studio Pro** pada pengaturan *Default Apps* Windows.
