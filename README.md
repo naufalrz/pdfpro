@@ -14,7 +14,7 @@ PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — m
 - **Buka Banyak PDF dalam Tab**: Buka beberapa dokumen sekaligus dalam satu jendela, termasuk saat klik dua kali file `.pdf` dari Windows Explorer.
 - **Panel Thumbnail & Daftar Isi (Bookmarks)**: Navigasi cepat antar halaman dan bab dokumen.
 - **Pencarian Teks (`Ctrl+F`)**: Cari kata lintas halaman dengan sorotan otomatis pada posisi kecocokan.
-- **Cetak Native Windows (`Ctrl+P`) & Simpan Salinan (`Ctrl+Shift+S`)**: Cetak langsung ke printer fisik maupun PDF virtual dari Pembaca maupun Editor PDF, serta simpan salinan dokumen dengan cepat.
+- **Dialog Pratinjau Cetak (`Ctrl+P`) & Simpan Salinan (`Ctrl+Shift+S`)**: Pilih printer Windows (dengan deteksi status offline otomatis), atur halaman/rentang, jumlah salinan, ukuran kertas (A4, Letter, Legal, F4, Otomatis), orientasi, dan mode Warna/Hitam Putih dengan pratinjau langsung — bekerja dari Pembaca maupun Editor PDF.
 - **Kontrol Tampilan & Pintasan Keyboard Lengkap (`F1`)**: Zoom (`Ctrl+Scroll`, `Ctrl++/-`, `Ctrl+0`), putar halaman (`Ctrl+R`), ganti tab (`Ctrl+Tab`), navigasi halaman (`←`/`→`, `Home`/`End`), layar penuh (`F11`), serta integrasi **Aplikasi Default `.pdf` Windows**.
 
 ### Keamanan & Privasi Dokumen

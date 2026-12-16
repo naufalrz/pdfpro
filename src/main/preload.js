@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('pdfApi', {
   readerLoad: (payload) => ipcRenderer.invoke('reader:load', payload),
   readerRenderPage: (payload) => ipcRenderer.invoke('reader:render-page', payload),
   readerSearch: (payload) => ipcRenderer.invoke('reader:search', payload),
+  listPrinters: () => ipcRenderer.invoke('reader:list-printers'),
   readerPrint: (payload) => ipcRenderer.invoke('reader:print', payload),
 
   // Core Unlock & Verify

@@ -1695,14 +1695,25 @@
       showToast('Buka file PDF terlebih dahulu untuk mencetak.', 'warning');
       return;
     }
-    showToast('Membuka dialog cetak Windows...', 'info');
-    const res = await window.pdfApi.printEditorCurrent({
-      filePath: ed.filePath,
-      password: $('ed-pw').value || '',
-      edits: ed.edits,
-    });
-    if (!res.ok && !res.canceled) {
-      showToast(res.error || 'Gagal mencetak PDF.', 'error');
+    if (window.pdfStudio.openPrintDialog) {
+      await window.pdfStudio.openPrintDialog({
+        source: 'editor',
+        filePath: ed.filePath,
+        fileName: fileBaseName(ed.filePath),
+        password: $('ed-pw').value || '',
+        pageCount: ed.pageCount || 1,
+        currentPage: ed.pageIndex + 1,
+        edits: cloneEdits(ed.edits),
+      });
+    } else {
+      const res = await window.pdfApi.printEditorCurrent({
+        filePath: ed.filePath,
+        password: $('ed-pw').value || '',
+        edits: ed.edits,
+      });
+      if (!res.ok && !res.canceled) {
+        showToast(res.error || 'Gagal mencetak PDF.', 'error');
+      }
     }
   }
 

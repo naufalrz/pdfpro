@@ -557,6 +557,7 @@ ipcMain.handle('fs:save-copy', async (_event, { sourcePath, outputPath }) => {
 ipcMain.handle('reader:load', async (_event, payload) => readerEngine.loadReaderDocument(payload));
 ipcMain.handle('reader:render-page', async (_event, payload) => readerEngine.renderReaderPage(payload));
 ipcMain.handle('reader:search', async (_event, payload) => readerEngine.searchReaderDocument(payload));
+ipcMain.handle('reader:list-printers', async () => readerEngine.listSystemPrinters(mainWindow));
 ipcMain.handle('reader:print', async (_event, payload) => readerEngine.printPdfNative(payload, mainWindow));
 
 // ==================== CORE UNLOCK & VERIFY ====================
@@ -595,18 +596,19 @@ ipcMain.handle('editor:get-fonts', async () => editorEngine.getAvailableFonts())
 ipcMain.handle('editor:extract-text-lines', async (_event, payload) => editorEngine.extractEditableTextLines(payload));
 ipcMain.handle('editor:apply-edits', async (_event, payload) => editorEngine.applyCanvasEdits(payload));
 ipcMain.handle('editor:find-replace', async (_event, payload) => editorEngine.findAndReplaceText(payload));
-ipcMain.handle('editor:print-current', async (_event, { filePath, password = '', edits = [] }) => {
+ipcMain.handle('editor:print-current', async (_event, payload) => {
+  const { filePath, password = '', edits = [], ...printOptions } = payload || {};
   if (!filePath || !fs.existsSync(filePath)) {
     return { ok: false, error: 'File PDF tidak ditemukan.' };
   }
   if (!edits || edits.length === 0) {
-    return readerEngine.printPdfNative({ filePath, password }, mainWindow);
+    return readerEngine.printPdfNative({ filePath, password, ...printOptions }, mainWindow);
   }
   const tmpPath = path.join(os.tmpdir(), `pdfpro-print-${process.pid}-${Date.now()}.pdf`);
   try {
     const built = await editorEngine.applyCanvasEdits({ filePath, password, edits, outputPath: tmpPath });
     if (!built.ok) return { ok: false, error: built.error || 'Gagal menyiapkan PDF untuk dicetak.' };
-    return await readerEngine.printPdfNative({ filePath: tmpPath, password: '' }, mainWindow);
+    return await readerEngine.printPdfNative({ filePath: tmpPath, password: '', ...printOptions }, mainWindow);
   } finally {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);

@@ -76,8 +76,8 @@ async function runTests() {
       assert.ok(r90.width > r90.height);
     });
 
-    await test('4. Pencarian teks lintas halaman (Ctrl+F) dengan koordinat highlight akurat', async () => {
-      const search = await readerEngine.searchReaderDocument({ filePath: openPdf, query: 'Kontrak' });
+    await test('4. Pencarian teks lintas halaman (Ctrl+F) case-insensitive dengan koordinat highlight akurat', async () => {
+      const search = await readerEngine.searchReaderDocument({ filePath: openPdf, query: 'KONTRAK' });
       assert.equal(search.ok, true);
       assert.equal(search.totalMatches, 2);
       assert.equal(search.matches[0].pageIndex, 0);
@@ -85,7 +85,13 @@ async function runTests() {
       assert.ok(search.matches[0].rects[0].xNorm >= 0 && search.matches[0].rects[0].wNorm > 0);
     });
 
-    console.log(`\nHasil: ${passed}/4 pengujian Reader Engine lulus!\n`);
+    await test('5. Parser rentang halaman cetak (Semua, Tunggal, Rentang Campuran)', async () => {
+      assert.deepEqual(readerEngine.parsePrintPageRange('', 5), [0, 1, 2, 3, 4]);
+      assert.deepEqual(readerEngine.parsePrintPageRange('2', 5), [1]);
+      assert.deepEqual(readerEngine.parsePrintPageRange('1-3, 5', 5), [0, 1, 2, 4]);
+    });
+
+    console.log(`\nHasil: ${passed}/5 pengujian Reader Engine lulus!\n`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

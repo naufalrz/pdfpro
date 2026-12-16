@@ -331,19 +331,217 @@
     await renderActivePage();
   }
 
+  // ==================== PRO PRINT PREVIEW & PRINTER DIALOG (CTRL+P) ====================
+  const printCtx = {
+    source: 'reader', // 'reader' | 'editor'
+    filePath: null,
+    fileName: '',
+    password: '',
+    pageCount: 1,
+    currentPage: 1,
+    previewPageIdx: 0,
+    edits: [],
+    printers: [],
+    printing: false,
+  };
+
+  async function renderPrintModalPreview() {
+    if (!printCtx.filePath) return;
+    $('prn-page-indicator').textContent = `Hal ${printCtx.previewPageIdx + 1} / ${printCtx.pageCount}`;
+    $('btn-prn-prev').disabled = printCtx.previewPageIdx <= 0;
+    $('btn-prn-next').disabled = printCtx.previewPageIdx >= printCtx.pageCount - 1;
+    const res = await window.pdfApi.readerRenderPage({
+      filePath: printCtx.filePath,
+      password: printCtx.password,
+      pageIndex: printCtx.previewPageIdx,
+      scale: 0.9,
+      rotation: 0,
+    });
+    if (res?.ok && res.dataUrl) {
+      const img = $('prn-preview-img');
+      img.src = res.dataUrl;
+      img.classList.toggle('grayscale', $('prn-color').value === 'gray');
+    }
+  }
+
+  function updateSelectedPrinterWarning() {
+    const selName = $('prn-device').value;
+    const info = printCtx.printers.find((p) => p.name === selName);
+    const stEl = $('prn-printer-status');
+    if (!stEl) return;
+    if (!info) {
+      stEl.textContent = '';
+      return;
+    }
+    if (info.isOffline) {
+      stEl.style.color = 'var(--warning)';
+      stEl.textContent = '⚠ Printer ini sedang offline/tidak terhubung. Nyalakan printer atau pilih printer lain (mis. Microsoft Print to PDF).';
+    } else {
+      stEl.style.color = 'var(--success)';
+      stEl.textContent = info.isDefault ? '✓ Printer Default Windows siap digunakan.' : '✓ Printer siap digunakan.';
+    }
+  }
+
+  async function openPrintDialog(ctx) {
+    if (!ctx?.filePath) {
+      showToast('Buka file PDF terlebih dahulu untuk mencetak.', 'warning');
+      return;
+    }
+    printCtx.source = ctx.source || 'reader';
+    printCtx.filePath = ctx.filePath;
+    printCtx.fileName = ctx.fileName || ctx.filePath.split(/[\\/]/).pop();
+    printCtx.password = ctx.password || '';
+    printCtx.pageCount = Math.max(1, Number(ctx.pageCount) || 1);
+    printCtx.currentPage = Math.max(1, Math.min(printCtx.pageCount, Number(ctx.currentPage) || 1));
+    printCtx.previewPageIdx = printCtx.currentPage - 1;
+    printCtx.edits = Array.isArray(ctx.edits) ? ctx.edits : [];
+    printCtx.printing = false;
+
+    $('prn-doc-subtitle').textContent = `${printCtx.fileName} (${printCtx.pageCount} halaman)`;
+    const editsNote = $('prn-edits-note');
+    if (printCtx.edits.length > 0) {
+      editsNote.textContent = `Termasuk ${printCtx.edits.length} perubahan edit terbaru`;
+      editsNote.classList.remove('hidden');
+    } else {
+      editsNote.classList.add('hidden');
+    }
+
+    $('prn-page-mode').value = 'all';
+    $('prn-range-wrap').classList.add('hidden');
+    $('prn-range').value = `1-${printCtx.pageCount}`;
+    $('prn-copies').value = '1';
+    $('prn-paper').value = 'auto';
+    $('prn-orient').value = 'auto';
+    $('prn-color').value = 'color';
+    $('prn-status-bar').textContent = '';
+
+    // Load real Windows printers dynamically
+    const prnRes = await window.pdfApi.listPrinters();
+    printCtx.printers = prnRes?.printers || [];
+    const sel = $('prn-device');
+    sel.innerHTML = '';
+    if (printCtx.printers.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Printer Default Sistem';
+      sel.appendChild(opt);
+    } else {
+      for (const p of printCtx.printers) {
+        const opt = document.createElement('option');
+        opt.value = p.name;
+        const tags = [];
+        if (p.isDefault) tags.push('Default');
+        if (p.isOffline) tags.push('Offline');
+        opt.textContent = tags.length ? `${p.displayName} (${tags.join(' • ')})` : p.displayName;
+        sel.appendChild(opt);
+      }
+      // Prefer online default printer; if default is offline, still show it first with clear warning
+      sel.selectedIndex = 0;
+    }
+    updateSelectedPrinterWarning();
+
+    $('print-modal').classList.add('open');
+    await renderPrintModalPreview();
+  }
+  window.pdfStudio.openPrintDialog = openPrintDialog;
+
+  async function executePrintJob(silentMode = true) {
+    if (printCtx.printing || !printCtx.filePath) return;
+    printCtx.printing = true;
+    const btnRun = $('btn-prn-run');
+    const btnSys = $('btn-prn-system');
+    btnRun.disabled = true;
+    btnSys.disabled = true;
+    $('prn-status-bar').style.color = 'var(--accent)';
+    $('prn-status-bar').textContent = silentMode
+      ? 'Menyiapkan halaman & mengirim ke printer...'
+      : 'Membuka dialog printer sistem Windows...';
+
+    const mode = $('prn-page-mode').value;
+    const pageRange =
+      mode === 'current'
+        ? String(printCtx.currentPage)
+        : mode === 'custom'
+        ? $('prn-range').value.trim()
+        : '';
+
+    const payload = {
+      filePath: printCtx.filePath,
+      password: printCtx.password,
+      deviceName: $('prn-device').value || '',
+      silent: Boolean(silentMode),
+      pageRange,
+      copies: Math.max(1, Math.min(99, parseInt($('prn-copies').value, 10) || 1)),
+      color: $('prn-color').value !== 'gray',
+      paperSize: $('prn-paper').value || 'auto',
+      orientation: $('prn-orient').value || 'auto',
+    };
+
+    try {
+      const res =
+        printCtx.source === 'editor' && printCtx.edits.length > 0
+          ? await window.pdfApi.printEditorCurrent({ ...payload, edits: printCtx.edits })
+          : await window.pdfApi.readerPrint(payload);
+
+      if (res.ok) {
+        $('print-modal').classList.remove('open');
+        showToast(`Dokumen (${res.printedPages || printCtx.pageCount} hal) berhasil dikirim ke "${res.deviceName || 'Printer'}"!`, 'success');
+      } else if (res.canceled) {
+        $('prn-status-bar').style.color = 'var(--text-muted)';
+        $('prn-status-bar').textContent = 'Pencetakan dibatalkan.';
+      } else {
+        $('prn-status-bar').style.color = 'var(--danger)';
+        $('prn-status-bar').textContent = res.error || 'Gagal mencetak dokumen.';
+        showToast(res.error || 'Gagal mencetak dokumen.', 'error');
+      }
+    } finally {
+      printCtx.printing = false;
+      btnRun.disabled = false;
+      btnSys.disabled = false;
+    }
+  }
+
+  $('btn-close-print-modal')?.addEventListener('click', () => $('print-modal')?.classList.remove('open'));
+  $('print-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('print-modal') && !printCtx.printing) $('print-modal').classList.remove('open');
+  });
+  $('prn-device')?.addEventListener('change', updateSelectedPrinterWarning);
+  $('prn-page-mode')?.addEventListener('change', () => {
+    $('prn-range-wrap').classList.toggle('hidden', $('prn-page-mode').value !== 'custom');
+  });
+  $('prn-color')?.addEventListener('change', () => {
+    $('prn-preview-img')?.classList.toggle('grayscale', $('prn-color').value === 'gray');
+  });
+  $('btn-prn-prev')?.addEventListener('click', async () => {
+    if (printCtx.previewPageIdx > 0) {
+      printCtx.previewPageIdx--;
+      await renderPrintModalPreview();
+    }
+  });
+  $('btn-prn-next')?.addEventListener('click', async () => {
+    if (printCtx.previewPageIdx < printCtx.pageCount - 1) {
+      printCtx.previewPageIdx++;
+      await renderPrintModalPreview();
+    }
+  });
+  $('btn-prn-run')?.addEventListener('click', () => executePrintJob(true));
+  $('btn-prn-system')?.addEventListener('click', () => executePrintJob(false));
+
   async function printActiveReaderTab() {
     const tab = getActiveTab();
     if (!tab || tab.docInfo?.needsPassword) {
       showToast('Buka file PDF terlebih dahulu di Pembaca PDF untuk mencetak.', 'warning');
       return;
     }
-    showToast('Menyiapkan dialog cetak Windows...', 'info');
-    const res = await window.pdfApi.readerPrint({ filePath: tab.filePath, password: tab.password });
-    if (res.ok) {
-      showToast('Dokumen dikirim ke printer!', 'success');
-    } else if (!res.canceled) {
-      showToast(res.error || 'Gagal mencetak dokumen.', 'error');
-    }
+    await openPrintDialog({
+      source: 'reader',
+      filePath: tab.filePath,
+      fileName: tab.fileName,
+      password: tab.password,
+      pageCount: tab.docInfo?.pageCount || 1,
+      currentPage: tab.pageIndex + 1,
+      edits: [],
+    });
   }
 
   // ==================== DEFAULT PDF APP WINDOWS INTEGRATION ====================
@@ -624,7 +822,7 @@
         merge: 'btn-merge-run',
         split: 'btn-split-run',
         organize: 'btn-org-save',
-        compress: 'btn-comp-run',
+        compress: 'btn-compress-run',
         sign: 'btn-sign-save',
         watermark: 'btn-wm-save',
         metadata: 'btn-meta-save',
@@ -858,6 +1056,7 @@
       $('default-app-modal')?.classList.remove('open');
       $('updater-modal')?.classList.remove('open');
       $('shortcuts-modal')?.classList.remove('open');
+      if (!printCtx.printing) $('print-modal')?.classList.remove('open');
       return;
     }
 

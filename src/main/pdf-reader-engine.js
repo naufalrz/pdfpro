@@ -215,33 +215,53 @@ async function searchReaderDocument({ filePath, password = '', query = '' }) {
 
     for (let i = 0; i < totalPages; i++) {
       let page = null;
+      let stext = null;
       try {
         page = doc.loadPage(i);
         const b = page.getBounds();
         const pw = Math.max(1, b[2] - b[0]);
         const ph = Math.max(1, b[3] - b[1]);
-        const hits = page.search(needle) || [];
 
-        for (const quadList of hits) {
-          const rects = [];
-          for (const q of quadList) {
-            const xs = [q[0], q[2], q[4], q[6]];
-            const ys = [q[1], q[3], q[5], q[7]];
-            const minX = Math.min(...xs);
-            const maxX = Math.max(...xs);
-            const minY = Math.min(...ys);
-            const maxY = Math.max(...ys);
-            rects.push({
-              xNorm: (minX - b[0]) / pw,
-              yNorm: (minY - b[1]) / ph,
-              wNorm: Math.max(0.005, (maxX - minX) / pw),
-              hNorm: Math.max(0.005, (maxY - minY) / ph),
-            });
+        // Collect all case-insensitive matched variants on this page so Ctrl+F matches UPPER/lower/Mixed case
+        stext = page.toStructuredText('preserve-whitespace');
+        const pageStr = stext.asText() || '';
+        const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(escaped, 'gi');
+        const variants = new Set();
+        let m;
+        while ((m = re.exec(pageStr)) !== null) {
+          if (m[0]) variants.add(m[0]);
+        }
+        if (variants.size === 0) variants.add(needle);
+
+        const seenQuadKeys = new Set();
+        for (const variant of variants) {
+          const hits = page.search(variant) || [];
+          for (const quadList of hits) {
+            const rects = [];
+            for (const q of quadList) {
+              const xs = [q[0], q[2], q[4], q[6]];
+              const ys = [q[1], q[3], q[5], q[7]];
+              const minX = Math.min(...xs);
+              const maxX = Math.max(...xs);
+              const minY = Math.min(...ys);
+              const maxY = Math.max(...ys);
+              rects.push({
+                xNorm: (minX - b[0]) / pw,
+                yNorm: (minY - b[1]) / ph,
+                wNorm: Math.max(0.005, (maxX - minX) / pw),
+                hNorm: Math.max(0.005, (maxY - minY) / ph),
+              });
+            }
+            const key = rects.map((r) => `${r.xNorm.toFixed(3)},${r.yNorm.toFixed(3)}`).join('|');
+            if (!seenQuadKeys.has(key)) {
+              seenQuadKeys.add(key);
+              matches.push({ pageIndex: i, rects });
+            }
           }
-          matches.push({ pageIndex: i, rects });
         }
       } finally {
-        destroyQuietly(page);
+        destroyQuietly(stext, page);
       }
     }
 
@@ -253,7 +273,101 @@ async function searchReaderDocument({ filePath, password = '', query = '' }) {
   }
 }
 
-async function printPdfNative({ filePath, password = '' }, parentWindow = null) {
+function parsePrintPageRange(rangeText, totalPages) {
+  const clean = String(rangeText || '').trim();
+  if (!clean) {
+    return Array.from({ length: totalPages }, (_, i) => i);
+  }
+  const indices = new Set();
+  for (const part of clean.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    if (token.includes('-')) {
+      const [aRaw, bRaw] = token.split('-');
+      const a = Math.max(1, Math.min(totalPages, parseInt(aRaw, 10) || 1));
+      const b = Math.max(1, Math.min(totalPages, parseInt(bRaw, 10) || totalPages));
+      const start = Math.min(a, b);
+      const end = Math.max(a, b);
+      for (let p = start; p <= end; p++) indices.add(p - 1);
+    } else {
+      const p = parseInt(token, 10);
+      if (Number.isFinite(p) && p >= 1 && p <= totalPages) indices.add(p - 1);
+    }
+  }
+  const result = Array.from(indices).sort((a, b) => a - b);
+  return result.length > 0 ? result : Array.from({ length: totalPages }, (_, i) => i);
+}
+
+function resolvePaperMicrons(paperSize, orientation, firstPageWpt, firstPageHpt) {
+  // Base portrait dimensions in microns (1 mm = 1000 microns)
+  const presets = {
+    A4: { w: 210000, h: 297000 },
+    Letter: { w: 215900, h: 279400 },
+    Legal: { w: 215900, h: 355600 },
+    F4: { w: 215000, h: 330000 },
+  };
+
+  let wMicrons;
+  let hMicrons;
+  let isLandscape;
+
+  if (paperSize && presets[paperSize]) {
+    const p = presets[paperSize];
+    isLandscape = orientation === 'landscape' ? true : orientation === 'portrait' ? false : firstPageWpt > firstPageHpt;
+    wMicrons = p.w;
+    hMicrons = p.h;
+  } else {
+    // Auto from PDF page dimensions (72 pt = 25400 microns)
+    const rawW = Math.round((firstPageWpt || 595) * (25400 / 72));
+    const rawH = Math.round((firstPageHpt || 842) * (25400 / 72));
+    const naturalLandscape = rawW > rawH;
+    isLandscape = orientation === 'landscape' ? true : orientation === 'portrait' ? false : naturalLandscape;
+    // Electron expects portrait base pageSize when landscape=true
+    const shortSide = Math.max(50000, Math.min(600000, Math.min(rawW, rawH)));
+    const longSide = Math.max(50000, Math.min(900000, Math.max(rawW, rawH)));
+    wMicrons = shortSide;
+    hMicrons = longSide;
+  }
+
+  const cssWmm = ((isLandscape ? hMicrons : wMicrons) / 1000).toFixed(2);
+  const cssHmm = ((isLandscape ? wMicrons : hMicrons) / 1000).toFixed(2);
+  return { width: wMicrons, height: hMicrons, landscape: isLandscape, cssWmm, cssHmm };
+}
+
+async function listSystemPrinters(parentWindow) {
+  try {
+    if (!parentWindow || parentWindow.isDestroyed()) return { ok: true, printers: [] };
+    const list = await parentWindow.webContents.getPrintersAsync();
+    const printers = (list || []).map((p) => ({
+      name: p.name,
+      displayName: p.displayName || p.name,
+      isDefault: Boolean(p.isDefault),
+      status: Number(p.status) || 0,
+      isOffline: Boolean((Number(p.status) || 0) & 128),
+      description: p.description || '',
+    }));
+    // Put default printer first
+    printers.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.displayName.localeCompare(b.displayName));
+    return { ok: true, printers };
+  } catch (err) {
+    return { ok: false, printers: [], error: err?.message || 'Gagal membaca daftar printer.' };
+  }
+}
+
+async function printPdfNative(
+  {
+    filePath,
+    password = '',
+    deviceName = '',
+    silent = false,
+    pageRange = '',
+    copies = 1,
+    color = true,
+    paperSize = 'auto',
+    orientation = 'auto',
+  },
+  parentWindow = null
+) {
   if (!filePath || !fs.existsSync(filePath)) {
     return { ok: false, error: 'File PDF tidak ditemukan.' };
   }
@@ -275,10 +389,14 @@ async function printPdfNative({ filePath, password = '' }, parentWindow = null) 
     }
 
     const totalPages = doc.countPages();
+    const pageIndices = parsePrintPageRange(pageRange, totalPages);
     const imgTags = [];
     const printDpiScale = 200 / 72;
+    let firstW = 595;
+    let firstH = 842;
 
-    for (let i = 0; i < totalPages; i++) {
+    for (let k = 0; k < pageIndices.length; k++) {
+      const i = pageIndices[k];
       let page = null;
       let pix = null;
       try {
@@ -286,8 +404,13 @@ async function printPdfNative({ filePath, password = '' }, parentWindow = null) 
         const b = page.getBounds();
         const w = Math.max(1, b[2] - b[0]);
         const h = Math.max(1, b[3] - b[1]);
+        if (k === 0) {
+          firstW = w;
+          firstH = h;
+        }
         const safeScale = Math.min(printDpiScale, 2400 / Math.max(w, h));
-        pix = page.toPixmap(mupdf.Matrix.scale(safeScale, safeScale), mupdf.ColorSpace.DeviceRGB, false, true);
+        const cs = color === false ? mupdf.ColorSpace.DeviceGray : mupdf.ColorSpace.DeviceRGB;
+        pix = page.toPixmap(mupdf.Matrix.scale(safeScale, safeScale), cs, false, true);
         const jpgBase64 = Buffer.from(pix.asJPEG(92, false)).toString('base64');
         imgTags.push(`<div class="print-page"><img src="data:image/jpeg;base64,${jpgBase64}" /></div>`);
       } finally {
@@ -295,29 +418,44 @@ async function printPdfNative({ filePath, password = '' }, parentWindow = null) 
       }
     }
 
-    tmpHtml = path.join(os.tmpdir(), `pdf-studio-print-${Date.now()}.html`);
+    const paper = resolvePaperMicrons(paperSize, orientation, firstW, firstH);
+
+    tmpHtml = path.join(os.tmpdir(), `pdf-studio-print-${process.pid}-${Date.now()}.html`);
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-      @page { margin: 0; }
-      html, body { margin: 0; padding: 0; background: #fff; }
-      .print-page { page-break-after: always; width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
-      .print-page:last-child { page-break-after: auto; }
+      @page { size: ${paper.cssWmm}mm ${paper.cssHmm}mm; margin: 0; }
+      html, body { margin: 0; padding: 0; background: #fff; width: ${paper.cssWmm}mm; }
+      .print-page { page-break-after: always; break-after: page; width: ${paper.cssWmm}mm; height: ${paper.cssHmm}mm; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+      .print-page:last-child { page-break-after: auto; break-after: auto; }
       .print-page img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
     </style></head><body>${imgTags.join('')}</body></html>`;
     fs.writeFileSync(tmpHtml, html, 'utf8');
 
+    // Do NOT attach `parent: parentWindow` to a hidden print window (prevents Windows PrintDlgEx hang/failure)
     printWin = new BrowserWindow({
-      parent: parentWindow || undefined,
       show: false,
       width: 900,
       height: 1100,
-      webPreferences: { sandbox: true, javascript: false },
+      webPreferences: { sandbox: true },
     });
 
     await printWin.loadFile(tmpHtml);
     await new Promise((r) => setTimeout(r, 250));
 
+    const printOpts = {
+      silent: Boolean(silent),
+      printBackground: true,
+      color: color !== false,
+      copies: Math.max(1, Math.min(99, parseInt(copies, 10) || 1)),
+      landscape: paper.landscape,
+      pageSize: { width: paper.width, height: paper.height },
+      margins: { marginType: 'none' },
+    };
+    if (deviceName) {
+      printOpts.deviceName = String(deviceName);
+    }
+
     return await new Promise((resolve) => {
-      printWin.webContents.print({ silent: false, printBackground: true }, (success, failureReason) => {
+      printWin.webContents.print(printOpts, (success, failureReason) => {
         if (printWin && !printWin.isDestroyed()) printWin.destroy();
         if (tmpHtml && fs.existsSync(tmpHtml)) {
           try {
@@ -326,8 +464,17 @@ async function printPdfNative({ filePath, password = '' }, parentWindow = null) 
             // ignore
           }
         }
-        if (success) resolve({ ok: true });
-        else resolve({ ok: false, canceled: failureReason === 'cancelled', error: failureReason || 'Cetak dibatalkan.' });
+        if (success) {
+          resolve({ ok: true, printedPages: pageIndices.length, deviceName: deviceName || 'Default' });
+        } else {
+          const canceled = failureReason === 'cancelled';
+          const friendly = canceled
+            ? 'Pencetakan dibatalkan.'
+            : failureReason === 'invalid' || /invalid/i.test(String(failureReason || ''))
+            ? 'Printer yang dipilih sedang tidak siap/offline. Coba pilih printer lain (mis. Microsoft Print to PDF) atau nyalakan printer.'
+            : `Gagal mencetak: ${failureReason || 'Printer tidak merespons.'}`;
+          resolve({ ok: false, canceled, error: friendly });
+        }
       });
     });
   } catch (err) {
@@ -349,5 +496,7 @@ module.exports = {
   loadReaderDocument,
   renderReaderPage,
   searchReaderDocument,
+  listSystemPrinters,
   printPdfNative,
+  parsePrintPageRange,
 };

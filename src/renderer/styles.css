@@ -1851,7 +1851,7 @@ select {
   color: #b45309;
 }
 
-body.dark .editor-mode-banner.warning {
+[data-theme="dark"] .editor-mode-banner.warning {
   color: #fbbf24;
 }
 
@@ -2250,4 +2250,61 @@ body.dark .editor-mode-banner.warning {
   border: 1px solid var(--border-strong);
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+/* ==================== PRINT PREVIEW MODAL ==================== */
+.print-modal-grid {
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  gap: 18px;
+  padding: 18px 20px;
+}
+
+.print-preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+
+.print-preview-box {
+  flex: 1;
+  min-height: 310px;
+  max-height: 380px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--bg-app);
+  padding: 10px;
+}
+
+.print-preview-box img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: #ffffff;
+  box-shadow: var(--shadow-md);
+  border-radius: 2px;
+  transition: filter 0.15s ease;
+}
+
+.print-preview-box img.grayscale {
+  filter: grayscale(100%);
+}
+
+.print-settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (max-width: 780px) {
+  .print-modal-grid {
+    grid-template-columns: 1fr;
+  }
 }
