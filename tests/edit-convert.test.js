@@ -259,7 +259,113 @@ async function runTests() {
       assert.equal(scanRes.lines.length, 0);
     });
 
-    console.log(`\nHasil: ${passed}/10 pengujian Konversi Office & Editor PDF lulus!\n`);
+    // 11. Full Windows TrueType Font Catalog & Auto-Matching
+    await test('11. Katalog Font TrueType Sistem lengkap & auto-matching nama font PDF asli', async () => {
+      const fonts = editorEngine.getAvailableFonts();
+      assert.equal(fonts.ok, true);
+      assert.ok(fonts.totalCount >= 10, `Minimal 10 font tersedia (terdeteksi ${fonts.totalCount})`);
+      assert.equal(fonts.standard.length, 3);
+      if (process.platform === 'win32') {
+        const names = [...fonts.popular, ...fonts.system].map((f) => f.name);
+        assert.ok(names.includes('Arial'), 'Arial harus terdeteksi di Windows');
+        assert.ok(names.includes('Times New Roman'), 'Times New Roman harus terdeteksi di Windows');
+      }
+    });
+
+    // 12. Real TrueType Multi-Font Edit + Subsetting Verification (Calibri, Times New Roman, Georgia, Consolas)
+    await test('12. Edit teks asli PDF multi-font TrueType (Calibri/Times/Georgia/Consolas) + subsetting rapi', async () => {
+      const fontCatalog = require('../src/main/font-catalog');
+      const tryFaces = [
+        { fam: 'Calibri', bold: true, italic: false, label: 'Judul Dokumen Calibri 2025', newText: 'Judul Dokumen Calibri 2026' },
+        { fam: 'Times New Roman', bold: false, italic: false, label: 'Paragraf resmi Times New Roman lama.', newText: 'Paragraf resmi Times New Roman baru.' },
+        { fam: 'Georgia', bold: false, italic: true, label: 'Kutipan miring Georgia asli', newText: 'Kutipan miring Georgia edit' },
+        { fam: 'Consolas', bold: false, italic: false, label: 'INV-2025-001', newText: 'INV-2026-999' },
+      ];
+
+      const doc = new mupdf.PDFDocument();
+      const fd = doc.newDictionary();
+      const ops = [];
+      const loadedFzs = [];
+      let y = 760;
+
+      try {
+        tryFaces.forEach((item, idx) => {
+          const desc = fontCatalog.resolveFontDescriptor(item.fam, item.bold, item.italic);
+          const fz = desc.kind === 'truetype'
+            ? new mupdf.Font(desc.postScript || desc.family, fs.readFileSync(desc.filePath), desc.subfontIndex || 0)
+            : new mupdf.Font(desc.pdfFontName);
+          loadedFzs.push(fz);
+          const fObj = desc.kind === 'truetype' ? doc.addFont(fz) : doc.addSimpleFont(fz);
+          fd.put(`F${idx}`, fObj);
+          const operand = desc.kind === 'truetype'
+            ? `<${Array.from(item.label).map((ch) => fz.encodeCharacter(ch).toString(16).padStart(4, '0')).join('')}>`
+            : `(${item.label})`;
+          ops.push(`BT /F${idx} 14 Tf 56 ${y} Td ${operand} Tj ET`);
+          y -= 36;
+        });
+
+        const resDict = doc.newDictionary();
+        resDict.put('Font', fd);
+        doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, resDict, ops.join('\n')));
+        try { doc.subsetFonts(); } catch {}
+        const multiPdf = path.join(tmpDir, 'multi-truetype.pdf');
+        const buf = doc.saveToBuffer('compress,garbage=4');
+        fs.writeFileSync(multiPdf, Buffer.from(buf.asUint8Array()));
+        buf.destroy();
+
+        const extracted = await editorEngine.extractEditableTextLines({ filePath: multiPdf, pageIndex: 0 });
+        assert.equal(extracted.ok, true);
+        assert.equal(extracted.lines.length, 4);
+
+        const edits = extracted.lines.map((line, i) => ({
+          type: 'edit-text',
+          sourceLineId: line.id,
+          pageIndex: 0,
+          origXNorm: line.xNorm,
+          origYNorm: line.yNorm,
+          origWNorm: line.wNorm,
+          origHNorm: line.hNorm,
+          xNorm: line.xNorm,
+          yNorm: line.yNorm,
+          baselineYNorm: line.baselineYNorm,
+          origText: line.text,
+          origWidthPt: line.origWidthPt,
+          origMatchedFontFamily: line.fontFamily,
+          text: tryFaces[i].newText,
+          fontFamily: line.fontFamily,
+          fontSize: line.fontSize,
+          bold: line.bold,
+          italic: line.italic,
+          color: line.color,
+        }));
+
+        if (process.platform === 'win32') {
+          assert.equal(extracted.lines[0].fontFamily, 'Calibri');
+          assert.equal(extracted.lines[0].bold, true);
+          assert.equal(extracted.lines[1].fontFamily, 'Times New Roman');
+          assert.equal(extracted.lines[2].fontFamily, 'Georgia');
+          assert.equal(extracted.lines[2].italic, true);
+          assert.equal(extracted.lines[3].fontFamily, 'Consolas');
+        }
+
+        const outPdf = path.join(tmpDir, 'multi-truetype-edited.pdf');
+        const saveRes = await editorEngine.applyCanvasEdits({ filePath: multiPdf, edits, outputPath: outPdf });
+        assert.equal(saveRes.ok, true);
+        // Subsetting keeps 4 TrueType fonts compact (< 450 KB instead of 4+ MB)
+        assert.ok(saveRes.outputSize < 500 * 1024, `PDF subsetted harus ringkas (${saveRes.outputSize} bytes)`);
+
+        const textAfter = await proEngine.extractText({ filePath: outPdf, includePageHeaders: false });
+        for (const item of tryFaces) {
+          assert.doesNotMatch(textAfter.text, new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+          assert.match(textAfter.text, new RegExp(item.newText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+        }
+      } finally {
+        loadedFzs.forEach((f) => { try { f.destroy(); } catch {} });
+        doc.destroy();
+      }
+    });
+
+    console.log(`\nHasil: ${passed}/12 pengujian Konversi Office & Editor PDF lulus!\n`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

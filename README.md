@@ -25,9 +25,9 @@ PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — m
 
 ### Edit PDF & Penandatanganan
 - **Edit PDF Visual Interaktif**:
-  - **Edit Teks Asli PDF Langsung**: Klik langsung tulisan bawaan di halaman PDF untuk mengubah atau menghapus teks di tempat sambil mempertahankan warna latar belakang, posisi tabel, ukuran, dan gaya font secara otomatis.
-  - Tambah teks baru di mana saja (pilihan font, ukuran, warna, tebal/miring, serta latar putih untuk menimpa bagian lama).
-  - **Cari & Ganti Teks Otomatis** lintas halaman dengan penyesuaian otomatis warna, ukuran, dan ketebalan font aslinya.
+  - **Edit Teks Asli PDF Langsung (Tanpa Keciri)**: Klik langsung tulisan bawaan di halaman PDF untuk mengubah atau menghapus teks di tempat. Otomatis mendeteksi dan mencocokkan **seluruh font TrueType/OpenType Windows (Calibri, Arial, Times New Roman, Cambria, Segoe UI, Tahoma, Verdana, Georgia, Garamond, Consolas, dan ratusan font terpasang lainnya)** beserta ukuran presisi (`0.1pt`), warna, tebal/miring, serta mempertahankan warna latar belakang/tabel asli.
+  - Tambah teks baru di mana saja dengan akses penuh ke seluruh katalog font Windows + subsetting otomatis agar ukuran PDF tetap ringan.
+  - **Cari & Ganti Teks Otomatis** lintas halaman dengan pencocokan otomatis jenis font TrueType, ukuran, warna, dan ketebalan aslinya.
   - **Whiteout** (menutup bagian lama), **Stabilo / Highlight** transparan, **Bentuk** (kotak, lingkaran, panah, garis), **Pena Bebas**, **Sisip Gambar / Logo**, serta **Stempel Cepat** (`DISETUJUI`, `LUNAS`, `RAHASIA`, `DRAFT`, `DITOLAK`, `SELESAI`).
   - Mendukung geser & ubah ukuran objek, Undo/Redo, serta penyimpanan vektor tajam.
 - **Tanda Tangan PDF (Fill & Sign)**: Gambar tanda tangan langsung di pad (tinta Hitam, Biru, Merah) atau unggah file PNG tanda tangan, tambahkan keterangan/tanggal, lalu tempatkan langsung di halaman PDF.

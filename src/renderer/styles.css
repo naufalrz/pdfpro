@@ -1855,6 +1855,17 @@ body.dark .editor-mode-banner.warning {
   color: #fbbf24;
 }
 
+.font-match-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--accent-border);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
 .editor-workspace {
   background: var(--bg-subtle);
   border: 1px solid var(--border);

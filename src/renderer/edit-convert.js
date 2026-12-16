@@ -266,7 +266,80 @@
     hoveredLineId: null,
     activeInlineTargetId: null,
     bgSampleCanvas: null,
+    fontCategoryMap: new Map(),
+    fontCatalogLoaded: false,
+    activeFontBadge: '',
   };
+
+  function toCssFontStack(fontFamily = 'Arial') {
+    const raw = String(fontFamily || 'Arial').trim();
+    const low = raw.toLowerCase();
+    if (low === 'helvetica') return '"Helvetica Neue", Helvetica, Arial, sans-serif';
+    if (low === 'times' || low === 'times roman') return '"Times New Roman", Times, Georgia, serif';
+    if (low === 'courier') return '"Courier New", Courier, Consolas, monospace';
+    const cat = ed.fontCategoryMap.get(low) || (/mono|courier|consolas|console/i.test(raw) ? 'monospace' : /times|serif|cambria|georgia|garamond|palatino|antiqua|bookman|century(?!\s*gothic)|constantia/i.test(raw) ? 'serif' : 'sans-serif');
+    const safeName = raw.replace(/"/g, '');
+    return `"${safeName}", ${cat === 'monospace' ? '"Courier New", monospace' : cat === 'serif' ? 'Georgia, serif' : 'Arial, sans-serif'}`;
+  }
+
+  function ensureFontOptionSelected(fontFamily) {
+    const sel = $('ed-font');
+    if (!sel || !fontFamily) return;
+    const raw = String(fontFamily).trim();
+    const legacyMap = { helvetica: 'Helvetica', times: 'Times Roman', courier: 'Courier' };
+    const target = legacyMap[raw.toLowerCase()] || raw;
+    const existing = Array.from(sel.options).find((o) => o.value.toLowerCase() === target.toLowerCase());
+    if (existing) {
+      sel.value = existing.value;
+    } else {
+      const opt = document.createElement('option');
+      opt.value = target;
+      opt.textContent = target;
+      sel.insertBefore(opt, sel.firstChild);
+      sel.value = target;
+    }
+  }
+
+  async function loadEditorFontCatalog() {
+    if (ed.fontCatalogLoaded) return;
+    try {
+      const res = await window.pdfApi.getAvailableFonts();
+      if (!res?.ok) return;
+      const sel = $('ed-font');
+      if (!sel) return;
+      const prevVal = sel.value;
+      sel.innerHTML = '';
+      ed.fontCategoryMap.clear();
+
+      const addGroup = (label, list) => {
+        if (!list || list.length === 0) return;
+        const grp = document.createElement('optgroup');
+        grp.label = `${label} (${list.length})`;
+        for (const f of list) {
+          ed.fontCategoryMap.set(f.name.toLowerCase(), f.category || 'sans-serif');
+          const opt = document.createElement('option');
+          opt.value = f.name;
+          opt.textContent = f.name;
+          grp.appendChild(opt);
+        }
+        sel.appendChild(grp);
+      };
+
+      addGroup('Font Dokumen Populer', res.popular);
+      addGroup('Semua Font Windows Terpasang', res.system);
+      addGroup('Font Standar PDF', res.standard);
+
+      ed.fontCatalogLoaded = true;
+      if (prevVal && Array.from(sel.options).some((o) => o.value === prevVal)) {
+        sel.value = prevVal;
+      } else if (sel.options.length > 0) {
+        sel.selectedIndex = 0;
+      }
+    } catch {
+      // keep fallback options
+    }
+  }
+  loadEditorFontCatalog();
 
   function cloneEdits(list) {
     return JSON.parse(JSON.stringify(list));
@@ -282,10 +355,20 @@
   function syncPropsBarFromItem(item) {
     if (!item) return;
     if (item.color) $('ed-color').value = item.color;
-    if (item.fontFamily) $('ed-font').value = item.fontFamily;
-    if (item.fontSize) $('ed-fontsize').value = Math.round(item.fontSize * 2) / 2;
+    if (item.fontFamily) ensureFontOptionSelected(item.fontFamily);
+    if (item.fontSize) $('ed-fontsize').value = +(Number(item.fontSize) || 12).toFixed(1);
     $('ed-bold').checked = Boolean(item.bold);
     $('ed-italic').checked = Boolean(item.italic);
+    const weightLbl = item.bold && item.italic ? 'Bold Italic' : item.bold ? 'Bold' : item.italic ? 'Italic' : 'Regular';
+    const sizeLbl = `${+(Number(item.fontSize) || 12).toFixed(1)}pt`;
+    if (item.originalPdfFont) {
+      ed.activeFontBadge = item.fontMatchedExact
+        ? `Font Cocok 100%: ${item.fontFamily} (${weightLbl} • ${sizeLbl})`
+        : `Font PDF "${item.originalPdfFont}" → ${item.fontFamily} (${weightLbl} • ${sizeLbl})`;
+    } else if (item.fontFamily) {
+      ed.activeFontBadge = `Font: ${item.fontFamily} (${weightLbl} • ${sizeLbl})`;
+    }
+    updateEditorModeBanner();
   }
 
   function sampleBgColorForBox(xNorm, yNorm, wNorm, hNorm) {
@@ -348,7 +431,10 @@
         ed.tool === 'edit-text'
           ? 'Klik langsung tulisan mana saja di halaman untuk mengedit atau menghapusnya.'
           : 'Pilih tombol <strong>Edit Teks PDF</strong> (atau klik ganda tulisan) untuk mengedit teks asli PDF.';
-      banner.innerHTML = `<span>${ed.pageTextLines.length} baris teks PDF terdeteksi di Hal ${ed.pageIndex + 1} &mdash; ${tip}</span>`;
+      const badgeHtml = ed.activeFontBadge
+        ? `<span class="font-match-chip">${escapeHtml(ed.activeFontBadge)}</span>`
+        : '';
+      banner.innerHTML = `<span>${ed.pageTextLines.length} baris teks PDF terdeteksi di Hal ${ed.pageIndex + 1} &mdash; ${tip}</span>${badgeHtml}`;
     }
   }
 
@@ -405,12 +491,22 @@
   }
 
   $('ed-color').addEventListener('change', () => applyPropChangeToSelected((it) => { it.color = $('ed-color').value; }));
-  $('ed-font').addEventListener('change', () => applyPropChangeToSelected((it) => { it.fontFamily = $('ed-font').value; }));
-  $('ed-fontsize').addEventListener('change', () => applyPropChangeToSelected((it) => {
-    it.fontSize = Math.max(6, Math.min(96, Number($('ed-fontsize').value) || 14));
+  $('ed-font').addEventListener('change', () => applyPropChangeToSelected((it) => {
+    it.fontFamily = $('ed-font').value;
+    syncPropsBarFromItem(it);
   }));
-  $('ed-bold').addEventListener('change', () => applyPropChangeToSelected((it) => { it.bold = $('ed-bold').checked; }));
-  $('ed-italic').addEventListener('change', () => applyPropChangeToSelected((it) => { it.italic = $('ed-italic').checked; }));
+  $('ed-fontsize').addEventListener('change', () => applyPropChangeToSelected((it) => {
+    it.fontSize = Math.max(5, Math.min(96, Number($('ed-fontsize').value) || 12));
+    syncPropsBarFromItem(it);
+  }));
+  $('ed-bold').addEventListener('change', () => applyPropChangeToSelected((it) => {
+    it.bold = $('ed-bold').checked;
+    syncPropsBarFromItem(it);
+  }));
+  $('ed-italic').addEventListener('change', () => applyPropChangeToSelected((it) => {
+    it.italic = $('ed-italic').checked;
+    syncPropsBarFromItem(it);
+  }));
 
   function getCanvasNormPt(canvas, evt) {
     const rect = canvas.getBoundingClientRect();
@@ -492,7 +588,7 @@
         const textStr = String(item.text ?? '');
         if (textStr.trim()) {
           const fontPx = Math.max(7, (Number(item.fontSize) || 12) * (ch / ptHeight));
-          const fam = item.fontFamily === 'times' ? 'Georgia, serif' : item.fontFamily === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif';
+          const fam = toCssFontStack(item.fontFamily);
           const weight = item.bold ? 'bold' : 'normal';
           const style = item.italic ? 'italic' : 'normal';
           ctx.font = `${style} ${weight} ${fontPx}px ${fam}`;
@@ -571,7 +667,7 @@
     } else if (item.type === 'text') {
       if (item.id !== ed.activeInlineTargetId) {
         const fontPx = Math.max(8, (Number(item.fontSize) || 14) * (ch / ptHeight));
-        const fam = item.fontFamily === 'times' ? 'Georgia, serif' : item.fontFamily === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif';
+        const fam = toCssFontStack(item.fontFamily);
         const weight = item.bold ? 'bold' : 'normal';
         const style = item.italic ? 'italic' : 'normal';
         ctx.font = `${style} ${weight} ${fontPx}px ${fam}`;
@@ -695,8 +791,8 @@
     const cw = canvas?.width || 600;
     const ch = canvas?.height || 842;
 
-    const fontSize = targetRef ? Number(targetRef.fontSize) || 12 : Number($('ed-fontsize').value) || 15;
-    const fontFamily = targetRef ? targetRef.fontFamily || 'helvetica' : $('ed-font').value;
+    const fontSize = targetRef ? Number(targetRef.fontSize) || 12 : Number($('ed-fontsize').value) || 12;
+    const fontFamily = targetRef ? targetRef.fontFamily || 'Arial' : $('ed-font').value;
     const bold = targetRef ? Boolean(targetRef.bold) : $('ed-bold').checked;
     const italic = targetRef ? Boolean(targetRef.italic) : $('ed-italic').checked;
     const color = targetRef ? targetRef.color || '#0f172a' : $('ed-color').value;
@@ -745,7 +841,7 @@
       zIndex: 20,
       resize: 'both',
       overflow: 'hidden',
-      fontFamily: fontFamily === 'times' ? 'Georgia, serif' : fontFamily === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif',
+      fontFamily: toCssFontStack(fontFamily),
       fontWeight: bold ? 'bold' : 'normal',
       fontStyle: italic ? 'italic' : 'normal',
     });
@@ -824,6 +920,11 @@
           hNorm: sourceLine.hNorm,
           baselineYNorm: sourceLine.baselineYNorm,
           previewBgColor: previewBg,
+          origText: sourceLine.text,
+          origWidthPt: sourceLine.origWidthPt || 0,
+          origMatchedFontFamily: sourceLine.fontFamily,
+          originalPdfFont: sourceLine.originalPdfFont || '',
+          fontMatchedExact: Boolean(sourceLine.fontMatchedExact),
           text: val,
           fontFamily,
           fontSize,
@@ -1239,6 +1340,8 @@
     ed.textLinesCache.clear();
     ed.hoveredLineId = null;
     ed.activeInlineTargetId = null;
+    ed.activeFontBadge = '';
+    await loadEditorFontCatalog();
     $('ed-result').innerHTML = '';
     $('ed-pw').value = presetPassword || '';
     $('ed-pw').classList.toggle('hidden', !info.needsUserPassword);

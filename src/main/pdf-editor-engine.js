@@ -1,7 +1,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const fontCatalog = require('./font-catalog');
 
 let mupdfPromise = null;
+const fontFileBytesCache = new Map();
+
+function readFontBytesCached(filePath) {
+  if (!fontFileBytesCache.has(filePath)) {
+    fontFileBytesCache.set(filePath, fs.readFileSync(filePath));
+  }
+  return fontFileBytesCache.get(filePath);
+}
 
 async function getMuPDF() {
   if (!mupdfPromise) {
@@ -70,12 +79,14 @@ function classifyFontStyle(fontObj) {
   } catch {
     // ignore
   }
-  if (!bold && /bold|black|heavy|semibold|demi|medi/i.test(name)) bold = true;
-  if (!italic && /italic|oblique|slant/i.test(name)) italic = true;
-  if (!mono && /courier|mono|consolas|menlo|dejavusansmono/i.test(name)) mono = true;
-  if (!serif && !mono && /times|serif|georgia|garamond|cambria|palatino|minion/i.test(name)) serif = true;
-  const fontFamily = mono ? 'courier' : serif ? 'times' : 'helvetica';
-  return { fontFamily, bold, italic, name };
+  const cleanName = fontCatalog.stripPdfSubsetPrefix(name);
+  if (!bold && /bold|black|heavy|semibold|demi|medi/i.test(cleanName)) bold = true;
+  if (!italic && /italic|oblique|slant/i.test(cleanName)) italic = true;
+  if (!mono && /courier|mono|consolas|menlo|dejavusansmono|console/i.test(cleanName)) mono = true;
+  if (!serif && !mono && /times|serif|georgia|garamond|cambria|palatino|antiqua|bookman|century(?!gothic)|minion|constantia/i.test(cleanName)) {
+    serif = true;
+  }
+  return { bold, italic, serif, mono, rawName: name, cleanName };
 }
 
 function escapePdfLiteral(str) {
@@ -147,7 +158,9 @@ function walkPageTextSegments(page, pageIndex = 0) {
           minY: Math.min(...ys),
           maxY: Math.max(...ys),
           size: Number(size) || 12,
-          fontFamily: style.fontFamily,
+          rawFontName: style.cleanName,
+          serif: style.serif,
+          mono: style.mono,
           bold: style.bold,
           italic: style.italic,
           colorHex: rgb01ToHex(color, '#0f172a'),
@@ -197,7 +210,11 @@ function walkPageTextSegments(page, pageIndex = 0) {
       if (start > end) continue;
 
       const slice = grp.slice(start, end + 1);
-      const text = slice.map((x) => x.c).join('');
+      const text = slice
+        .map((x) => x.c)
+        .join('')
+        .replace(/\u00A0/g, ' ')
+        .replace(/[\u2010\u2011]/g, '-');
       if (!text.trim()) continue;
 
       const nonSpace = slice.filter((x) => !/^\s$/.test(x.c));
@@ -215,9 +232,12 @@ function walkPageTextSegments(page, pageIndex = 0) {
       }
       if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) continue;
 
-      const fontSize = Math.max(6, Math.min(96, +(medianNum(nonSpace.map((x) => x.size), 12) * 2).toFixed(0) / 2));
+      const fontSize = Math.max(5, Math.min(96, +(medianNum(nonSpace.map((x) => x.size), 12)).toFixed(1)));
       const baselineY = medianNum(nonSpace.map((x) => x.oy), maxY - fontSize * 0.2);
-      const fontFamily = dominantValue(nonSpace.map((x) => x.fontFamily), 'helvetica');
+      const dominantRawFont = dominantValue(nonSpace.map((x) => x.rawFontName), '');
+      const isSerif = nonSpace.filter((x) => x.serif).length >= nonSpace.length / 2;
+      const isMono = nonSpace.filter((x) => x.mono).length >= nonSpace.length / 2;
+      const matched = fontCatalog.matchPdfFontToCatalog(dominantRawFont, { serif: isSerif, mono: isMono });
       const bold = nonSpace.filter((x) => x.bold).length >= nonSpace.length / 2;
       const italic = nonSpace.filter((x) => x.italic).length >= nonSpace.length / 2;
       const color = dominantValue(nonSpace.map((x) => x.colorHex), '#0f172a');
@@ -230,12 +250,15 @@ function walkPageTextSegments(page, pageIndex = 0) {
         maxX,
         maxY,
         baselineY,
+        origWidthPt: +(maxX - minX).toFixed(2),
         xNorm: Math.max(0, Math.min(1, (minX - bx0) / pageW)),
         yNorm: Math.max(0, Math.min(1, (minY - by0) / pageH)),
         wNorm: Math.max(0.005, Math.min(1, (maxX - minX) / pageW)),
         hNorm: Math.max(0.005, Math.min(1, (maxY - minY) / pageH)),
         baselineYNorm: Math.max(0, Math.min(1, (baselineY - by0) / pageH)),
-        fontFamily,
+        fontFamily: matched.fontFamily,
+        originalPdfFont: matched.originalPdfFont || dominantRawFont,
+        fontMatchedExact: matched.matchedExact,
         fontSize,
         bold,
         italic,
@@ -277,6 +300,9 @@ async function extractEditableTextLines({ filePath, password = '', pageIndex = 0
         hNorm: s.hNorm,
         baselineYNorm: s.baselineYNorm,
         fontFamily: s.fontFamily,
+        originalPdfFont: s.originalPdfFont,
+        fontMatchedExact: s.fontMatchedExact,
+        origWidthPt: s.origWidthPt,
         fontSize: s.fontSize,
         bold: s.bold,
         italic: s.italic,
@@ -288,6 +314,174 @@ async function extractEditableTextLines({ filePath, password = '', pageIndex = 0
   } finally {
     destroyQuietly(page, pdfDoc);
   }
+}
+
+function getAvailableFonts() {
+  return { ok: true, ...fontCatalog.getAvailableFontsForUI() };
+}
+
+function isWinAnsiSafe(str) {
+  // Printable ASCII + Latin-1 Supplement (excluding C1 controls 0x80..0x9F) + common WinAnsi punctuation
+  return /^[\x20-\x7E\xA0-\xFF\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2026\u20AC\u2122]*$/.test(String(str || ''));
+}
+
+function createPdfFontManager(mupdf, pdfDoc, prefix = 'PDFEdF') {
+  const cache = new Map();
+  const fzFontsToDestroy = [];
+  let usedTrueType = false;
+
+  const getFont = (fontFamily = 'Arial', bold = false, italic = false, needsFullUnicode = false) => {
+    const desc = fontCatalog.resolveFontDescriptor(fontFamily, Boolean(bold), Boolean(italic));
+    const mode = desc.kind === 'truetype' ? (needsFullUnicode ? 'tt-cid' : 'tt-simple') : 'bi';
+    const key =
+      desc.kind === 'truetype'
+        ? `${mode}|${desc.filePath}|${desc.subfontIndex}|${desc.syntheticBold ? 1 : 0}|${desc.syntheticItalic ? 1 : 0}`
+        : `bi|${desc.pdfFontName}`;
+
+    if (cache.has(key)) return cache.get(key);
+
+    let entry = null;
+    if (desc.kind === 'truetype' && desc.filePath) {
+      try {
+        const bytes = readFontBytesCached(desc.filePath);
+        const fzFont = new mupdf.Font(desc.postScript || desc.family, bytes, desc.subfontIndex || 0);
+        const fObj = needsFullUnicode ? pdfDoc.addFont(fzFont) : pdfDoc.addSimpleFont(fzFont, 'Latin');
+        fzFontsToDestroy.push(fzFont);
+        usedTrueType = true;
+        entry = {
+          resName: `${prefix}${cache.size}`,
+          fObj,
+          fzFont,
+          kind: needsFullUnicode ? 'truetype-cid' : 'truetype-simple',
+          syntheticBold: Boolean(desc.syntheticBold),
+          syntheticItalic: Boolean(desc.syntheticItalic),
+        };
+      } catch {
+        // Fallback safely to builtin font if a specific TTF fails to load
+      }
+    }
+
+    if (!entry) {
+      const pdfName = desc.pdfFontName || resolveFontName(fontFamily, bold, italic);
+      const fzFont = new mupdf.Font(pdfName);
+      const fObj = pdfDoc.addSimpleFont(fzFont);
+      fzFontsToDestroy.push(fzFont);
+      entry = {
+        resName: `${prefix}${cache.size}`,
+        fObj,
+        fzFont,
+        kind: 'builtin',
+        syntheticBold: false,
+        syntheticItalic: false,
+      };
+    }
+
+    cache.set(key, entry);
+    return entry;
+  };
+
+  const encodeTextOperand = (entry, text) => {
+    const str = String(text || '');
+    if (entry.kind === 'truetype-cid' && entry.fzFont) {
+      const hex = Array.from(str)
+        .map((ch) => {
+          let gid = 0;
+          try {
+            gid = entry.fzFont.encodeCharacter(ch);
+          } catch {
+            gid = 0;
+          }
+          return (gid >>> 0).toString(16).padStart(4, '0');
+        })
+        .join('');
+      return `<${hex}>`;
+    }
+    return `(${escapePdfLiteral(str)})`;
+  };
+
+  const measureTextWidthPt = (entry, text, fontSize) => {
+    if (!entry?.fzFont || !text) return 0;
+    let total = 0;
+    for (const ch of String(text)) {
+      try {
+        const gid = entry.fzFont.encodeCharacter(ch);
+        total += entry.fzFont.advanceGlyph(gid, 0) * fontSize;
+      } catch {
+        total += fontSize * 0.5;
+      }
+    }
+    return total;
+  };
+
+  const computeHorizontalScalePct = (entry, referenceText, origWidthPt, fontSize) => {
+    if (!referenceText || !origWidthPt || origWidthPt < 10 || !fontSize) return 100;
+    const natW = measureTextWidthPt(entry, referenceText, fontSize);
+    if (natW < 10) return 100;
+    const ratio = origWidthPt / natW;
+    if (ratio >= 0.8 && ratio <= 1.22 && Math.abs(ratio - 1) > 0.025) {
+      return +(ratio * 100).toFixed(1);
+    }
+    return 100;
+  };
+
+  const buildTextStreamOps = ({
+    entry,
+    lines,
+    dispX,
+    dispBaseY,
+    fontSize,
+    lineHeight,
+    invCtm,
+    rgb01,
+    tzPct = 100,
+    gsResName = null,
+  }) => {
+    const [tr, tg, tb] = rgb01;
+    const parts = ['q'];
+    if (gsResName) parts.push(`/${gsResName} gs`);
+    parts.push(`${tr} ${tg} ${tb} rg`);
+    if (entry.syntheticBold) {
+      parts.push(`${tr} ${tg} ${tb} RG ${(fontSize * 0.028).toFixed(2)} w 1 j`);
+    }
+    parts.push(`BT /${entry.resName} ${fontSize} Tf`);
+    if (entry.syntheticBold) parts.push('2 Tr');
+    if (tzPct && Math.abs(tzPct - 100) > 0.5) parts.push(`${tzPct} Tz`);
+
+    const skewC = entry.syntheticItalic ? 0.2126 : 0;
+    lines.forEach((line, idx) => {
+      // Display-space matrix [1, 0, skewC, -1, dispX, y] -> PDF user space via invCtm
+      const tm = mupdf.Matrix.concat([1, 0, skewC, -1, dispX, dispBaseY + idx * lineHeight], invCtm);
+      const tmStr = tm.map((n) => Number(n).toFixed(3)).join(' ');
+      parts.push(`${tmStr} Tm ${encodeTextOperand(entry, line)} Tj`);
+    });
+    parts.push('ET Q');
+    return parts.join(' ');
+  };
+
+  const finalizeSubsetting = () => {
+    if (!usedTrueType) return;
+    try {
+      if (typeof pdfDoc.subsetFonts === 'function') {
+        pdfDoc.subsetFonts();
+      }
+    } catch {
+      // keep full embedded font if subsetting fails on unusual PDFs
+    }
+  };
+
+  const destroy = () => {
+    destroyQuietly(...fzFontsToDestroy);
+  };
+
+  return {
+    getFont,
+    encodeTextOperand,
+    measureTextWidthPt,
+    computeHorizontalScalePct,
+    buildTextStreamOps,
+    finalizeSubsetting,
+    destroy,
+  };
 }
 
 function buildUniquePath(targetPath) {
@@ -464,23 +658,15 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
   const mupdf = await getMuPDF();
   let pdfDoc = null;
   let savedBuf = null;
+  let fontMgr = null;
 
   try {
     pdfDoc = openAuthenticatedPdf(mupdf, filePath, password);
     const totalPages = pdfDoc.countPages();
 
-    // Cache fonts & ExtGState opacity objects per save
-    const fontCache = new Map();
+    // TrueType + Builtin font manager with automatic PDF subsetting
+    fontMgr = createPdfFontManager(mupdf, pdfDoc, 'PDFEdF');
     const gsCache = new Map();
-
-    const getFontRef = (pdfFontName) => {
-      if (!fontCache.has(pdfFontName)) {
-        const resName = `PDFEdF${fontCache.size}`;
-        const fObj = pdfDoc.addSimpleFont(new mupdf.Font(pdfFontName));
-        fontCache.set(pdfFontName, { resName, fObj });
-      }
-      return fontCache.get(pdfFontName);
-    };
 
     const getGsRef = (opacity) => {
       const clamped = Math.max(0.05, Math.min(1, Number(opacity ?? 1)));
@@ -565,11 +751,11 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
         if (ed.type === 'edit-text') {
           const newText = String(ed.text ?? '');
           if (!newText.trim()) continue; // Deleted text line cleanly!
-          const pdfFontName = resolveFontName(ed.fontFamily, ed.bold, ed.italic);
-          const fontRef = getFontRef(pdfFontName);
-          usedFonts.set(fontRef.resName, fontRef.fObj);
+          const needsUnicode = !isWinAnsiSafe(newText.replace(/\n/g, ' '));
+          const fontEntry = fontMgr.getFont(ed.fontFamily || 'Arial', Boolean(ed.bold), Boolean(ed.italic), needsUnicode);
+          usedFonts.set(fontEntry.resName, fontEntry.fObj);
 
-          const fontSize = Math.max(6, Math.min(120, Number(ed.fontSize) || 12));
+          const fontSize = Math.max(5, Math.min(120, Number(ed.fontSize) || 12));
           const lineHeight = fontSize * 1.25;
           const lines = newText.split('\n');
           const dispX = bounds[0] + (Number(ed.xNorm) || 0) * dispW;
@@ -578,15 +764,26 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
               ? bounds[1] + Number(ed.baselineYNorm) * dispH
               : bounds[1] + (Number(ed.yNorm) || 0) * dispH + fontSize * 0.85;
 
-          const [tr, tg, tb] = hexToRgb01(ed.color || '#0f172a');
-          const parts = [`q /${gs.resName} gs ${tr} ${tg} ${tb} rg BT /${fontRef.resName} ${fontSize} Tf`];
-          lines.forEach((line, idx) => {
-            const tm = mupdf.Matrix.concat([1, 0, 0, -1, dispX, dispBaseY + idx * lineHeight], invCtm);
-            const tmStr = tm.map((n) => Number(n).toFixed(3)).join(' ');
-            parts.push(`${tmStr} Tm (${escapePdfLiteral(line)}) Tj`);
-          });
-          parts.push('ET Q');
-          ops.push(parts.join(' '));
+          // Calibrate horizontal character pitch (Tz) to original PDF line width if font family wasn't manually switched
+          const keptMatchedFont = !ed.origMatchedFontFamily || ed.fontFamily === ed.origMatchedFontFamily;
+          const tzPct = keptMatchedFont
+            ? fontMgr.computeHorizontalScalePct(fontEntry, ed.origText, ed.origWidthPt, fontSize)
+            : 100;
+
+          ops.push(
+            fontMgr.buildTextStreamOps({
+              entry: fontEntry,
+              lines,
+              dispX,
+              dispBaseY,
+              fontSize,
+              lineHeight,
+              invCtm,
+              rgb01: hexToRgb01(ed.color || '#0f172a'),
+              tzPct,
+              gsResName: gs.resName,
+            })
+          );
         } else if (ed.type === 'whiteout') {
           const [r, g, b] = hexToRgb01(ed.fillColor || '#ffffff');
           const rx = x0 + (Number(ed.xNorm) || 0) * pw;
@@ -660,36 +857,45 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
           });
           ops.push(`q /${gs.resName} gs 1 J 1 j ${sw} w ${sr} ${sg} ${sb} RG ${cmds.join(' ')} S Q`);
         } else if (ed.type === 'text' && ed.text && String(ed.text).trim()) {
-          const pdfFontName = resolveFontName(ed.fontFamily, ed.bold, ed.italic);
-          const fontRef = getFontRef(pdfFontName);
-          usedFonts.set(fontRef.resName, fontRef.fObj);
+          const needsUnicode = !isWinAnsiSafe(String(ed.text).replace(/\n/g, ' '));
+          const fontEntry = fontMgr.getFont(ed.fontFamily || 'Arial', Boolean(ed.bold), Boolean(ed.italic), needsUnicode);
+          usedFonts.set(fontEntry.resName, fontEntry.fObj);
 
-          const fontSize = Math.max(6, Math.min(120, Number(ed.fontSize) || 14));
+          const fontSize = Math.max(5, Math.min(120, Number(ed.fontSize) || 14));
           const lineHeight = fontSize * 1.25;
           const lines = String(ed.text).split('\n');
-          const tx = x0 + (Number(ed.xNorm) || 0.1) * pw;
-          const topY = y1 - (Number(ed.yNorm) || 0.1) * ph;
-          const maxLineLen = Math.max(...lines.map((l) => l.length), 1);
-          const estW = maxLineLen * fontSize * 0.58 + 8;
-          const estH = lines.length * lineHeight + 4;
+          const dispX = bounds[0] + (Number(ed.xNorm) || 0.1) * dispW;
+          const dispTopY = bounds[1] + (Number(ed.yNorm) || 0.1) * dispH;
+          const dispBaseY = dispTopY + fontSize * 0.88;
 
-          const parts = [`q /${gs.resName} gs`];
           if (ed.bgColor && ed.bgColor !== 'none' && ed.bgColor !== 'transparent') {
+            const maxLineW = Math.max(...lines.map((l) => fontMgr.measureTextWidthPt(fontEntry, l, fontSize)), fontSize * 2);
+            const estW = maxLineW + 8;
+            const estH = lines.length * lineHeight + 4;
+            const tx = x0 + (Number(ed.xNorm) || 0.1) * pw;
+            const topY = y1 - (Number(ed.yNorm) || 0.1) * ph;
             const [br, bg, bb] = hexToRgb01(ed.bgColor);
-            parts.push(`${br} ${bg} ${bb} rg ${(tx - 3).toFixed(2)} ${(topY - estH + 2).toFixed(2)} ${estW.toFixed(2)} ${estH.toFixed(2)} re f`);
+            ops.push(`q /${gs.resName} gs ${br} ${bg} ${bb} rg ${(tx - 3).toFixed(2)} ${(topY - estH + 2).toFixed(2)} ${estW.toFixed(2)} ${estH.toFixed(2)} re f Q`);
           }
-          const [tr, tg, tb] = hexToRgb01(ed.color || '#0f172a');
-          parts.push(`${tr} ${tg} ${tb} rg BT /${fontRef.resName} ${fontSize} Tf`);
-          lines.forEach((line, i) => {
-            const ly = topY - fontSize * 0.88 - i * lineHeight;
-            parts.push(`1 0 0 1 ${tx.toFixed(2)} ${ly.toFixed(2)} Tm (${escapePdfLiteral(line)}) Tj`);
-          });
-          parts.push('ET Q');
-          ops.push(parts.join(' '));
+
+          ops.push(
+            fontMgr.buildTextStreamOps({
+              entry: fontEntry,
+              lines,
+              dispX,
+              dispBaseY,
+              fontSize,
+              lineHeight,
+              invCtm,
+              rgb01: hexToRgb01(ed.color || '#0f172a'),
+              tzPct: 100,
+              gsResName: gs.resName,
+            })
+          );
         } else if (ed.type === 'stamp') {
           const stampGs = getGsRef(ed.opacity ?? 0.85);
           usedGs.set(stampGs.resName, stampGs.ref);
-          const fontRef = getFontRef('Helvetica-Bold');
+          const fontRef = fontMgr.getFont('Helvetica', true, false);
           usedFonts.set(fontRef.resName, fontRef.fObj);
 
           const label = String(ed.label || 'DISETUJUI').toUpperCase();
@@ -744,7 +950,8 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
       }
     }
 
-    savedBuf = pdfDoc.saveToBuffer('encrypt=none,compress,garbage=2');
+    fontMgr.finalizeSubsetting();
+    savedBuf = pdfDoc.saveToBuffer('encrypt=none,compress,garbage=4');
     const outBytes = Buffer.from(savedBuf.asUint8Array());
     const defaultOut = path.join(
       path.dirname(filePath),
@@ -768,12 +975,13 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
   } catch (err) {
     return { ok: false, error: err?.message || 'Gagal menyimpan hasil edit PDF.' };
   } finally {
+    if (fontMgr) fontMgr.destroy();
     destroyQuietly(savedBuf, pdfDoc);
   }
 }
 
 // ============================================================================
-// 2. FIND & REPLACE TEXT IN PDF (SURGICAL GLYPH ERASE + MATCHING FONT WRITE)
+// 2. FIND & REPLACE TEXT IN PDF (SURGICAL GLYPH ERASE + MATCHING TRUETYPE WRITE)
 // ============================================================================
 async function findAndReplaceText({
   filePath,
@@ -791,19 +999,12 @@ async function findAndReplaceText({
   const mupdf = await getMuPDF();
   let pdfDoc = null;
   let savedBuf = null;
+  let fontMgr = null;
 
   try {
     pdfDoc = openAuthenticatedPdf(mupdf, filePath, password);
     const totalPages = pdfDoc.countPages();
-    const fontCache = new Map();
-    const getFontRef = (pdfFontName) => {
-      if (!fontCache.has(pdfFontName)) {
-        const resName = `PDFEdRepF${fontCache.size}`;
-        const fObj = pdfDoc.addSimpleFont(new mupdf.Font(pdfFontName));
-        fontCache.set(pdfFontName, { resName, fObj });
-      }
-      return fontCache.get(pdfFontName);
-    };
+    fontMgr = createPdfFontManager(mupdf, pdfDoc, 'PDFEdRepF');
 
     let totalReplaced = 0;
     const perPage = [];
@@ -863,7 +1064,7 @@ async function findAndReplaceText({
             }
             if (Number.isFinite(minX)) {
               const style = matchStyle(minX, minY, maxX, maxY);
-              replacements.push({ quadList, minX, minY, maxX, maxY, style });
+              replacements.push({ variant, quadList, minX, minY, maxX, maxY, style });
             }
           }
         }
@@ -896,27 +1097,36 @@ async function findAndReplaceText({
         const { ensureSubDict } = ensurePageResources(pdfDoc, pageObj);
         const usedFonts = new Map();
         const ops = [];
-        const safeReplacement = escapePdfLiteral(replaceText);
 
         for (const rep of replacements) {
           if (!replaceText) continue;
           const boxH = Math.max(8, rep.maxY - rep.minY);
           const fontSize = rep.style?.fontSize || Math.max(7, Math.min(48, +(boxH * 0.76).toFixed(1)));
-          const pdfFontName = resolveFontName(
-            rep.style?.fontFamily || 'helvetica',
+          const fontEntry = fontMgr.getFont(
+            rep.style?.fontFamily || 'Arial',
             Boolean(rep.style?.bold),
-            Boolean(rep.style?.italic)
+            Boolean(rep.style?.italic),
+            !isWinAnsiSafe(replaceText)
           );
-          const fontRef = getFontRef(pdfFontName);
-          usedFonts.set(fontRef.resName, fontRef.fObj);
+          usedFonts.set(fontEntry.resName, fontEntry.fObj);
 
           const effectiveColor = textColor || rep.style?.color || '#0f172a';
-          const [tr, tg, tb] = hexToRgb01(effectiveColor);
           const baselineY = rep.style?.baselineY ?? rep.maxY - boxH * 0.2;
-          const tm = mupdf.Matrix.concat([1, 0, 0, -1, rep.minX, baselineY], invCtm);
-          const tmStr = tm.map((n) => Number(n).toFixed(3)).join(' ');
+          const tzPct = fontMgr.computeHorizontalScalePct(fontEntry, rep.variant, rep.maxX - rep.minX, fontSize);
 
-          ops.push(`q ${tr} ${tg} ${tb} rg BT /${fontRef.resName} ${fontSize} Tf ${tmStr} Tm (${safeReplacement}) Tj ET Q`);
+          ops.push(
+            fontMgr.buildTextStreamOps({
+              entry: fontEntry,
+              lines: [String(replaceText)],
+              dispX: rep.minX,
+              dispBaseY: baselineY,
+              fontSize,
+              lineHeight: fontSize * 1.25,
+              invCtm,
+              rgb01: hexToRgb01(effectiveColor),
+              tzPct,
+            })
+          );
         }
 
         if (ops.length > 0) {
@@ -935,6 +1145,7 @@ async function findAndReplaceText({
       return { ok: false, error: `Teks "${findText}" tidak ditemukan di dalam PDF ini.` };
     }
 
+    fontMgr.finalizeSubsetting();
     savedBuf = pdfDoc.saveToBuffer('encrypt=none,compress,garbage=4');
     const outBytes = Buffer.from(savedBuf.asUint8Array());
     const defaultOut = path.join(
@@ -958,11 +1169,13 @@ async function findAndReplaceText({
   } catch (err) {
     return { ok: false, error: err?.message || 'Gagal melakukan cari & ganti teks.' };
   } finally {
+    if (fontMgr) fontMgr.destroy();
     destroyQuietly(savedBuf, pdfDoc);
   }
 }
 
 module.exports = {
+  getAvailableFonts,
   extractEditableTextLines,
   applyCanvasEdits,
   findAndReplaceText,
