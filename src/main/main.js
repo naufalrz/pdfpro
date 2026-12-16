@@ -194,7 +194,7 @@ function buildAppMenu() {
             dialog.showMessageBox(mainWindow, {
               type: 'info',
               title: 'Tentang PDF Studio Pro',
-              message: `PDF Studio Pro v${app.getVersion()}`,
+              message: `PDF Studio Pro v${(() => { try { return require('../../package.json').version; } catch { return app.getVersion(); } })()}`,
               detail:
                 'Suite PDF Desktop Windows Lengkap & 100% Offline.\n\nPembaca Multi-Tab, Edit PDF Interaktif, Konversi Word/Excel/HTML/Gambar, Buka Kunci & Enkripsi AES-256, Redaksi Permanen, Tanda Tangan, Gabung, Pisah, Atur Halaman, & Kompresi.',
               buttons: ['OK'],

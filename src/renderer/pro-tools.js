@@ -590,7 +590,13 @@
 
   $('btn-org-pick').addEventListener('click', async () => {
     const file = await window.pdfApi.pickSinglePdf();
-    if (file) await loadOrganizePages(file);
+    if (file) {
+      $('org-pw').value = '';
+      await loadOrganizePages(file);
+    }
+  });
+  $('org-pw').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && orgState.filePath) loadOrganizePages(orgState.filePath);
   });
   $('btn-org-reload').addEventListener('click', () => {
     if (orgState.filePath) loadOrganizePages(orgState.filePath);
@@ -1206,8 +1212,11 @@
     $('sign-width-val').textContent = $('sign-width-range').value;
     const cur = signState.placements.find((p) => p.pageIndex === signState.pageIndex);
     if (cur) {
+      const imgEl = $('sign-page-stage').querySelector('img.stage-page-img');
+      const rect = imgEl ? imgEl.getBoundingClientRect() : { width: 595, height: 842 };
+      const pageAspect = rect.width / Math.max(1, rect.height);
       cur.wNorm = Number($('sign-width-range').value) / 100;
-      cur.hNorm = cur.wNorm / signState.sigAspect;
+      cur.hNorm = (cur.wNorm * pageAspect) / signState.sigAspect;
       renderSignOverlay();
     }
   });
@@ -1285,7 +1294,7 @@
     renderSignOverlay();
   });
 
-  async function loadSignPdfFile(file) {
+  async function loadSignPdfFile(file, presetPassword = '') {
     if (!file) return;
     const info = await window.pdfApi.inspectPdf(file);
     signState.filePath = file;
@@ -1293,9 +1302,10 @@
     signState.placements = [];
     $('sign-file-name').textContent = `${fileBaseName(file)} (${info.pageCount ? `${info.pageCount} hal` : ''})`;
     $('sign-file-name').style.color = 'var(--text-primary)';
+    $('sign-pw').value = presetPassword || '';
     $('sign-pw').classList.toggle('hidden', !info.needsUserPassword);
     $('sign-result').innerHTML = '';
-    if (!info.needsUserPassword) await renderSignPage();
+    if (!info.needsUserPassword || presetPassword) await renderSignPage();
   }
 
   async function pickSignPdf() {
@@ -1303,9 +1313,9 @@
     if (file) await loadSignPdfFile(file);
   }
 
-  window.pdfStudio.openInSign = async (filePath) => {
+  window.pdfStudio.openInSign = async (filePath, password = '') => {
     window.pdfStudio.switchView('sign');
-    await loadSignPdfFile(filePath);
+    await loadSignPdfFile(filePath, password);
   };
 
   $('btn-sign-pick').addEventListener('click', pickSignPdf);
@@ -1374,14 +1384,8 @@
   // =========================================================================
   const metaState = { filePath: null };
 
-  async function pickMetaPdf() {
-    const file = await window.pdfApi.pickSinglePdf();
-    if (!file) return;
-    const info = await window.pdfApi.inspectPdf(file);
-    metaState.filePath = file;
-    $('meta-file-name').textContent = `${fileBaseName(file)} (${formatBytes(info.fileSize || 0)})`;
-    $('meta-file-name').style.color = 'var(--text-primary)';
-    $('meta-pw-wrap').classList.toggle('hidden', !info.needsUserPassword);
+  async function populateMetaFields(file, password = '') {
+    const info = password ? await window.pdfApi.verifyPdf(file, password) : await window.pdfApi.inspectPdf(file);
     const m = info.metadata || {};
     $('meta-title').value = m.title || '';
     $('meta-author').value = m.author || '';
@@ -1389,8 +1393,26 @@
     $('meta-keywords').value = m.keywords || '';
     $('meta-creator').value = m.creator || '';
     $('meta-producer').value = m.producer || '';
+    return info;
+  }
+
+  async function pickMetaPdf() {
+    const file = await window.pdfApi.pickSinglePdf();
+    if (!file) return;
+    metaState.filePath = file;
+    $('meta-pw').value = '';
+    const info = await populateMetaFields(file);
+    $('meta-file-name').textContent = `${fileBaseName(file)} (${formatBytes(info.fileSize || 0)})`;
+    $('meta-file-name').style.color = 'var(--text-primary)';
+    $('meta-pw-wrap').classList.toggle('hidden', !info.needsUserPassword);
     $('meta-result').innerHTML = '';
   }
+
+  $('meta-pw').addEventListener('change', async () => {
+    if (metaState.filePath && $('meta-pw').value) {
+      await populateMetaFields(metaState.filePath, $('meta-pw').value);
+    }
+  });
 
   $('btn-meta-pick').addEventListener('click', pickMetaPdf);
   $('btn-meta-change').addEventListener('click', pickMetaPdf);

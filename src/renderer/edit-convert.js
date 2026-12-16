@@ -513,7 +513,8 @@
     });
 
     stage.appendChild(ta);
-    ta.focus();
+    const openedAt = Date.now();
+    setTimeout(() => ta.focus(), 0);
 
     let committed = false;
     const commit = () => {
@@ -549,7 +550,13 @@
       syncEditorControls();
     };
 
-    ta.addEventListener('blur', commit);
+    ta.addEventListener('blur', () => {
+      if (Date.now() - openedAt < 160) {
+        ta.focus();
+        return;
+      }
+      commit();
+    });
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
@@ -581,6 +588,7 @@
       ed.startPt = pt;
 
       if (ed.tool === 'text') {
+        e.preventDefault();
         openInlineTextBox(pt, null);
         return;
       }
@@ -760,14 +768,20 @@
     const bgImg = $('ed-bg-img');
     const canvas = $('editor-draw-canvas');
 
-    bgImg.onload = () => {
-      ed.baseImgNaturalW = bgImg.naturalWidth;
-      ed.baseImgNaturalH = bgImg.naturalHeight;
+    const initStage = () => {
+      ed.baseImgNaturalW = bgImg.naturalWidth || 595;
+      ed.baseImgNaturalH = bgImg.naturalHeight || 842;
       applyEditorZoom();
       bindCanvasEvents(canvas);
       redrawEditorCanvas();
       syncEditorControls();
     };
+
+    if (bgImg.complete && bgImg.naturalWidth > 0) {
+      initStage();
+    } else {
+      bgImg.onload = initStage;
+    }
   }
 
   function applyEditorZoom() {
@@ -785,7 +799,7 @@
     syncEditorControls();
   }
 
-  async function loadPdfIntoEditor(file) {
+  async function loadPdfIntoEditor(file, presetPassword = '') {
     if (!file) return;
     const info = await window.pdfApi.inspectPdf(file);
     ed.filePath = file;
@@ -795,8 +809,9 @@
     ed.redoStack = [];
     ed.selectedId = null;
     $('ed-result').innerHTML = '';
+    $('ed-pw').value = presetPassword || '';
     $('ed-pw').classList.toggle('hidden', !info.needsUserPassword);
-    if (!info.needsUserPassword) {
+    if (!info.needsUserPassword || presetPassword) {
       await renderEditorPage();
       showToast(`"${fileBaseName(file)}" siap diedit! Pilih alat di toolbar atas.`, 'info');
     } else {
@@ -810,9 +825,9 @@
     if (file) await loadPdfIntoEditor(file);
   });
 
-  window.pdfStudio.openInEditor = async (filePath) => {
+  window.pdfStudio.openInEditor = async (filePath, password = '') => {
     window.pdfStudio.switchView('editor');
-    await loadPdfIntoEditor(filePath);
+    await loadPdfIntoEditor(filePath, password);
   };
 
   $('ed-pw').addEventListener('keydown', (e) => {

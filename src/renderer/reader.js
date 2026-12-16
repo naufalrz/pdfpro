@@ -511,11 +511,11 @@
   $('btn-rd-print').addEventListener('click', printActiveReaderTab);
   $('btn-rd-to-edit').addEventListener('click', () => {
     const tab = getActiveTab();
-    if (tab && window.pdfStudio.openInEditor) window.pdfStudio.openInEditor(tab.filePath);
+    if (tab && window.pdfStudio.openInEditor) window.pdfStudio.openInEditor(tab.filePath, tab.password);
   });
   $('btn-rd-to-sign').addEventListener('click', () => {
     const tab = getActiveTab();
-    if (tab && window.pdfStudio.openInSign) window.pdfStudio.openInSign(tab.filePath);
+    if (tab && window.pdfStudio.openInSign) window.pdfStudio.openInSign(tab.filePath, tab.password);
   });
   $('btn-rd-to-unlock').addEventListener('click', async () => {
     const tab = getActiveTab();
@@ -574,11 +574,11 @@
     else if (action === 'switch-view' && payload) switchView(payload);
     else if (action === 'send-to-editor') {
       const tab = getActiveTab();
-      if (tab && window.pdfStudio.openInEditor) window.pdfStudio.openInEditor(tab.filePath);
+      if (tab && window.pdfStudio.openInEditor) window.pdfStudio.openInEditor(tab.filePath, tab.password);
       else switchView('editor');
     } else if (action === 'send-to-sign') {
       const tab = getActiveTab();
-      if (tab && window.pdfStudio.openInSign) window.pdfStudio.openInSign(tab.filePath);
+      if (tab && window.pdfStudio.openInSign) window.pdfStudio.openInSign(tab.filePath, tab.password);
       else switchView('sign');
     } else if (action === 'inspect-active') {
       const tab = getActiveTab();
@@ -699,6 +699,22 @@
     renderUpdaterStatus(st);
     if (st.state === 'available' && !$('updater-modal').classList.contains('open')) {
       showToast(`Pembaruan baru v${st.latestVersion} tersedia! Klik tombol Update untuk memasang.`, 'success');
+    }
+  });
+
+  // Keyboard shortcuts: Escape closes dialogs; ArrowLeft/Right & PageUp/Down flip Reader pages
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      $('default-app-modal')?.classList.remove('open');
+      $('updater-modal')?.classList.remove('open');
+      return;
+    }
+    if (!$('view-reader').classList.contains('active')) return;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      if (!$('btn-rd-next').disabled) $('btn-rd-next').click();
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      if (!$('btn-rd-prev').disabled) $('btn-rd-prev').click();
     }
   });
 

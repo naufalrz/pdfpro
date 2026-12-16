@@ -100,6 +100,14 @@ function buildUniquePath(targetPath) {
   return candidate;
 }
 
+function resolveSavePath(explicitOutputPath, fallbackAutoPath) {
+  if (explicitOutputPath) {
+    fs.mkdirSync(path.dirname(explicitOutputPath), { recursive: true });
+    return explicitOutputPath;
+  }
+  return buildUniquePath(fallbackAutoPath);
+}
+
 function openAuthenticatedPdf(mupdf, filePath, password = '') {
   if (!filePath || !fs.existsSync(filePath)) {
     throw new Error('File PDF tidak ditemukan.');
@@ -263,7 +271,7 @@ async function protectPdf({
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}_protected.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     const verification = await baseEngine.verifyPdf(finalPath, userPassword);
@@ -321,7 +329,7 @@ async function mergePdfs({ items = [], outputPath }) {
 
     savedBuf = outDoc.saveToBuffer('compress,garbage=2');
     const outBytes = Buffer.from(savedBuf.asUint8Array());
-    const finalPath = buildUniquePath(outputPath);
+    const finalPath = resolveSavePath(outputPath, outputPath);
     fs.writeFileSync(finalPath, outBytes);
 
     return {
@@ -536,7 +544,7 @@ async function organizePages({ filePath, password = '', operations = [], outputP
 
     savedBuf = outDoc.saveToBuffer('compress,garbage=2');
     const outBytes = Buffer.from(savedBuf.asUint8Array());
-    const finalPath = buildUniquePath(outputPath);
+    const finalPath = resolveSavePath(outputPath, outputPath);
     fs.writeFileSync(finalPath, outBytes);
 
     return {
@@ -617,7 +625,7 @@ async function compressPdf({ filePath, password = '', level = 'lossless', output
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}_compressed.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     const savedBytes = originalSize - outBytes.length;
@@ -791,7 +799,7 @@ async function imagesToPdf({
 
     savedBuf = outDoc.saveToBuffer('compress,garbage=2');
     const outBytes = Buffer.from(savedBuf.asUint8Array());
-    const finalPath = buildUniquePath(outputPath);
+    const finalPath = resolveSavePath(outputPath, outputPath);
     fs.writeFileSync(finalPath, outBytes);
 
     return {
@@ -1003,7 +1011,7 @@ async function applyWatermarkAndPageNumbers({
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}_stamped.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     return {
@@ -1073,7 +1081,7 @@ async function editMetadata({ filePath, password = '', mode = 'update', metadata
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}${suffix}.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     const updatedInfo = await baseEngine.inspectPdf(finalPath);
@@ -1228,7 +1236,7 @@ async function applyPermanentRedaction({
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}_redacted.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     const previewDataUrl = renderSinglePageDataUrl(mupdf, pdfDoc, perPageCounts[0].pageNumber - 1, 560);
@@ -1316,7 +1324,7 @@ async function signPdf({ filePath, password = '', placements = [], outputPath = 
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}_signed.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     const firstPage = Math.max(0, Math.min(Number(placements[0].pageIndex) || 0, totalPages - 1));

@@ -66,6 +66,14 @@ function buildUniquePath(targetPath) {
   return candidate;
 }
 
+function resolveSavePath(explicitOutputPath, fallbackAutoPath) {
+  if (explicitOutputPath) {
+    fs.mkdirSync(path.dirname(explicitOutputPath), { recursive: true });
+    return explicitOutputPath;
+  }
+  return buildUniquePath(fallbackAutoPath);
+}
+
 function openAuthenticatedPdf(mupdf, filePath, password = '') {
   if (!filePath || !fs.existsSync(filePath)) {
     throw new Error('File PDF tidak ditemukan.');
@@ -440,7 +448,7 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}_edited.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     const firstEditedPage = Math.max(0, Math.min(Number(edits[0]?.pageIndex) || 0, totalPages - 1));
@@ -592,7 +600,7 @@ async function findAndReplaceText({
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}_replaced.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, outBytes);
 
     const previewDataUrl = renderPreviewDataUrl(mupdf, pdfDoc, perPage[0].pageNumber - 1, 600);

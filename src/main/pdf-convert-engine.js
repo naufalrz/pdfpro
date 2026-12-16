@@ -62,6 +62,14 @@ function buildUniquePath(targetPath) {
   return candidate;
 }
 
+function resolveSavePath(explicitOutputPath, fallbackAutoPath) {
+  if (explicitOutputPath) {
+    fs.mkdirSync(path.dirname(explicitOutputPath), { recursive: true });
+    return explicitOutputPath;
+  }
+  return buildUniquePath(fallbackAutoPath);
+}
+
 function openAuthenticatedPdf(mupdf, filePath, password = '') {
   if (!filePath || !fs.existsSync(filePath)) {
     throw new Error('File PDF tidak ditemukan.');
@@ -219,7 +227,7 @@ async function pdfToWord({ filePath, password = '', mode = 'editable', outputPat
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}.docx`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, buffer);
 
     return {
@@ -322,7 +330,7 @@ async function pdfToExcel({ filePath, password = '', outputPath = null }) {
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}.xlsx`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     await workbook.xlsx.writeFile(finalPath);
     const stat = fs.statSync(finalPath);
 
@@ -385,7 +393,7 @@ ${pageSections.join('\n')}
 </html>`;
 
     const defaultOut = path.join(path.dirname(filePath), `${title}.html`);
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, fullHtml, 'utf8');
 
     return {
@@ -545,7 +553,7 @@ async function officeToPdf({ filePath, pageSize = 'A4', orientation = 'auto', ou
       path.dirname(filePath),
       `${path.basename(filePath, path.extname(filePath))}.pdf`
     );
-    const finalPath = buildUniquePath(outputPath || defaultOut);
+    const finalPath = resolveSavePath(outputPath, defaultOut);
     fs.writeFileSync(finalPath, pdfBytes);
 
     const mupdf = await getMuPDF();

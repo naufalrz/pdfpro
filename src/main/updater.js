@@ -147,7 +147,13 @@ function normalizeReleaseNotes(raw) {
 }
 
 function createUpdaterController(electronApp, getMainWindow) {
-  const currentVersion = electronApp.getVersion();
+  let pkgVersion = null;
+  try {
+    pkgVersion = require('../../package.json').version;
+  } catch {
+    pkgVersion = null;
+  }
+  const currentVersion = pkgVersion || electronApp.getVersion();
   const configPath = path.join(electronApp.getPath('userData'), 'updater-config.json');
 
   let config = loadConfig();
