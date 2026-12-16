@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+    <linearGradient id="doc" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <linearGradient id="lock" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)"/>
+  <!-- PDF Document -->
+  <g filter="url(#shadow)">
+    <path d="M68 54h72l42 42v100a14 14 0 0 1-14 14H68a14 14 0 0 1-14-14V68a14 14 0 0 1 14-14z" fill="url(#doc)"/>
+    <path d="M140 54v28a14 14 0 0 0 14 14h28z" fill="#CBD5E1"/>
+    <!-- PDF lines -->
+    <rect x="74" y="106" width="66" height="10" rx="5" fill="#94A3B8"/>
+    <rect x="74" y="128" width="84" height="10" rx="5" fill="#CBD5E1"/>
+    <rect x="74" y="150" width="56" height="10" rx="5" fill="#CBD5E1"/>
+    <!-- PDF red tag -->
+    <rect x="72" y="72" width="48" height="22" rx="6" fill="#EF4444"/>
+    <text x="96" y="87" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="800" fill="#FFFFFF" text-anchor="middle">PDF</text>
+  </g>
+  <!-- Unlocked Padlock Badge -->
+  <g filter="url(#shadow)" transform="translate(132, 128)">
+    <circle cx="48" cy="48" r="46" fill="#FFFFFF"/>
+    <circle cx="48" cy="48" r="40" fill="url(#lock)"/>
+    <!-- Open Shackle -->
+    <path d="M36 44V35a12 12 0 0 1 22.8-5.2" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>
+    <!-- Lock Body -->
+    <rect x="29" y="44" width="38" height="28" rx="7" fill="#FFFFFF"/>
+    <circle cx="48" cy="56" r="4" fill="#059669"/>
+    <rect x="46.2" y="58" width="3.6" height="7" rx="1.8" fill="#059669"/>
+  </g>
+</svg>

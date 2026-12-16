@@ -1,0 +1,104 @@
+{
+  "name": "pdf-studio-pro-desktop",
+  "version": "2.0.0",
+  "description": "PDF Studio Pro — Aplikasi Desktop Windows Lengkap ala Adobe Acrobat Pro (100% Offline & Lossless)",
+  "main": "src/main/main.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/naufalrz/pdfpro.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/pdf-engine.test.js && node tests/pdf-pro-engine.test.js && node tests/edit-convert.test.js && node tests/reader.test.js && node tests/updater.test.js",
+    "build:installer": "electron-builder --win nsis --publish never",
+    "build:portable": "electron-builder --win portable --publish never",
+    "build:all": "electron-builder --win nsis portable --publish never",
+    "release:patch": "npm version patch && git push origin main --follow-tags",
+    "release:minor": "npm version minor && git push origin main --follow-tags",
+    "release:major": "npm version major && git push origin main --follow-tags"
+  },
+  "keywords": [
+    "pdf",
+    "decrypt",
+    "unlock",
+    "remove-password",
+    "electron",
+    "mupdf"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "docx": "^9.17.0",
+    "electron-updater": "^6.8.11",
+    "exceljs": "^4.4.0",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.13.1",
+    "mupdf": "^1.25.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.local.pdfstudiopro",
+    "productName": "PDF Studio Pro",
+    "copyright": "Copyright (c) 2026 PDF Studio Pro",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/mupdf/**/*"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "naufalrz",
+        "repo": "pdfpro",
+        "releaseType": "release"
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "description": "Dokumen PDF (PDF Studio Pro)",
+        "mimeType": "application/pdf",
+        "role": "Editor",
+        "icon": "assets/icon.ico"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "PDF-Studio-Pro-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PDF Studio Pro",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "include": "build/installer.nsh",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

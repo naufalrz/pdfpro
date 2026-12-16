@@ -1,0 +1,1572 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>PDF Studio Pro — Suite PDF Lengkap &amp; Offline</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <path d="m9 15 2 2 4-4"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">PDF Studio Pro</div>
+          <div class="brand-sub">Suite PDF Offline &bull; v2.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Navigasi utama">
+        <button class="nav-item active" data-view="home">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect></svg>
+          <span>Semua Alat (Beranda)</span>
+        </button>
+        <button class="nav-item" data-view="reader">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+          <span>Pembaca PDF</span>
+          <span class="nav-badge" id="nav-reader-count">0</span>
+        </button>
+
+        <div class="nav-section-label">Keamanan</div>
+        <button class="nav-item" data-view="unlock">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 9.9-1"></path></svg>
+          <span>Buka Kunci PDF</span>
+          <span class="nav-badge" id="nav-queue-count">0</span>
+        </button>
+        <button class="nav-item" data-view="protect">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          <span>Proteksi &amp; Enkripsi</span>
+        </button>
+        <button class="nav-item" data-view="redact">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+          <span>Sensor / Redaksi</span>
+        </button>
+        <button class="nav-item" data-view="verify">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>
+          <span>Cek &amp; Verifikasi</span>
+        </button>
+
+        <div class="nav-section-label">Halaman</div>
+        <button class="nav-item" data-view="merge">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"></path><rect x="9" y="3" width="12" height="12" rx="2"></rect></svg>
+          <span>Gabung PDF</span>
+        </button>
+        <button class="nav-item" data-view="split">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>
+          <span>Pisah &amp; Ekstrak</span>
+        </button>
+        <button class="nav-item" data-view="organize">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+          <span>Atur Halaman</span>
+        </button>
+
+        <div class="nav-section-label">Optimasi &amp; Konversi</div>
+        <button class="nav-item" data-view="compress">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+          <span>Kompres PDF</span>
+        </button>
+        <button class="nav-item" data-view="convert">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+          <span>Konversi Dokumen</span>
+        </button>
+
+        <div class="nav-section-label">Edit &amp; Tanda Tangan</div>
+        <button class="nav-item" data-view="editor">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+          <span>Edit PDF (Visual)</span>
+        </button>
+        <button class="nav-item" data-view="watermark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
+          <span>Watermark &amp; Nomor</span>
+        </button>
+        <button class="nav-item" data-view="sign">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20H7L3 16l9.5-9.5a2.12 2.12 0 0 1 3 3L6 19"></path><path d="M15 6l3 3"></path></svg>
+          <span>Tanda Tangan PDF</span>
+        </button>
+        <button class="nav-item" data-view="metadata">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>
+          <span>Edit &amp; Sanitasi Info</span>
+        </button>
+
+        <div class="nav-section-label">Utilitas</div>
+        <button class="nav-item" data-view="history">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+          <span>Riwayat Sesi</span>
+          <span class="nav-badge" id="nav-history-count">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="privacy-card">
+          <div class="privacy-card-header">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+            <span>100% Offline &amp; Privat</span>
+          </div>
+          <p>Semua alat Edit, Konversi &amp; Keamanan PDF berjalan lokal tanpa internet.</p>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
+          <button class="theme-toggle" id="btn-theme-toggle" type="button" style="padding:7px 8px; font-size:12px;">
+            <svg id="icon-theme" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            <span id="label-theme">Gelap</span>
+          </button>
+          <button class="theme-toggle" id="btn-open-updater" type="button" style="padding:7px 8px; font-size:12px;" title="Periksa pembaruan aplikasi">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
+            <span id="label-update-btn">Update</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <!-- Global Permanent Update Notification Bar -->
+      <div class="global-update-banner hidden" id="global-update-banner">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+          <span id="banner-upd-text" style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Pembaruan baru tersedia!</span>
+          <div class="banner-mini-progress hidden" id="banner-upd-prog">
+            <div class="banner-mini-fill" id="banner-upd-fill"></div>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+          <button class="btn btn-sm hidden" id="btn-banner-download" type="button">Unduh Sekarang</button>
+          <button class="btn btn-sm hidden" id="btn-banner-install" type="button">Restart &amp; Pasang</button>
+          <button class="btn btn-sm btn-banner-ghost" id="btn-banner-detail" type="button">Detail</button>
+          <button class="btn btn-sm btn-banner-ghost btn-icon" id="btn-banner-dismiss" type="button" title="Tutup sementara">&times;</button>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 0: HOME HUB ==================== -->
+      <section class="view-panel active" id="view-home">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">PDF Studio Pro</h1>
+            <p class="view-subtitle">Pilih alat profesional yang Anda butuhkan — cepat, lossless, dan 100% offline di Windows.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-home-open-reader" type="button">Buka &amp; Baca PDF</button>
+            <button class="btn" data-jump="editor" type="button">Edit PDF</button>
+            <button class="btn" data-jump="convert" type="button">Konversi</button>
+            <button class="btn" data-jump="unlock" type="button">Buka Kunci</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <!-- Default Windows PDF App Integration Card -->
+          <div class="default-app-banner" id="default-app-banner">
+            <div style="display:flex; align-items:center; gap:12px;">
+              <div class="hub-icon blue">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="m9 15 2 2 4-4"></path></svg>
+              </div>
+              <div>
+                <div style="font-weight:700; font-size:13.5px;" id="default-app-title">Jadikan PDF Studio Pro sebagai Aplikasi PDF Default Windows</div>
+                <div style="font-size:12px; color:var(--text-secondary);" id="default-app-desc">Klik dua kali file .pdf mana saja di Windows Explorer untuk langsung membukanya di Pembaca Multi-Tab PDF Studio Pro.</div>
+              </div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-set-default-pdf" type="button">Atur sebagai Default .PDF</button>
+          </div>
+          <div class="hub-section">
+            <h2 class="hub-section-title">Keamanan &amp; Privasi Dokumen</h2>
+            <div class="hub-grid">
+              <button class="hub-card" data-jump="unlock">
+                <div class="hub-icon green"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 9.9-1"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Buka Kunci PDF</div>
+                  <div class="hub-card-desc">Hapus password buka &amp; batasan izin (Print/Copy/Edit) secara batch &amp; ZIP.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="protect">
+                <div class="hub-icon blue"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Proteksi &amp; Enkripsi</div>
+                  <div class="hub-card-desc">Kunci PDF dengan AES-256, password buka/owner, dan batasan izin detail.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="redact">
+                <div class="hub-icon red"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></div>
+                <div>
+                  <div class="hub-card-title">Sensor / Redaksi Permanen</div>
+                  <div class="hub-card-desc">Hapus permanen NIK, email, nomor HP, atau kata sensitif (teks &amp; Regex).</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="verify">
+                <div class="hub-icon green"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Cek &amp; Verifikasi 6-Poin</div>
+                  <div class="hub-card-desc">Audit status enkripsi, kamus /Encrypt, izin dokumen, &amp; pratinjau PDF.</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div class="hub-section">
+            <h2 class="hub-section-title">Organisasi Halaman</h2>
+            <div class="hub-grid">
+              <button class="hub-card" data-jump="merge">
+                <div class="hub-icon blue"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"></path><rect x="9" y="3" width="12" height="12" rx="2"></rect></svg></div>
+                <div>
+                  <div class="hub-card-title">Gabung PDF (Merge)</div>
+                  <div class="hub-card-desc">Satukan banyak file PDF, atur urutan &amp; pilih rentang halaman tiap file.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="split">
+                <div class="hub-icon amber"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line></svg></div>
+                <div>
+                  <div class="hub-card-title">Pisah &amp; Ekstrak Halaman</div>
+                  <div class="hub-card-desc">Pecah PDF per halaman, per rentang, atau ekstrak halaman tertentu ke folder/ZIP.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="organize">
+                <div class="hub-icon purple"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg></div>
+                <div>
+                  <div class="hub-card-title">Atur Halaman Visual</div>
+                  <div class="hub-card-desc">Putar (90°/180°), susun ulang, duplikat, atau hapus halaman lewat grid thumbnail.</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div class="hub-section">
+            <h2 class="hub-section-title">Optimasi, Konversi, &amp; Edit Profesional</h2>
+            <div class="hub-grid">
+              <button class="hub-card" data-jump="compress">
+                <div class="hub-icon green"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg></div>
+                <div>
+                  <div class="hub-card-title">Kompres &amp; Optimasi PDF</div>
+                  <div class="hub-card-desc">Perkecil ukuran PDF (Lossless, Seimbang, Maksimal) dengan statistik penghematan.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="editor">
+                <div class="hub-icon blue"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Edit PDF Interaktif</div>
+                  <div class="hub-card-desc">Tambah &amp; ganti teks, whiteout, stabilo, kotak/panah, pena bebas, sisip gambar &amp; stempel.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="convert">
+                <div class="hub-icon amber"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Konversi Dokumen Lengkap</div>
+                  <div class="hub-card-desc">PDF &harr; Word (.docx), Excel (.xlsx), HTML, Gambar (PNG/JPG), &amp; Teks (.txt).</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="watermark">
+                <div class="hub-icon blue"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Watermark &amp; Nomor Halaman</div>
+                  <div class="hub-card-desc">Tambahkan cap diagonal/berulang &amp; penomoran halaman dengan pratinjau langsung.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="sign">
+                <div class="hub-icon purple"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20H7L3 16l9.5-9.5a2.12 2.12 0 0 1 3 3L6 19"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Tanda Tangan PDF</div>
+                  <div class="hub-card-desc">Gambar tanda tangan di pad atau unggah PNG, lalu klik posisi langsung di halaman.</div>
+                </div>
+              </button>
+              <button class="hub-card" data-jump="metadata">
+                <div class="hub-icon red"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path></svg></div>
+                <div>
+                  <div class="hub-card-title">Edit &amp; Sanitasi Metadata</div>
+                  <div class="hub-card-desc">Ubah judul/penulis/properti PDF atau bersihkan seluruh metadata &amp; XMP tersembunyi.</div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 0B: MULTI-TAB PDF READER (ADOBE / FOXIT STYLE) ==================== -->
+      <section class="view-panel" id="view-reader">
+        <div class="reader-shell">
+          <!-- Document Tab Bar -->
+          <div class="reader-tabbar" id="reader-tabbar">
+            <button class="btn btn-sm btn-ghost" id="btn-reader-new-tab" type="button" title="Buka PDF di tab baru (Ctrl+O)">+ Buka PDF</button>
+          </div>
+
+          <!-- Reader Controls Toolbar -->
+          <div class="reader-toolbar">
+            <div class="reader-toolbar-group">
+              <button class="tool-btn" id="btn-rd-toggle-side" type="button" title="Tampilkan / sembunyikan Thumbnail &amp; Daftar Isi">Panel</button>
+              <span class="toolbar-sep"></span>
+              <button class="btn btn-sm btn-icon" id="btn-rd-prev" type="button" disabled title="Halaman sebelumnya">&larr;</button>
+              <input type="number" id="rd-page-input" class="input mono" min="1" value="1" style="width:54px; padding:4px 6px; text-align:center; font-size:12.5px;" disabled />
+              <span id="rd-page-total" class="meta-mono" style="font-size:12px; color:var(--text-muted);">/ -</span>
+              <button class="btn btn-sm btn-icon" id="btn-rd-next" type="button" disabled title="Halaman berikutnya">&rarr;</button>
+            </div>
+
+            <div class="reader-toolbar-group">
+              <button class="btn btn-sm btn-ghost btn-icon" id="btn-rd-zoom-out" type="button" disabled title="Perkecil (Ctrl+-)">&minus;</button>
+              <span id="rd-zoom-label" class="meta-mono" style="font-size:12px; min-width:44px; text-align:center;">100%</span>
+              <button class="btn btn-sm btn-ghost btn-icon" id="btn-rd-zoom-in" type="button" disabled title="Perbesar (Ctrl+=)">+</button>
+              <button class="tool-btn" id="btn-rd-rotate" type="button" disabled title="Putar tampilan +90° (Ctrl+R)">Putar</button>
+              <button class="tool-btn" id="btn-rd-find" type="button" disabled title="Cari teks (Ctrl+F)">Cari</button>
+              <button class="tool-btn" id="btn-rd-print" type="button" disabled title="Cetak PDF (Ctrl+P)">Cetak</button>
+            </div>
+
+            <div class="reader-toolbar-group">
+              <button class="btn btn-sm" id="btn-rd-to-edit" type="button" disabled>Edit PDF</button>
+              <button class="btn btn-sm" id="btn-rd-to-sign" type="button" disabled>Tanda Tangan</button>
+              <button class="btn btn-sm hidden" id="btn-rd-to-unlock" type="button" style="border-color:var(--warning-border); color:var(--warning);">Buka Kunci</button>
+              <button class="btn btn-sm btn-ghost" id="btn-rd-props" type="button" disabled>Info</button>
+            </div>
+          </div>
+
+          <!-- Inline Search Bar (Ctrl+F) -->
+          <div class="reader-find-bar hidden" id="rd-find-bar">
+            <input type="text" id="rd-find-input" class="input" style="max-width:300px; padding:5px 10px;" placeholder="Cari kata di dokumen PDF..." />
+            <button class="btn btn-sm btn-primary" id="btn-rd-find-go" type="button">Cari</button>
+            <button class="btn btn-sm btn-icon" id="btn-rd-find-prev" type="button" disabled title="Hasil sebelumnya">&uarr;</button>
+            <button class="btn btn-sm btn-icon" id="btn-rd-find-next" type="button" disabled title="Hasil berikutnya">&darr;</button>
+            <span id="rd-find-status" class="meta-mono" style="font-size:12px; color:var(--text-muted);"></span>
+            <button class="btn btn-sm btn-ghost" id="btn-rd-find-close" type="button" style="margin-left:auto;">Tutup</button>
+          </div>
+
+          <!-- Split Reader Workspace -->
+          <div class="reader-body">
+            <aside class="reader-sidepane" id="rd-sidepane">
+              <div class="reader-side-tabs">
+                <button class="seg-btn active" data-rd-side="thumbs" type="button">Halaman</button>
+                <button class="seg-btn" data-rd-side="outline" type="button">Daftar Isi</button>
+              </div>
+              <div class="reader-side-list" id="rd-thumbs-list"></div>
+              <div class="reader-side-list hidden" id="rd-outline-list"></div>
+            </aside>
+
+            <div class="reader-viewport" id="rd-viewport">
+              <div class="empty-state" style="max-width:480px; margin-top:60px;">
+                <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+                <div style="font-weight:700; font-size:15px; color:var(--text-primary);">Pembaca PDF Multi-Tab</div>
+                <div style="font-size:12.5px;">Klik <strong>+ Buka PDF</strong> (atau tekan <code>Ctrl+O</code>) maupun tarik file PDF ke jendela ini untuk membaca, mencari teks, mencetak, atau langsung mengeditnya.</div>
+                <button class="btn btn-primary btn-sm" id="btn-rd-empty-open" type="button" style="margin-top:8px;">Buka File PDF</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 1: UNLOCK ==================== -->
+      <section class="view-panel" id="view-unlock">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Hapus Password &amp; Proteksi PDF</h1>
+            <p class="view-subtitle">Hapus password buka atau batasan izin (cetak, salin, edit) untuk satu maupun banyak PDF sekaligus.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn" id="btn-add-files" type="button">Pilih PDF</button>
+            <button class="btn" id="btn-add-folder" type="button">Pilih Folder</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="dropzone" id="unlock-dropzone">
+            <div class="dropzone-main">
+              <div class="dropzone-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+              </div>
+              <div>
+                <div class="dropzone-title">Tarik &amp; lepas file PDF ke sini</div>
+                <div class="dropzone-hint">Mendukung banyak file sekaligus (Batch) &bull; Enkripsi RC4, AES-128, hingga AES-256</div>
+              </div>
+            </div>
+            <div class="dropzone-buttons">
+              <button class="btn btn-primary btn-sm" id="btn-drop-pick-files" type="button">Pilih File PDF</button>
+              <button class="btn btn-sm" id="btn-drop-pick-folder" type="button">Tambah dari Folder</button>
+            </div>
+          </div>
+
+          <div class="controls-grid">
+            <div class="card">
+              <div class="card-label">
+                <span>Password Bersama (Batch)</span>
+                <span style="font-weight: 500; text-transform: none; letter-spacing: 0;">Opsional</span>
+              </div>
+              <div class="input-group">
+                <input type="password" id="global-password" class="input with-eye" placeholder="Isi jika semua PDF memakai password yang sama..." autocomplete="off" />
+                <button class="eye-btn" id="btn-toggle-global-pw" type="button" title="Tampilkan / sembunyikan password">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                </button>
+              </div>
+              <div style="margin-top: 7px; font-size: 11.5px; color: var(--text-muted);">
+                File dengan <strong>kunci izin saja</strong> (tanpa password buka) akan dibuka otomatis tanpa perlu password.
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-label">
+                <span>Tujuan Penyimpanan Hasil</span>
+                <span style="font-weight: 500; text-transform: none; letter-spacing: 0;">File asli tetap aman</span>
+              </div>
+              <div class="segmented" role="radiogroup">
+                <button class="seg-btn active" data-output-mode="same" type="button">Folder Asal</button>
+                <button class="seg-btn" data-output-mode="folder" type="button">Pilih Folder</button>
+                <button class="seg-btn" data-output-mode="zip" type="button">Export ZIP</button>
+              </div>
+              <div class="output-folder-row hidden" id="custom-folder-row">
+                <div class="path-chip" id="custom-folder-path">Belum memilih folder tujuan...</div>
+                <button class="btn btn-sm" id="btn-choose-output-folder" type="button">Pilih...</button>
+              </div>
+              <div class="output-folder-row hidden" id="zip-info-row">
+                <div class="path-chip">Semua PDF hasil akan dikemas ke dalam 1 arsip .zip saat diproses</div>
+              </div>
+              <div class="output-folder-row" id="same-folder-row">
+                <div class="path-chip">Disimpan di folder yang sama dengan akhiran <strong>_unlocked.pdf</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="queue-header hidden" id="queue-header">
+            <div class="queue-stats" id="queue-stats"></div>
+            <div style="display: flex; gap: 6px;">
+              <button class="btn btn-sm btn-ghost" id="btn-clear-done" type="button">Hapus yg Selesai</button>
+              <button class="btn btn-sm btn-danger-ghost" id="btn-clear-all" type="button">Kosongkan Semua</button>
+            </div>
+          </div>
+
+          <div class="file-list" id="file-list"></div>
+        </div>
+
+        <footer class="action-footer">
+          <div class="progress-wrap">
+            <div class="progress-text">
+              <span id="progress-label">Tambahkan file PDF untuk memulai</span>
+              <span id="progress-percent" class="meta-mono"></span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <button class="btn hidden" id="btn-open-last-output" type="button">Buka Lokasi Hasil</button>
+            <button class="btn btn-primary" id="btn-unlock-all" type="button" disabled>
+              <span id="btn-unlock-all-label">Hapus Password Semua</span>
+            </button>
+          </div>
+        </footer>
+      </section>
+
+      <!-- ==================== VIEW 2: PROTECT / ENCRYPT ==================== -->
+      <section class="view-panel" id="view-protect">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Proteksi &amp; Enkripsi PDF</h1>
+            <p class="view-subtitle">Lindungi dokumen dengan kata sandi buka, password owner, standar AES-256, dan pembatasan izin granular.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-protect-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar" id="protect-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-neutral">Sumber</span>
+              <span id="protect-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+            </div>
+            <button class="btn btn-sm" id="btn-protect-change" type="button">Pilih PDF</button>
+          </div>
+
+          <div class="controls-grid">
+            <div class="card form-stack">
+              <div class="card-label"><span>Kata Sandi &amp; Algoritma</span></div>
+              <div class="field">
+                <label for="protect-user-pw">Password Buka (User Password) &mdash; Opsional</label>
+                <input type="password" id="protect-user-pw" class="input" placeholder="Wajib dimasukkan saat orang membuka PDF..." autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="protect-owner-pw">Password Izin (Owner Password) &mdash; Opsional</label>
+                <input type="password" id="protect-owner-pw" class="input" placeholder="Untuk mengunci izin cetak/salin/edit..." autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="protect-alg">Tingkat Enkripsi</label>
+                <select id="protect-alg" class="select">
+                  <option value="aes-256" selected>AES-256 (PDF 2.0 &bull; Keamanan Tertinggi)</option>
+                  <option value="aes-128">AES-128 (PDF 1.6+ &bull; Kompatibel Luas)</option>
+                  <option value="rc4-128">RC4-128 (PDF 1.4 &bull; Legacy)</option>
+                </select>
+              </div>
+              <div class="field hidden" id="protect-src-pw-wrap">
+                <label for="protect-src-pw">Password Buka File Asal (File sumber terkunci)</label>
+                <input type="password" id="protect-src-pw" class="input" placeholder="Masukkan password file sumber..." />
+              </div>
+            </div>
+
+            <div class="card form-stack">
+              <div class="card-label"><span>Izin yang Diperbolehkan</span></div>
+              <div class="checkbox-grid">
+                <label class="check-toggle"><input type="checkbox" id="perm-print" checked /> Izinkan Cetak</label>
+                <label class="check-toggle"><input type="checkbox" id="perm-printhq" checked /> Cetak Resolusi Tinggi</label>
+                <label class="check-toggle"><input type="checkbox" id="perm-copy" /> Izinkan Salin Teks</label>
+                <label class="check-toggle"><input type="checkbox" id="perm-edit" /> Izinkan Edit Konten</label>
+                <label class="check-toggle"><input type="checkbox" id="perm-annotate" /> Izinkan Komentar</label>
+                <label class="check-toggle"><input type="checkbox" id="perm-form" checked /> Izinkan Isi Formulir</label>
+                <label class="check-toggle"><input type="checkbox" id="perm-assemble" /> Susun Halaman</label>
+                <label class="check-toggle"><input type="checkbox" id="perm-access" checked /> Aksesibilitas Teks</label>
+              </div>
+              <button class="btn btn-primary" id="btn-protect-run" type="button" style="margin-top: auto;">Enkripsi &amp; Simpan PDF</button>
+            </div>
+          </div>
+
+          <div id="protect-result"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: REDACT / SENSOR PERMANEN ==================== -->
+      <section class="view-panel" id="view-redact">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Sensor / Redaksi Permanen (Acrobat Pro)</h1>
+            <p class="view-subtitle">Hitamkan dan hapus permanen teks sensitif dari aliran data PDF sehingga tidak dapat disalin atau dicari lagi.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-redact-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-danger">Redaksi</span>
+              <span id="redact-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+            </div>
+            <button class="btn btn-sm" id="btn-redact-change" type="button">Pilih PDF</button>
+          </div>
+
+          <div class="pro-split-layout">
+            <div class="card form-stack">
+              <div class="card-label"><span>Kata / Pola Sensitif untuk Disensor</span></div>
+              <div class="field">
+                <label for="redact-patterns">Daftar teks atau Regex (1 pola per baris)</label>
+                <textarea id="redact-patterns" class="textarea mono" placeholder="Contoh:&#10;3174012345678901&#10;nama@perusahaan.com&#10;RAHASIA"></textarea>
+              </div>
+              <div class="field">
+                <label>Preset Pola Regex Cepat</label>
+                <div class="chip-bar">
+                  <button class="chip-btn" data-redact-preset="email" type="button">+ Email</button>
+                  <button class="chip-btn" data-redact-preset="phone" type="button">+ No. HP (ID)</button>
+                  <button class="chip-btn" data-redact-preset="nik" type="button">+ NIK (16 Digit)</button>
+                  <button class="chip-btn" data-redact-preset="card" type="button">+ Kartu / Rekening</button>
+                </div>
+              </div>
+              <div class="checkbox-grid">
+                <label class="check-toggle"><input type="checkbox" id="redact-regex" /> Mode Regex</label>
+                <label class="check-toggle"><input type="checkbox" id="redact-case" /> Peka Huruf Besar/Kecil</label>
+              </div>
+              <div class="field hidden" id="redact-pw-wrap">
+                <label for="redact-pw">Password PDF Sumber</label>
+                <input type="password" id="redact-pw" class="input" placeholder="Masukkan password..." />
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button class="btn" id="btn-redact-search" type="button" style="flex:1;">1. Cari Kecocokan</button>
+                <button class="btn btn-primary" id="btn-redact-apply" type="button" style="flex:1; background: var(--danger); border-color: var(--danger);">2. Sensor Permanen</button>
+              </div>
+            </div>
+
+            <div class="card form-stack" id="redact-output-panel">
+              <div class="card-label"><span>Hasil Pemindaian &amp; Pratinjau Redaksi</span></div>
+              <div style="color: var(--text-muted); font-size: 13px;">Pilih PDF, masukkan teks atau pola Regex, lalu klik <strong>1. Cari Kecocokan</strong> untuk memeriksa halaman mana saja yang akan disensor sebelum menerapkan redaksi permanen.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: VERIFY ==================== -->
+      <section class="view-panel" id="view-verify">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Cek &amp; Verifikasi Keamanan PDF</h1>
+            <p class="view-subtitle">Pastikan file PDF hasil benar-benar bebas password, tanpa enkripsi, dan semua izin (cetak/salin/edit) terbuka.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-verify-pick" type="button">Pilih PDF untuk Dicek</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="dropzone" id="verify-dropzone">
+            <div class="dropzone-main">
+              <div class="dropzone-icon" style="background: var(--success-soft); color: var(--success);">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>
+              </div>
+              <div>
+                <div class="dropzone-title">Tarik file PDF ke sini untuk verifikasi keamanan</div>
+                <div class="dropzone-hint">Memeriksa 6 kriteria: validitas PDF, password buka, kamus /Encrypt, izin dokumen, keterbacaan halaman, &amp; metadata</div>
+              </div>
+            </div>
+            <div class="dropzone-buttons">
+              <button class="btn btn-sm" id="btn-verify-drop-pick" type="button">Pilih File PDF</button>
+            </div>
+          </div>
+          <div id="verify-report-container" class="hidden" style="display: flex; flex-direction: column; gap: 16px;"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: MERGE PDF ==================== -->
+      <section class="view-panel" id="view-merge">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Gabung PDF (Merge)</h1>
+            <p class="view-subtitle">Satukan banyak file PDF menjadi satu dokumen, atur urutan naik/turun, dan pilih rentang halaman opsional.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn" id="btn-merge-clear" type="button">Kosongkan</button>
+            <button class="btn btn-primary" id="btn-merge-add" type="button">+ Tambah File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="dropzone" id="merge-dropzone">
+            <div class="dropzone-main">
+              <div class="dropzone-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"></path><rect x="9" y="3" width="12" height="12" rx="2"></rect></svg>
+              </div>
+              <div>
+                <div class="dropzone-title">Tarik beberapa PDF ke sini untuk digabungkan</div>
+                <div class="dropzone-hint">Urutan dapat digeser bebas &bull; Dapat menggabungkan sebagian halaman saja (contoh: 1-3, 5)</div>
+              </div>
+            </div>
+            <div class="dropzone-buttons">
+              <button class="btn btn-primary btn-sm" id="btn-merge-drop-add" type="button">Pilih File PDF</button>
+            </div>
+          </div>
+
+          <div class="file-list" id="merge-list"></div>
+          <div id="merge-result"></div>
+        </div>
+
+        <footer class="action-footer">
+          <div id="merge-summary" style="font-size: 13px; color: var(--text-secondary);">Tambahkan minimal 2 file PDF untuk digabungkan</div>
+          <button class="btn btn-primary" id="btn-merge-run" type="button" disabled>Gabungkan &amp; Simpan PDF</button>
+        </footer>
+      </section>
+
+      <!-- ==================== VIEW 6: SPLIT & EXTRACT ==================== -->
+      <section class="view-panel" id="view-split">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Pisah &amp; Ekstrak Halaman PDF</h1>
+            <p class="view-subtitle">Pecah dokumen besar berdasarkan rentang halaman, setiap N halaman, atau ekstrak halaman pilihan ke folder / ZIP.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-split-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-warning">Pisah</span>
+              <span id="split-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+            </div>
+            <button class="btn btn-sm" id="btn-split-change" type="button">Pilih PDF</button>
+          </div>
+
+          <div class="preset-grid" id="split-mode-cards">
+            <button class="preset-card active" data-split-mode="every" type="button">
+              <div class="preset-card-title">Pisah Setiap N Halaman</div>
+              <div class="preset-card-desc">Contoh: tiap 1 halaman jadi file terpisah, atau tiap 2 halaman.</div>
+            </button>
+            <button class="preset-card" data-split-mode="ranges" type="button">
+              <div class="preset-card-title">Pisah per Rentang Bagian</div>
+              <div class="preset-card-desc">Tentukan batas tiap file dengan titik koma, mis. <code>1-3; 4-6; 7-end</code>.</div>
+            </button>
+            <button class="preset-card" data-split-mode="extract" type="button">
+              <div class="preset-card-title">Ekstrak Halaman Tertentu</div>
+              <div class="preset-card-desc">Ambil halaman pilihan saja (mis. <code>1, 3, 5-8</code>) ke 1 file PDF baru.</div>
+            </button>
+          </div>
+
+          <div class="card form-stack">
+            <div class="field-row">
+              <div class="field" id="split-every-field">
+                <label for="split-every-n">Jumlah halaman per file</label>
+                <input type="number" id="split-every-n" class="input" min="1" value="1" />
+              </div>
+              <div class="field hidden" id="split-range-field">
+                <label for="split-range-text" id="split-range-label">Rentang Halaman</label>
+                <input type="text" id="split-range-text" class="input mono" placeholder="Contoh: 1-3; 4-6; 7-end" />
+              </div>
+              <div class="field">
+                <label for="split-output-mode">Format Penyimpanan</label>
+                <select id="split-output-mode" class="select">
+                  <option value="folder">Simpan ke Folder Pilihan</option>
+                  <option value="zip">Kemas Semua ke Arsip ZIP</option>
+                </select>
+              </div>
+            </div>
+            <div class="field hidden" id="split-pw-wrap">
+              <label for="split-pw">Password PDF Sumber</label>
+              <input type="password" id="split-pw" class="input" placeholder="Masukkan password..." />
+            </div>
+            <div style="display:flex; justify-content: flex-end;">
+              <button class="btn btn-primary" id="btn-split-run" type="button">Proses Pemisahan PDF</button>
+            </div>
+          </div>
+
+          <div id="split-result"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 7: ORGANIZE PAGES (VISUAL GRID) ==================== -->
+      <section class="view-panel" id="view-organize">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Atur Halaman Visual</h1>
+            <p class="view-subtitle">Putar, geser urutan, duplikat, atau hapus halaman langsung lewat tampilan grid thumbnail.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn" id="btn-org-rot-all" type="button" disabled>Putar Semua +90&deg;</button>
+            <button class="btn" id="btn-org-reverse" type="button" disabled>Balik Urutan</button>
+            <button class="btn" id="btn-org-reset" type="button" disabled>Reset</button>
+            <button class="btn btn-primary" id="btn-org-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-neutral">Halaman</span>
+              <span id="org-file-name" style="font-weight: 600; color: var(--text-muted);">Pilih PDF untuk menampilkan seluruh thumbnail halaman...</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input type="password" id="org-pw" class="input hidden" style="width:180px;" placeholder="Password PDF..." />
+              <button class="btn btn-sm hidden" id="btn-org-reload" type="button">Muat Ulang</button>
+            </div>
+          </div>
+
+          <div class="org-grid" id="org-grid"></div>
+          <div id="org-result"></div>
+        </div>
+
+        <footer class="action-footer">
+          <div id="org-summary" style="font-size: 13px; color: var(--text-secondary);">Belum ada dokumen yang dimuat</div>
+          <button class="btn btn-primary" id="btn-org-save" type="button" disabled>Simpan PDF Hasil Susunan</button>
+        </footer>
+      </section>
+
+      <!-- ==================== VIEW 8: COMPRESS PDF ==================== -->
+      <section class="view-panel" id="view-compress">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Kompres &amp; Optimasi PDF</h1>
+            <p class="view-subtitle">Perkecil ukuran file PDF untuk lampiran email, unggah portal, atau pengarsipan hemat ruang.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-compress-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-success">Kompres</span>
+              <span id="compress-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+            </div>
+            <button class="btn btn-sm" id="btn-compress-change" type="button">Pilih PDF</button>
+          </div>
+
+          <div class="preset-grid" id="compress-level-cards">
+            <button class="preset-card active" data-compress-level="lossless" type="button">
+              <div class="preset-card-title">Ringan (Lossless 100%)</div>
+              <div class="preset-card-desc">Hapus objek tidak terpakai, subset font, &amp; kompres stream. Teks vektor tetap tajam sempurna.</div>
+            </button>
+            <button class="preset-card" data-compress-level="balanced" type="button">
+              <div class="preset-card-title">Seimbang (Optimal 144 DPI)</div>
+              <div class="preset-card-desc">Rasio ukuran vs ketajaman terbaik untuk dokumen scan &amp; presentasi berat.</div>
+            </button>
+            <button class="preset-card" data-compress-level="maximum" type="button">
+              <div class="preset-card-title">Maksimal (Terkecil 96 DPI)</div>
+              <div class="preset-card-desc">Ukuran paling hemat untuk upload dokumen dengan batas ukuran ketat.</div>
+            </button>
+          </div>
+
+          <div class="card form-stack">
+            <div class="field hidden" id="compress-pw-wrap">
+              <label for="compress-pw">Password PDF Sumber</label>
+              <input type="password" id="compress-pw" class="input" placeholder="Masukkan password..." />
+            </div>
+            <div style="display:flex; justify-content: flex-end;">
+              <button class="btn btn-primary" id="btn-compress-run" type="button">Kompres &amp; Simpan PDF</button>
+            </div>
+          </div>
+
+          <div id="compress-result"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 9: CONVERT (FULL OFFICE + IMAGE + TEXT) ==================== -->
+      <section class="view-panel" id="view-convert">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Konversi Dokumen Lengkap</h1>
+            <p class="view-subtitle">Konversi 100% offline antara PDF, Microsoft Word (.docx), Excel (.xlsx), HTML, Gambar (PNG/JPG), dan Teks (.txt).</p>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="subtabs" id="convert-subtabs">
+            <button class="subtab-btn active" data-subtab="pdf2word" type="button">PDF &rarr; Word (.docx)</button>
+            <button class="subtab-btn" data-subtab="pdf2excel" type="button">PDF &rarr; Excel (.xlsx)</button>
+            <button class="subtab-btn" data-subtab="pdf2html" type="button">PDF &rarr; HTML</button>
+            <button class="subtab-btn" data-subtab="office2pdf" type="button">Word / Excel / HTML &rarr; PDF</button>
+            <button class="subtab-btn" data-subtab="pdf2img" type="button">PDF &rarr; Gambar</button>
+            <button class="subtab-btn" data-subtab="img2pdf" type="button">Gambar &rarr; PDF</button>
+            <button class="subtab-btn" data-subtab="pdf2txt" type="button">Ekstrak .TXT</button>
+          </div>
+
+          <!-- Subtab A: PDF -> Word (.docx) -->
+          <div id="subtab-pdf2word" class="form-stack">
+            <div class="selected-file-bar">
+              <div class="selected-file-info">
+                <span class="badge badge-neutral" style="background:var(--accent-soft); color:var(--accent); border-color:var(--accent-border);">DOCX</span>
+                <span id="p2w-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+              </div>
+              <button class="btn btn-sm btn-primary" id="btn-p2w-pick" type="button">Pilih PDF</button>
+            </div>
+            <div class="card form-stack">
+              <div class="field-row">
+                <div class="field">
+                  <label for="p2w-mode">Mode Konversi Word</label>
+                  <select id="p2w-mode" class="select">
+                    <option value="editable" selected>Teks &amp; Format Dapat Diedit (Paragraf, Judul, Tebal/Miring)</option>
+                    <option value="layout">Tata Letak Presisi (Cocok untuk PDF hasil scan / brosur)</option>
+                  </select>
+                </div>
+                <div class="field hidden" id="p2w-pw-wrap">
+                  <label for="p2w-pw">Password PDF Sumber</label>
+                  <input type="password" id="p2w-pw" class="input" placeholder="Masukkan password..." />
+                </div>
+              </div>
+              <div style="display:flex; justify-content: flex-end;">
+                <button class="btn btn-primary" id="btn-p2w-run" type="button">Konversi ke Word (.docx)</button>
+              </div>
+            </div>
+            <div id="p2w-result"></div>
+          </div>
+
+          <!-- Subtab B: PDF -> Excel (.xlsx) -->
+          <div id="subtab-pdf2excel" class="form-stack hidden">
+            <div class="selected-file-bar">
+              <div class="selected-file-info">
+                <span class="badge badge-success">XLSX</span>
+                <span id="p2x-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+              </div>
+              <button class="btn btn-sm btn-primary" id="btn-p2x-pick" type="button">Pilih PDF</button>
+            </div>
+            <div class="card form-stack">
+              <div style="font-size:12.5px; color:var(--text-secondary);">
+                Otomatis mendeteksi koordinat baris dan kolom teks dari setiap halaman PDF ke sheet terpisah (<code>Halaman 1</code>, <code>Halaman 2</code>, dst.) lengkap dengan format angka otomatis.
+              </div>
+              <div class="field hidden" id="p2x-pw-wrap">
+                <label for="p2x-pw">Password PDF Sumber</label>
+                <input type="password" id="p2x-pw" class="input" placeholder="Masukkan password..." />
+              </div>
+              <div style="display:flex; justify-content: flex-end;">
+                <button class="btn btn-primary" id="btn-p2x-run" type="button">Konversi ke Excel (.xlsx)</button>
+              </div>
+            </div>
+            <div id="p2x-result"></div>
+          </div>
+
+          <!-- Subtab C: PDF -> HTML -->
+          <div id="subtab-pdf2html" class="form-stack hidden">
+            <div class="selected-file-bar">
+              <div class="selected-file-info">
+                <span class="badge badge-warning">HTML</span>
+                <span id="p2h-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+              </div>
+              <button class="btn btn-sm btn-primary" id="btn-p2h-pick" type="button">Pilih PDF</button>
+            </div>
+            <div class="card form-stack">
+              <div style="font-size:12.5px; color:var(--text-secondary);">
+                Menghasilkan file halaman web <code>.html</code> mandiri siap buka di browser atau dicetak ulang.
+              </div>
+              <div class="field hidden" id="p2h-pw-wrap">
+                <label for="p2h-pw">Password PDF Sumber</label>
+                <input type="password" id="p2h-pw" class="input" placeholder="Masukkan password..." />
+              </div>
+              <div style="display:flex; justify-content: flex-end;">
+                <button class="btn btn-primary" id="btn-p2h-run" type="button">Konversi ke HTML (.html)</button>
+              </div>
+            </div>
+            <div id="p2h-result"></div>
+          </div>
+
+          <!-- Subtab D: Word / Excel / HTML / TXT -> PDF -->
+          <div id="subtab-office2pdf" class="form-stack hidden">
+            <div class="selected-file-bar">
+              <div class="selected-file-info">
+                <span class="badge badge-danger">TO PDF</span>
+                <span id="o2p-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih dokumen (.docx, .xlsx, .csv, .html, .txt)...</span>
+              </div>
+              <button class="btn btn-sm btn-primary" id="btn-o2p-pick" type="button">Pilih Dokumen</button>
+            </div>
+            <div class="card form-stack">
+              <div class="field-row">
+                <div class="field">
+                  <label for="o2p-pagesize">Ukuran Kertas</label>
+                  <select id="o2p-pagesize" class="select">
+                    <option value="A4" selected>A4 (Standar)</option>
+                    <option value="Letter">Letter</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="o2p-orientation">Orientasi</label>
+                  <select id="o2p-orientation" class="select">
+                    <option value="auto" selected>Otomatis (Lanskap untuk tabel lebar)</option>
+                    <option value="portrait">Potret (Berdiri)</option>
+                    <option value="landscape">Lanskap (Mendatar)</option>
+                  </select>
+                </div>
+              </div>
+              <div style="display:flex; justify-content: flex-end;">
+                <button class="btn btn-primary" id="btn-o2p-run" type="button">Konversi ke PDF</button>
+              </div>
+            </div>
+            <div id="o2p-result"></div>
+          </div>
+
+          <!-- Subtab 1: PDF -> Images -->
+          <div id="subtab-pdf2img" class="form-stack hidden">
+            <div class="selected-file-bar">
+              <div class="selected-file-info">
+                <span class="badge badge-warning">PDF &rarr; Gambar</span>
+                <span id="p2i-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+              </div>
+              <button class="btn btn-sm btn-primary" id="btn-p2i-pick" type="button">Pilih PDF</button>
+            </div>
+            <div class="card form-stack">
+              <div class="field-row">
+                <div class="field">
+                  <label for="p2i-format">Format Gambar</label>
+                  <select id="p2i-format" class="select">
+                    <option value="png">PNG (Tajam, Lossless)</option>
+                    <option value="jpeg">JPEG (Ukuran Ringan)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="p2i-dpi">Resolusi (DPI)</label>
+                  <select id="p2i-dpi" class="select">
+                    <option value="100">100 DPI (Web / Cepat)</option>
+                    <option value="150" selected>150 DPI (Standar Jelas)</option>
+                    <option value="200">200 DPI (Tinggi)</option>
+                    <option value="300">300 DPI (Kualitas Cetak)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="p2i-range">Rentang Halaman (Kosongkan = Semua)</label>
+                  <input type="text" id="p2i-range" class="input mono" placeholder="Contoh: 1-3, 5" />
+                </div>
+                <div class="field">
+                  <label for="p2i-output-mode">Tujuan Simpan</label>
+                  <select id="p2i-output-mode" class="select">
+                    <option value="folder">Folder Pilihan</option>
+                    <option value="zip">Arsip ZIP</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field hidden" id="p2i-pw-wrap">
+                <label for="p2i-pw">Password PDF Sumber</label>
+                <input type="password" id="p2i-pw" class="input" placeholder="Masukkan password..." />
+              </div>
+              <div style="display:flex; justify-content: flex-end;">
+                <button class="btn btn-primary" id="btn-p2i-run" type="button">Konversi ke Gambar</button>
+              </div>
+            </div>
+            <div id="p2i-result"></div>
+          </div>
+
+          <!-- Subtab 2: Images -> PDF -->
+          <div id="subtab-img2pdf" class="form-stack hidden">
+            <div class="selected-file-bar">
+              <div class="selected-file-info">
+                <span class="badge badge-neutral">Gambar &rarr; PDF</span>
+                <span id="i2p-count-label" style="font-weight: 600; color: var(--text-muted);">Belum ada gambar dipilih...</span>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button class="btn btn-sm" id="btn-i2p-clear" type="button">Kosongkan</button>
+                <button class="btn btn-sm btn-primary" id="btn-i2p-pick" type="button">+ Pilih Gambar</button>
+              </div>
+            </div>
+            <div class="card form-stack">
+              <div class="preset-grid">
+                <div class="field">
+                  <label for="i2p-pagesize">Ukuran Kertas</label>
+                  <select id="i2p-pagesize" class="select">
+                    <option value="a4" selected>A4 (Standar)</option>
+                    <option value="letter">Letter</option>
+                    <option value="auto">Sesuai Dimensi Asli Gambar</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="i2p-orientation">Orientasi</label>
+                  <select id="i2p-orientation" class="select">
+                    <option value="portrait" selected>Potret (Berdiri)</option>
+                    <option value="landscape">Lanskap (Mendatar)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="i2p-margin">Margin (pt)</label>
+                  <input type="number" id="i2p-margin" class="input" min="0" max="120" value="24" />
+                </div>
+              </div>
+              <div class="file-list" id="i2p-list"></div>
+              <div style="display:flex; justify-content: flex-end;">
+                <button class="btn btn-primary" id="btn-i2p-run" type="button">Buat PDF dari Gambar</button>
+              </div>
+            </div>
+            <div id="i2p-result"></div>
+          </div>
+
+          <!-- Subtab 3: Extract Text -->
+          <div id="subtab-pdf2txt" class="form-stack hidden">
+            <div class="selected-file-bar">
+              <div class="selected-file-info">
+                <span class="badge badge-success">Ekstrak Teks</span>
+                <span id="txt-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+              </div>
+              <button class="btn btn-sm btn-primary" id="btn-txt-pick" type="button">Pilih PDF</button>
+            </div>
+            <div class="card form-stack">
+              <div class="field-row">
+                <div class="field">
+                  <label for="txt-range">Rentang Halaman (Opsional)</label>
+                  <input type="text" id="txt-range" class="input mono" placeholder="Kosongkan untuk semua halaman" />
+                </div>
+                <div class="field" style="justify-content: flex-end;">
+                  <label class="check-toggle"><input type="checkbox" id="txt-headers" checked /> Sertakan penanda nomor halaman</label>
+                </div>
+              </div>
+              <div class="field hidden" id="txt-pw-wrap">
+                <label for="txt-pw">Password PDF Sumber</label>
+                <input type="password" id="txt-pw" class="input" placeholder="Masukkan password..." />
+              </div>
+              <div style="display:flex; gap:8px; justify-content: flex-end;">
+                <button class="btn btn-primary" id="btn-txt-extract" type="button">Ekstrak Teks</button>
+                <button class="btn" id="btn-txt-copy" type="button" disabled>Salin Semua</button>
+                <button class="btn btn-success" id="btn-txt-save" type="button" disabled>Simpan ke .TXT</button>
+              </div>
+              <div id="txt-stats" style="font-size:12px; color:var(--text-muted);"></div>
+              <textarea id="txt-output" class="textarea mono" style="min-height: 260px;" placeholder="Hasil ekstraksi teks PDF akan muncul di sini..." readonly></textarea>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 9B: INTERACTIVE VISUAL PDF EDITOR ==================== -->
+      <section class="view-panel" id="view-editor">
+        <header class="view-header" style="padding-bottom: 10px;">
+          <div>
+            <h1 class="view-title">Edit PDF Interaktif (Acrobat Pro)</h1>
+            <p class="view-subtitle">Tambah/ganti teks, tutup teks lama (whiteout), stabilo, gambar bentuk/panah, coret pena, sisip gambar, &amp; stempel langsung di halaman.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn" id="btn-ed-toggle-replace" type="button">Cari &amp; Ganti Teks</button>
+            <button class="btn btn-primary" id="btn-ed-pick" type="button">Buka File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body" style="gap: 10px;">
+          <!-- Find & Replace Drawer -->
+          <div class="find-replace-bar hidden" id="ed-find-replace-bar">
+            <input type="text" id="ed-find-text" class="input" placeholder="Teks lama yang dicari di PDF..." />
+            <input type="text" id="ed-replace-text" class="input" placeholder="Teks pengganti baru..." />
+            <label class="check-toggle" style="padding:6px 10px;"><input type="checkbox" id="ed-replace-case" /> Peka huruf</label>
+            <button class="btn btn-primary btn-sm" id="btn-ed-run-replace" type="button">Ganti Semua &amp; Simpan</button>
+          </div>
+
+          <!-- Main Editor Toolbar -->
+          <div class="editor-toolbar">
+            <button class="tool-btn active" data-ed-tool="select" type="button" title="Pilih &amp; geser objek">Pilih / Geser</button>
+            <button class="tool-btn" data-ed-tool="text" type="button" title="Klik halaman untuk menambah teks">Teks</button>
+            <button class="tool-btn" data-ed-tool="whiteout" type="button" title="Tutup teks/bagian lama dengan warna latar">Whiteout</button>
+            <button class="tool-btn" data-ed-tool="highlight" type="button" title="Stabilo transparan">Stabilo</button>
+            <span class="toolbar-sep"></span>
+            <button class="tool-btn" data-ed-tool="rect" type="button">Kotak</button>
+            <button class="tool-btn" data-ed-tool="ellipse" type="button">Lingkaran</button>
+            <button class="tool-btn" data-ed-tool="arrow" type="button">Panah</button>
+            <button class="tool-btn" data-ed-tool="line" type="button">Garis</button>
+            <button class="tool-btn" data-ed-tool="pen" type="button">Pena</button>
+            <span class="toolbar-sep"></span>
+            <button class="tool-btn" id="btn-ed-add-image" type="button">+ Gambar</button>
+            <button class="tool-btn" data-ed-tool="stamp" type="button">Stempel</button>
+            <span class="toolbar-sep"></span>
+            <button class="tool-btn" id="btn-ed-undo" type="button" disabled title="Ctrl+Z">Undo</button>
+            <button class="tool-btn" id="btn-ed-redo" type="button" disabled title="Ctrl+Y">Redo</button>
+            <button class="tool-btn" id="btn-ed-delete-sel" type="button" disabled style="color:var(--danger);">Hapus Objek</button>
+          </div>
+
+          <!-- Properties Strip -->
+          <div class="editor-props-bar">
+            <label>Warna <input type="color" id="ed-color" value="#dc2626" style="width:28px; height:24px; border:none; background:none; cursor:pointer;" /></label>
+            <label>Font
+              <select id="ed-font" class="select" style="width:auto; padding:3px 7px; font-size:12px;">
+                <option value="helvetica">Helvetica</option>
+                <option value="times">Times Roman</option>
+                <option value="courier">Courier Mono</option>
+              </select>
+            </label>
+            <label>Ukuran <input type="number" id="ed-fontsize" class="input" value="15" min="7" max="72" style="width:58px; padding:3px 6px; font-size:12px;" /></label>
+            <label><input type="checkbox" id="ed-bold" /> <strong>B</strong></label>
+            <label><input type="checkbox" id="ed-italic" /> <em>I</em></label>
+            <label><input type="checkbox" id="ed-text-bg" /> Latar Putih (Timpa)</label>
+            <label>Tebal Garis <input type="number" id="ed-stroke-w" class="input" value="2.5" min="1" max="14" step="0.5" style="width:54px; padding:3px 6px; font-size:12px;" /></label>
+            <label>Stempel
+              <select id="ed-stamp-label" class="select" style="width:auto; padding:3px 7px; font-size:12px;">
+                <option value="DISETUJUI">DISETUJUI</option>
+                <option value="LUNAS">LUNAS</option>
+                <option value="RAHASIA">RAHASIA</option>
+                <option value="DRAFT">DRAFT</option>
+                <option value="DITOLAK">DITOLAK</option>
+                <option value="SELESAI">SELESAI</option>
+              </select>
+            </label>
+            <input type="password" id="ed-pw" class="input hidden" placeholder="Password PDF..." style="width:140px; padding:3px 8px; font-size:12px;" />
+          </div>
+
+          <!-- Interactive Editor Workspace -->
+          <div class="editor-workspace" id="ed-workspace">
+            <div class="editor-stage" id="ed-stage">
+              <div style="padding: 110px 40px; color: var(--text-muted); text-align:center;">
+                Klik <strong>Buka File PDF</strong> di pojok kanan atas untuk mulai mengedit langsung di atas halaman PDF.
+              </div>
+            </div>
+          </div>
+
+          <div id="ed-result"></div>
+        </div>
+
+        <footer class="action-footer">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <button class="btn btn-sm" id="btn-ed-prev" type="button" disabled>&larr;</button>
+            <span id="ed-page-info" class="meta-mono" style="font-size:12.5px;">Hal - / -</span>
+            <button class="btn btn-sm" id="btn-ed-next" type="button" disabled>&rarr;</button>
+            <span class="toolbar-sep"></span>
+            <button class="btn btn-sm btn-ghost" id="btn-ed-zoom-out" type="button">&minus;</button>
+            <span id="ed-zoom-label" class="meta-mono" style="font-size:12px;">100%</span>
+            <button class="btn btn-sm btn-ghost" id="btn-ed-zoom-in" type="button">+</button>
+            <span id="ed-edit-count" style="font-size:12.5px; color:var(--text-muted); margin-left:8px;">0 perubahan</span>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn btn-danger-ghost btn-sm" id="btn-ed-clear-page" type="button" disabled>Bersihkan Hal Ini</button>
+            <button class="btn btn-primary" id="btn-ed-save" type="button" disabled>Simpan PDF Hasil Edit</button>
+          </div>
+        </footer>
+      </section>
+
+      <!-- ==================== VIEW 10: WATERMARK & PAGE NUMBERS ==================== -->
+      <section class="view-panel" id="view-watermark">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Watermark &amp; Nomor Halaman</h1>
+            <p class="view-subtitle">Tambahkan cap dokumen transparan (tengah atau pola berulang) dan penomoran halaman otomatis dengan pratinjau langsung.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-wm-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-neutral">Stamp</span>
+              <span id="wm-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+            </div>
+            <button class="btn btn-sm" id="btn-wm-change" type="button">Pilih PDF</button>
+          </div>
+
+          <div class="pro-split-layout">
+            <div class="form-stack">
+              <div class="card form-stack">
+                <label class="check-toggle" style="background: var(--accent-soft); border-color: var(--accent-border);">
+                  <input type="checkbox" id="wm-enabled" checked /> <strong>Aktifkan Watermark Teks</strong>
+                </label>
+                <div class="field">
+                  <label for="wm-text">Teks Watermark</label>
+                  <input type="text" id="wm-text" class="input" value="RAHASIA" />
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="wm-pos">Posisi</label>
+                    <select id="wm-pos" class="select">
+                      <option value="center" selected>Tengah Halaman</option>
+                      <option value="tile">Pola Berulang (Tile)</option>
+                      <option value="top">Atas</option>
+                      <option value="bottom">Bawah</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="wm-color">Warna</label>
+                    <input type="color" id="wm-color" class="input" value="#dc2626" style="height:37px; padding:3px;" />
+                  </div>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="wm-size">Ukuran Font: <span id="wm-size-val">54</span>pt</label>
+                    <input type="range" id="wm-size" min="16" max="120" value="54" />
+                  </div>
+                  <div class="field">
+                    <label for="wm-opacity">Opasitas: <span id="wm-opacity-val">22</span>%</label>
+                    <input type="range" id="wm-opacity" min="5" max="90" value="22" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="wm-angle">Sudut Rotasi: <span id="wm-angle-val">45</span>&deg;</label>
+                  <input type="range" id="wm-angle" min="-90" max="90" value="45" />
+                </div>
+              </div>
+
+              <div class="card form-stack">
+                <label class="check-toggle">
+                  <input type="checkbox" id="pn-enabled" /> <strong>Aktifkan Nomor Halaman</strong>
+                </label>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="pn-format">Format</label>
+                    <select id="pn-format" class="select">
+                      <option value="Halaman {n} dari {total}">Halaman 1 dari 10</option>
+                      <option value="{n} / {total}">1 / 10</option>
+                      <option value="{n}">1</option>
+                      <option value="- {n} -">- 1 -</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="pn-pos">Posisi</label>
+                    <select id="pn-pos" class="select">
+                      <option value="bottom-center" selected>Bawah Tengah</option>
+                      <option value="bottom-right">Bawah Kanan</option>
+                      <option value="bottom-left">Bawah Kiri</option>
+                      <option value="top-center">Atas Tengah</option>
+                      <option value="top-right">Atas Kanan</option>
+                      <option value="top-left">Atas Kiri</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="pn-start">Mulai Nomor</label>
+                    <input type="number" id="pn-start" class="input" value="1" min="0" />
+                  </div>
+                  <div class="field">
+                    <label for="pn-size">Ukuran (pt)</label>
+                    <input type="number" id="pn-size" class="input" value="11" min="8" max="28" />
+                  </div>
+                </div>
+                <div class="field hidden" id="wm-pw-wrap">
+                  <label for="wm-pw">Password PDF Sumber</label>
+                  <input type="password" id="wm-pw" class="input" placeholder="Masukkan password..." />
+                </div>
+                <div style="display:flex; gap:8px;">
+                  <button class="btn" id="btn-wm-preview" type="button" style="flex:1;">Perbarui Pratinjau</button>
+                  <button class="btn btn-primary" id="btn-wm-save" type="button" style="flex:1;">Terapkan &amp; Simpan PDF</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card preview-card">
+              <div class="card-label" style="width:100%;"><span>Pratinjau Langsung (Halaman 1)</span></div>
+              <div class="preview-frame" id="wm-preview-box" style="min-height: 480px;">
+                <span style="color:var(--text-muted); font-size:13px;">Pilih file PDF untuk melihat pratinjau langsung</span>
+              </div>
+              <div id="wm-result" style="width:100%;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 11: SIGN PDF ==================== -->
+      <section class="view-panel" id="view-sign">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Tanda Tangan PDF (Fill &amp; Sign)</h1>
+            <p class="view-subtitle">Gambar tanda tangan di canvas atau unggah gambar PNG, lalu klik langsung pada halaman PDF untuk menempatkannya.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-sign-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-neutral">Tanda Tangan</span>
+              <span id="sign-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input type="password" id="sign-pw" class="input hidden" style="width:170px;" placeholder="Password PDF..." />
+              <button class="btn btn-sm" id="btn-sign-change" type="button">Pilih PDF</button>
+            </div>
+          </div>
+
+          <div class="pro-split-layout">
+            <div class="card form-stack">
+              <div class="card-label">
+                <span>1. Buat atau Unggah Tanda Tangan</span>
+                <button class="btn btn-sm btn-ghost" id="btn-sign-clear-pad" type="button">Hapus Pad</button>
+              </div>
+              <div class="sig-pad-wrap">
+                <canvas id="sign-pad-canvas" width="520" height="200"></canvas>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; justify-content:space-between;">
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <span style="font-size:12px; color:var(--text-muted);">Tinta:</span>
+                  <button class="chip-btn sign-color-btn" data-ink="#0f172a" type="button" style="border-color:#0f172a;">Hitam</button>
+                  <button class="chip-btn sign-color-btn" data-ink="#1d4ed8" type="button">Biru</button>
+                  <button class="chip-btn sign-color-btn" data-ink="#b91c1c" type="button">Merah</button>
+                </div>
+                <button class="btn btn-sm" id="btn-sign-upload-img" type="button">Unggah PNG...</button>
+              </div>
+
+              <div class="field">
+                <label for="sign-width-range">Lebar Tanda Tangan: <span id="sign-width-val">26</span>% halaman</label>
+                <input type="range" id="sign-width-range" min="10" max="55" value="26" />
+              </div>
+              <div class="field">
+                <label for="sign-caption">Keterangan / Tanggal di Bawah Tanda Tangan (Opsional)</label>
+                <input type="text" id="sign-caption" class="input" placeholder="Contoh: Ditandatangani 16/12/2026" />
+              </div>
+
+              <div style="display:flex; gap:8px;">
+                <button class="btn" id="btn-sign-use-pad" type="button" style="flex:1;">Pakai Tanda Tangan Ini</button>
+                <button class="btn btn-primary" id="btn-sign-save" type="button" style="flex:1;">Simpan PDF</button>
+              </div>
+              <div id="sign-placements-info" style="font-size:12px; color:var(--text-muted);">
+                Gambar tanda tangan di kotak putih di atas, lalu klik di halaman PDF sebelah kanan untuk menempelkan &amp; menggeser posisinya.
+              </div>
+              <div id="sign-result"></div>
+            </div>
+
+            <div class="sign-stage-wrapper">
+              <div class="page-nav" style="width:100%; justify-content:space-between;">
+                <span style="font-size:12.5px; font-weight:700; color:var(--text-secondary);">2. Klik Halaman untuk Menempatkan Tanda Tangan</span>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <button class="btn btn-sm" id="btn-sign-prev" type="button" disabled>&larr;</button>
+                  <span id="sign-page-label" class="meta-mono" style="font-size:12px;">Hal - / -</span>
+                  <button class="btn btn-sm" id="btn-sign-next" type="button" disabled>&rarr;</button>
+                </div>
+              </div>
+              <div class="sign-page-stage" id="sign-page-stage">
+                <div style="padding: 90px 40px; color: var(--text-muted); text-align:center;">Pilih file PDF terlebih dahulu untuk menampilkan halaman.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 12: EDIT & SANITIZE METADATA ==================== -->
+      <section class="view-panel" id="view-metadata">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Edit &amp; Sanitasi Metadata PDF</h1>
+            <p class="view-subtitle">Ubah properti dokumen (Judul, Penulis, Subjek) atau hapus seluruh jejak metadata &amp; XMP tersembunyi demi privasi.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-primary" id="btn-meta-pick" type="button">Pilih File PDF</button>
+          </div>
+        </header>
+
+        <div class="view-body">
+          <div class="selected-file-bar">
+            <div class="selected-file-info">
+              <span class="badge badge-neutral">Metadata</span>
+              <span id="meta-file-name" style="font-weight: 600; color: var(--text-muted);">Belum memilih file PDF...</span>
+            </div>
+            <button class="btn btn-sm" id="btn-meta-change" type="button">Pilih PDF</button>
+          </div>
+
+          <div class="card form-stack">
+            <div class="field-row">
+              <div class="field"><label for="meta-title">Judul (Title)</label><input type="text" id="meta-title" class="input" /></div>
+              <div class="field"><label for="meta-author">Penulis (Author)</label><input type="text" id="meta-author" class="input" /></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label for="meta-subject">Subjek (Subject)</label><input type="text" id="meta-subject" class="input" /></div>
+              <div class="field"><label for="meta-keywords">Kata Kunci (Keywords)</label><input type="text" id="meta-keywords" class="input" /></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label for="meta-creator">Aplikasi Pembuat (Creator)</label><input type="text" id="meta-creator" class="input" /></div>
+              <div class="field"><label for="meta-producer">Produser PDF (Producer)</label><input type="text" id="meta-producer" class="input" /></div>
+            </div>
+            <div class="field hidden" id="meta-pw-wrap">
+              <label for="meta-pw">Password PDF Sumber</label>
+              <input type="password" id="meta-pw" class="input" placeholder="Masukkan password..." />
+            </div>
+            <div style="display:flex; justify-content:space-between; gap:10px; margin-top:4px;">
+              <button class="btn" id="btn-meta-sanitize" type="button" style="color: var(--danger); border-color: var(--danger-border);">Sanitasi / Hapus Semua Metadata &amp; XMP</button>
+              <button class="btn btn-primary" id="btn-meta-save" type="button">Simpan Perubahan Metadata</button>
+            </div>
+          </div>
+
+          <div id="meta-result"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 13: HISTORY ==================== -->
+      <section class="view-panel" id="view-history">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Riwayat Sesi</h1>
+            <p class="view-subtitle">Daftar seluruh file PDF, gambar, teks, dan arsip ZIP yang berhasil diproses selama sesi ini.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-danger-ghost" id="btn-clear-history" type="button">Bersihkan Riwayat</button>
+          </div>
+        </header>
+
+        <div class="view-body" id="history-body">
+          <div class="empty-state" id="history-empty">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+            <div style="font-weight: 700; color: var(--text-primary);">Belum ada riwayat proses</div>
+            <div style="font-size: 12.5px;">Semua hasil dari 12 alat PDF Studio Pro akan tampil di sini beserta tombol buka &amp; verifikasi cepat.</div>
+          </div>
+          <div class="file-list" id="history-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Preview & Security Detail Modal -->
+  <div class="modal-backdrop" id="preview-modal" role="dialog" aria-modal="true" aria-labelledby="modal-file-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 class="modal-title" id="modal-file-title">Pratinjau &amp; Info Keamanan</h2>
+        <button class="btn btn-ghost btn-icon" id="btn-close-modal" type="button" title="Tutup">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modal-body-content"></div>
+    </div>
+  </div>
+
+  <!-- Auto-Update Center Modal -->
+  <div class="modal-backdrop" id="updater-modal" role="dialog" aria-modal="true">
+    <div class="modal" style="max-width: 600px;">
+      <div class="modal-header">
+        <h2 class="modal-title">Pembaruan Aplikasi (Auto-Update)</h2>
+        <button class="btn btn-ghost btn-icon" id="btn-close-updater-modal" type="button">&times;</button>
+      </div>
+      <div style="padding: 18px 20px; display:flex; flex-direction:column; gap:14px; overflow-y:auto;">
+        <!-- Status Card -->
+        <div class="card form-stack" style="background: var(--bg-subtle);">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+            <div>
+              <div style="font-size:12px; color:var(--text-muted);">Versi Terpasang</div>
+              <div class="meta-mono" id="upd-current-version" style="font-size:17px; font-weight:800;">v2.0.0</div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" id="btn-upd-check" type="button">Periksa Pembaruan</button>
+              <button class="btn btn-success btn-sm hidden" id="btn-upd-download" type="button">Unduh Pembaruan</button>
+              <button class="btn btn-success btn-sm hidden" id="btn-upd-install" type="button">Restart &amp; Pasang Sekarang</button>
+            </div>
+          </div>
+
+          <div id="upd-status-msg" style="font-size:13px; color:var(--text-secondary);">Siap memeriksa pembaruan.</div>
+
+          <div id="upd-progress-wrap" class="hidden" style="display:flex; flex-direction:column; gap:5px;">
+            <div class="progress-text">
+              <span id="upd-progress-detail" class="meta-mono" style="font-size:11.5px;">0%</span>
+              <span id="upd-progress-speed" class="meta-mono" style="font-size:11.5px;"></span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="upd-progress-fill"></div></div>
+          </div>
+        </div>
+
+        <!-- Update Source Config -->
+        <div class="card form-stack">
+          <div class="card-label"><span>Pengaturan Sumber Pembaruan</span></div>
+          <div class="field">
+            <label for="upd-provider">Sumber Server / Metode Pembaruan</label>
+            <select id="upd-provider" class="select">
+              <option value="none">Belum Diatur (Manual / Offline Saja)</option>
+              <option value="github">GitHub Releases (Otomatis &amp; Gratis)</option>
+              <option value="generic">URL Server / Hosting Sendiri (HTTPS/HTTP)</option>
+              <option value="local">Folder Lokal / Jaringan LAN Kantor (Offline)</option>
+            </select>
+          </div>
+
+          <div class="field-row hidden" id="upd-fields-github">
+            <div class="field">
+              <label for="upd-gh-owner">Username / Org GitHub</label>
+              <input type="text" id="upd-gh-owner" class="input" placeholder="contoh: nama-anda" />
+            </div>
+            <div class="field">
+              <label for="upd-gh-repo">Nama Repositori</label>
+              <input type="text" id="upd-gh-repo" class="input" placeholder="contoh: pdf-studio-pro" />
+            </div>
+          </div>
+
+          <div class="field hidden" id="upd-fields-generic">
+            <label for="upd-generic-url">URL Folder Update (berisi latest.yml &amp; Setup .exe)</label>
+            <input type="text" id="upd-generic-url" class="input mono" placeholder="https://domain-anda.com/updates/pdf-studio-pro" />
+          </div>
+
+          <div class="field hidden" id="upd-fields-local">
+            <label for="upd-local-folder">Path Folder Lokal / Share LAN (berisi latest.yml &amp; Setup .exe)</label>
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="upd-local-folder" class="input mono" placeholder="Contoh: \\SERVER\Updates\PDFStudioPro atau D:\Updates" />
+              <button class="btn btn-sm" id="btn-upd-pick-folder" type="button">Pilih...</button>
+            </div>
+          </div>
+
+          <label class="check-toggle">
+            <input type="checkbox" id="upd-auto-startup" checked />
+            Periksa pembaruan otomatis saat aplikasi dibuka
+          </label>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px;">
+            <button class="btn btn-sm" id="btn-upd-manual-exe" type="button">Pasang dari File .exe...</button>
+            <button class="btn btn-primary btn-sm" id="btn-upd-save-config" type="button">Simpan Pengaturan</button>
+          </div>
+        </div>
+
+        <div style="font-size:11.5px; color:var(--text-muted); line-height:1.5;">
+          <strong>Cara merilis versi baru:</strong> Naikkan nomor <code>"version"</code> di <code>package.json</code> (mis. <code>2.1.0</code>), jalankan <code>npm.cmd run build:installer</code>, lalu unggah 3 file dari folder <code>dist\</code> (<code>PDF-Studio-Pro-Setup-*.exe</code>, <code>.blockmap</code>, dan <code>latest.yml</code>) ke GitHub Releases, server Anda, atau folder LAN.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Default PDF App Guide Modal -->
+  <div class="modal-backdrop" id="default-app-modal" role="dialog" aria-modal="true">
+    <div class="modal" style="max-width: 540px;">
+      <div class="modal-header">
+        <h2 class="modal-title">Jadikan PDF Studio Pro Aplikasi Default .PDF</h2>
+        <button class="btn btn-ghost btn-icon" id="btn-close-default-modal" type="button">&times;</button>
+      </div>
+      <div style="padding: 18px 20px; display:flex; flex-direction:column; gap:12px;">
+        <div id="default-modal-status-msg" style="font-size:13px; color:var(--text-secondary);"></div>
+        <div class="checklist">
+          <div class="check-row"><div class="check-dot pass">1</div><div><strong>Instal dengan Setup .exe</strong><div style="font-size:12px; color:var(--text-muted);">Installer Windows otomatis mendaftarkan <strong>PDF Studio Pro</strong> ke sistem asosiasi file <code>.pdf</code>.</div></div></div>
+          <div class="check-row"><div class="check-dot pass">2</div><div><strong>Klik tombol di bawah untuk membuka Default Apps Windows</strong><div style="font-size:12px; color:var(--text-muted);">Di jendela Pengaturan Windows, cari <strong>PDF Studio Pro</strong> (atau ketik <code>.pdf</code>) lalu klik <strong>Set default</strong>.</div></div></div>
+          <div class="check-row"><div class="check-dot pass">3</div><div><strong>Selesai!</strong><div style="font-size:12px; color:var(--text-muted);">Klik dua kali file PDF mana saja di Windows Explorer akan langsung membukanya di tab Pembaca PDF Studio Pro.</div></div></div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
+          <button class="btn" id="btn-default-modal-cancel" type="button">Tutup</button>
+          <button class="btn btn-primary" id="btn-default-modal-open-win" type="button">Buka Pengaturan Default Apps Windows</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="renderer.js"></script>
+  <script src="pro-tools.js"></script>
+  <script src="edit-convert.js"></script>
+  <script src="reader.js"></script>
+</body>
+</html>
