@@ -41,15 +41,253 @@ function hexToRgb01(hex) {
   ];
 }
 
+function rgb01ToHex(colorArr, fallback = '#0f172a') {
+  if (!Array.isArray(colorArr) || colorArr.length === 0) return fallback;
+  let r;
+  let g;
+  let b;
+  if (colorArr.length >= 3) {
+    [r, g, b] = colorArr;
+  } else {
+    r = g = b = colorArr[0];
+  }
+  const toByte = (v) => Math.max(0, Math.min(255, Math.round((Number(v) || 0) * 255)));
+  return `#${[toByte(r), toByte(g), toByte(b)].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function classifyFontStyle(fontObj) {
+  let name = '';
+  let bold = false;
+  let italic = false;
+  let serif = false;
+  let mono = false;
+  try {
+    name = String(fontObj?.getName?.() || '');
+    bold = Boolean(fontObj?.isBold?.());
+    italic = Boolean(fontObj?.isItalic?.());
+    serif = Boolean(fontObj?.isSerif?.());
+    mono = Boolean(fontObj?.isMono?.());
+  } catch {
+    // ignore
+  }
+  if (!bold && /bold|black|heavy|semibold|demi|medi/i.test(name)) bold = true;
+  if (!italic && /italic|oblique|slant/i.test(name)) italic = true;
+  if (!mono && /courier|mono|consolas|menlo|dejavusansmono/i.test(name)) mono = true;
+  if (!serif && !mono && /times|serif|georgia|garamond|cambria|palatino|minion/i.test(name)) serif = true;
+  const fontFamily = mono ? 'courier' : serif ? 'times' : 'helvetica';
+  return { fontFamily, bold, italic, name };
+}
+
 function escapePdfLiteral(str) {
   return String(str || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u2022/g, '*')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)')
     .replace(/[^\x20-\x7E]/g, (ch) => {
       const code = ch.charCodeAt(0);
       return code <= 0xff ? `\\${code.toString(8).padStart(3, '0')}` : '?';
-    })
-    .replace(/\\/g, '\\\\')
-    .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)');
+    });
+}
+
+function medianNum(values, fallback = 12) {
+  if (!values || values.length === 0) return fallback;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+function dominantValue(values, fallback) {
+  if (!values || values.length === 0) return fallback;
+  const counts = new Map();
+  let best = fallback;
+  let bestCount = -1;
+  for (const v of values) {
+    const c = (counts.get(v) || 0) + 1;
+    counts.set(v, c);
+    if (c > bestCount) {
+      bestCount = c;
+      best = v;
+    }
+  }
+  return best;
+}
+
+function walkPageTextSegments(page, pageIndex = 0) {
+  const bounds = page.getBounds();
+  const bx0 = bounds[0];
+  const by0 = bounds[1];
+  const pageW = Math.max(1, bounds[2] - bx0);
+  const pageH = Math.max(1, bounds[3] - by0);
+
+  let stext = null;
+  const rawLines = [];
+  try {
+    stext = page.toStructuredText('preserve-whitespace');
+    let cur = null;
+    stext.walk({
+      beginLine(bbox, wmode, dir) {
+        cur = { bbox, wmode, dir, chars: [] };
+      },
+      onChar(c, origin, font, size, quad, color) {
+        if (!cur) return;
+        const style = classifyFontStyle(font);
+        const xs = [quad[0], quad[2], quad[4], quad[6]];
+        const ys = [quad[1], quad[3], quad[5], quad[7]];
+        cur.chars.push({
+          c: String(c || ''),
+          ox: origin[0],
+          oy: origin[1],
+          minX: Math.min(...xs),
+          maxX: Math.max(...xs),
+          minY: Math.min(...ys),
+          maxY: Math.max(...ys),
+          size: Number(size) || 12,
+          fontFamily: style.fontFamily,
+          bold: style.bold,
+          italic: style.italic,
+          colorHex: rgb01ToHex(color, '#0f172a'),
+        });
+      },
+      endLine() {
+        if (cur && cur.chars.length > 0) rawLines.push(cur);
+        cur = null;
+      },
+    });
+  } finally {
+    destroyQuietly(stext);
+  }
+
+  const segments = [];
+  let segCounter = 0;
+
+  for (const line of rawLines) {
+    if (line.wmode !== 0) continue;
+    const dir = line.dir || [1, 0];
+    if (dir[0] < 0.65 || Math.abs(dir[1]) > 0.35) continue;
+
+    // Split wide horizontal gaps (e.g. table columns on same visual row)
+    const charGroups = [];
+    let group = [];
+    let prevNonSpace = null;
+    for (const ch of line.chars) {
+      const isSpace = /^\s$/.test(ch.c);
+      if (!isSpace && prevNonSpace) {
+        const gap = ch.minX - prevNonSpace.maxX;
+        const threshold = Math.max(prevNonSpace.size * 2.1, 22);
+        if (gap > threshold && group.length > 0) {
+          charGroups.push(group);
+          group = [];
+        }
+      }
+      group.push(ch);
+      if (!isSpace) prevNonSpace = ch;
+    }
+    if (group.length > 0) charGroups.push(group);
+
+    for (const grp of charGroups) {
+      let start = 0;
+      let end = grp.length - 1;
+      while (start <= end && /^\s$/.test(grp[start].c)) start++;
+      while (end >= start && /^\s$/.test(grp[end].c)) end--;
+      if (start > end) continue;
+
+      const slice = grp.slice(start, end + 1);
+      const text = slice.map((x) => x.c).join('');
+      if (!text.trim()) continue;
+
+      const nonSpace = slice.filter((x) => !/^\s$/.test(x.c));
+      if (nonSpace.length === 0) continue;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const ch of slice) {
+        if (ch.minX < minX) minX = ch.minX;
+        if (ch.maxX > maxX) maxX = ch.maxX;
+        if (ch.minY < minY) minY = ch.minY;
+        if (ch.maxY > maxY) maxY = ch.maxY;
+      }
+      if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) continue;
+
+      const fontSize = Math.max(6, Math.min(96, +(medianNum(nonSpace.map((x) => x.size), 12) * 2).toFixed(0) / 2));
+      const baselineY = medianNum(nonSpace.map((x) => x.oy), maxY - fontSize * 0.2);
+      const fontFamily = dominantValue(nonSpace.map((x) => x.fontFamily), 'helvetica');
+      const bold = nonSpace.filter((x) => x.bold).length >= nonSpace.length / 2;
+      const italic = nonSpace.filter((x) => x.italic).length >= nonSpace.length / 2;
+      const color = dominantValue(nonSpace.map((x) => x.colorHex), '#0f172a');
+
+      segments.push({
+        id: `p${pageIndex}-l${segCounter++}`,
+        text,
+        minX,
+        minY,
+        maxX,
+        maxY,
+        baselineY,
+        xNorm: Math.max(0, Math.min(1, (minX - bx0) / pageW)),
+        yNorm: Math.max(0, Math.min(1, (minY - by0) / pageH)),
+        wNorm: Math.max(0.005, Math.min(1, (maxX - minX) / pageW)),
+        hNorm: Math.max(0.005, Math.min(1, (maxY - minY) / pageH)),
+        baselineYNorm: Math.max(0, Math.min(1, (baselineY - by0) / pageH)),
+        fontFamily,
+        fontSize,
+        bold,
+        italic,
+        color,
+      });
+    }
+  }
+
+  return { bounds, pageW, pageH, segments };
+}
+
+// ============================================================================
+// 0. EXTRACT EDITABLE ORIGINAL TEXT LINES FOR DIRECT INLINE EDITING
+// ============================================================================
+async function extractEditableTextLines({ filePath, password = '', pageIndex = 0 }) {
+  const mupdf = await getMuPDF();
+  let pdfDoc = null;
+  let page = null;
+  try {
+    pdfDoc = openAuthenticatedPdf(mupdf, filePath, password);
+    const totalPages = pdfDoc.countPages();
+    const idx = Math.max(0, Math.min(Number(pageIndex) || 0, totalPages - 1));
+    page = pdfDoc.loadPage(idx);
+    const { pageW, pageH, segments } = walkPageTextSegments(page, idx);
+
+    return {
+      ok: true,
+      pageIndex: idx,
+      pageCount: totalPages,
+      pageWidthPt: pageW,
+      pageHeightPt: pageH,
+      isLikelyScanned: segments.length === 0,
+      lines: segments.map((s) => ({
+        id: s.id,
+        text: s.text,
+        xNorm: s.xNorm,
+        yNorm: s.yNorm,
+        wNorm: s.wNorm,
+        hNorm: s.hNorm,
+        baselineYNorm: s.baselineYNorm,
+        fontFamily: s.fontFamily,
+        fontSize: s.fontSize,
+        bold: s.bold,
+        italic: s.italic,
+        color: s.color,
+      })),
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Gagal membaca lapisan teks PDF.' };
+  } finally {
+    destroyQuietly(page, pdfDoc);
+  }
 }
 
 function buildUniquePath(targetPath) {
@@ -270,10 +508,49 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
     let imgCounter = 0;
 
     for (const [pageIdx, pageEdits] of byPage.entries()) {
+      // Phase A: Load page geometry & surgically erase original PDF glyphs for any 'edit-text' edits
+      let bounds = [0, 0, 595, 842];
+      let invCtm = [1, 0, 0, -1, 0, 842];
+      let page = null;
+      const editTextItems = pageEdits.filter((e) => e.type === 'edit-text');
+      try {
+        page = pdfDoc.loadPage(pageIdx);
+        bounds = page.getBounds();
+        invCtm = mupdf.Matrix.invert(page.getTransform());
+        const dispW = Math.max(1, bounds[2] - bounds[0]);
+        const dispH = Math.max(1, bounds[3] - bounds[1]);
+
+        if (editTextItems.length > 0) {
+          for (const ed of editTextItems) {
+            const ox = bounds[0] + (Number(ed.origXNorm ?? ed.xNorm) || 0) * dispW;
+            const oy = bounds[1] + (Number(ed.origYNorm ?? ed.yNorm) || 0) * dispH;
+            const ow = Math.max(2, (Number(ed.origWNorm ?? ed.wNorm) || 0.05) * dispW);
+            const oh = Math.max(2, (Number(ed.origHNorm ?? ed.hNorm) || 0.02) * dispH);
+            const padX = Math.min(0.4, ow * 0.02);
+            const padY = Math.min(1.2, oh * 0.12);
+            const rx0 = ox + padX;
+            const ry0 = oy + padY;
+            const rx1 = Math.max(rx0 + 0.5, ox + ow - padX);
+            const ry1 = Math.max(ry0 + 0.5, oy + oh - padY);
+            const annot = page.createAnnotation('Redact');
+            annot.setQuadPoints([[rx0, ry0, rx1, ry0, rx0, ry1, rx1, ry1]]);
+            annot.update();
+            destroyQuietly(annot);
+          }
+          // black_boxes=false, REDACT_IMAGE_NONE=0, REDACT_LINE_ART_NONE=0, REDACT_TEXT_REMOVE=0
+          page.applyRedactions(false, 0, 0, 0);
+        }
+      } finally {
+        destroyQuietly(page);
+      }
+
+      // Phase B: Re-fetch pageObj after redaction and append crisp vector edits
       const pageObj = pdfDoc.findPage(pageIdx);
       const [x0, y0, x1, y1] = getPageBox(pageObj);
       const pw = Math.max(1, x1 - x0);
       const ph = Math.max(1, y1 - y0);
+      const dispW = Math.max(1, bounds[2] - bounds[0]);
+      const dispH = Math.max(1, bounds[3] - bounds[1]);
 
       const { ensureSubDict } = ensurePageResources(pdfDoc, pageObj);
       const usedFonts = new Map();
@@ -285,7 +562,32 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
         const gs = getGsRef(ed.opacity ?? 1);
         usedGs.set(gs.resName, gs.ref);
 
-        if (ed.type === 'whiteout') {
+        if (ed.type === 'edit-text') {
+          const newText = String(ed.text ?? '');
+          if (!newText.trim()) continue; // Deleted text line cleanly!
+          const pdfFontName = resolveFontName(ed.fontFamily, ed.bold, ed.italic);
+          const fontRef = getFontRef(pdfFontName);
+          usedFonts.set(fontRef.resName, fontRef.fObj);
+
+          const fontSize = Math.max(6, Math.min(120, Number(ed.fontSize) || 12));
+          const lineHeight = fontSize * 1.25;
+          const lines = newText.split('\n');
+          const dispX = bounds[0] + (Number(ed.xNorm) || 0) * dispW;
+          const dispBaseY =
+            ed.baselineYNorm !== undefined && ed.baselineYNorm !== null
+              ? bounds[1] + Number(ed.baselineYNorm) * dispH
+              : bounds[1] + (Number(ed.yNorm) || 0) * dispH + fontSize * 0.85;
+
+          const [tr, tg, tb] = hexToRgb01(ed.color || '#0f172a');
+          const parts = [`q /${gs.resName} gs ${tr} ${tg} ${tb} rg BT /${fontRef.resName} ${fontSize} Tf`];
+          lines.forEach((line, idx) => {
+            const tm = mupdf.Matrix.concat([1, 0, 0, -1, dispX, dispBaseY + idx * lineHeight], invCtm);
+            const tmStr = tm.map((n) => Number(n).toFixed(3)).join(' ');
+            parts.push(`${tmStr} Tm (${escapePdfLiteral(line)}) Tj`);
+          });
+          parts.push('ET Q');
+          ops.push(parts.join(' '));
+        } else if (ed.type === 'whiteout') {
           const [r, g, b] = hexToRgb01(ed.fillColor || '#ffffff');
           const rx = x0 + (Number(ed.xNorm) || 0) * pw;
           const rw = Math.max(2, (Number(ed.wNorm) || 0.1) * pw);
@@ -471,7 +773,7 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
 }
 
 // ============================================================================
-// 2. FIND & REPLACE TEXT IN PDF (ERASE OLD GLYPHS + WRITE REPLACEMENT TEXT)
+// 2. FIND & REPLACE TEXT IN PDF (SURGICAL GLYPH ERASE + MATCHING FONT WRITE)
 // ============================================================================
 async function findAndReplaceText({
   filePath,
@@ -479,8 +781,8 @@ async function findAndReplaceText({
   findText = '',
   replaceText = '',
   caseSensitive = false,
-  textColor = '#0f172a',
-  bgColor = '#ffffff',
+  textColor = null,
+  bgColor = null,
   outputPath = null,
 }) {
   if (!findText || !String(findText).trim()) {
@@ -493,9 +795,15 @@ async function findAndReplaceText({
   try {
     pdfDoc = openAuthenticatedPdf(mupdf, filePath, password);
     const totalPages = pdfDoc.countPages();
-    const fontObj = pdfDoc.addSimpleFont(new mupdf.Font('Helvetica'));
-    const [tr, tg, tb] = hexToRgb01(textColor);
-    const [br, bg, bb] = hexToRgb01(bgColor);
+    const fontCache = new Map();
+    const getFontRef = (pdfFontName) => {
+      if (!fontCache.has(pdfFontName)) {
+        const resName = `PDFEdRepF${fontCache.size}`;
+        const fObj = pdfDoc.addSimpleFont(new mupdf.Font(pdfFontName));
+        fontCache.set(pdfFontName, { resName, fObj });
+      }
+      return fontCache.get(pdfFontName);
+    };
 
     let totalReplaced = 0;
     const perPage = [];
@@ -505,8 +813,8 @@ async function findAndReplaceText({
       let stext = null;
       try {
         page = pdfDoc.loadPage(i);
-        const bounds = page.getBounds();
-        const pageH = Math.max(1, bounds[3] - bounds[1]);
+        const invCtm = mupdf.Matrix.invert(page.getTransform());
+        const { segments } = walkPageTextSegments(page, i);
 
         stext = page.toStructuredText('preserve-whitespace');
         const pageStr = stext.asText() || '';
@@ -518,11 +826,29 @@ async function findAndReplaceText({
           if (m[0]) matchedVariants.add(m[0]);
         }
 
+        const matchStyle = (minX, minY, maxX, maxY) => {
+          const cx = (minX + maxX) / 2;
+          const cy = (minY + maxY) / 2;
+          let best = null;
+          let bestArea = 0;
+          for (const seg of segments) {
+            const ox = Math.max(0, Math.min(maxX, seg.maxX) - Math.max(minX, seg.minX));
+            const oy = Math.max(0, Math.min(maxY, seg.maxY) - Math.max(minY, seg.minY));
+            const area = ox * oy;
+            if (area > bestArea) {
+              bestArea = area;
+              best = seg;
+            } else if (!best && cx >= seg.minX - 4 && cx <= seg.maxX + 4 && cy >= seg.minY - 4 && cy <= seg.maxY + 4) {
+              best = seg;
+            }
+          }
+          return best;
+        };
+
         const replacements = [];
         for (const variant of matchedVariants) {
           const hitGroups = page.search(variant);
           for (const quadList of hitGroups) {
-            // Compute bounding box of the matched phrase across quads
             let minX = Infinity;
             let minY = Infinity;
             let maxX = -Infinity;
@@ -536,53 +862,68 @@ async function findAndReplaceText({
               maxY = Math.max(maxY, ...ys);
             }
             if (Number.isFinite(minX)) {
-              replacements.push({ quadList, minX, minY, maxX, maxY });
+              const style = matchStyle(minX, minY, maxX, maxY);
+              replacements.push({ quadList, minX, minY, maxX, maxY, style });
             }
           }
         }
 
         if (replacements.length === 0) continue;
 
-        // Permanently remove old glyphs cleanly without black boxes (black_boxes = false)
+        // Permanently remove ONLY the matched glyphs (preserving background colors, borders & adjacent punctuation)
         for (const rep of replacements) {
+          const tightened = rep.quadList.map((q) => {
+            const qMinX = Math.min(q[0], q[2], q[4], q[6]);
+            const qMaxX = Math.max(q[0], q[2], q[4], q[6]);
+            const qMinY = Math.min(q[1], q[3], q[5], q[7]);
+            const qMaxY = Math.max(q[1], q[3], q[5], q[7]);
+            const px = Math.min(0.45, (qMaxX - qMinX) * 0.02);
+            const py = Math.min(1.0, (qMaxY - qMinY) * 0.1);
+            const x0 = qMinX + px;
+            const x1 = Math.max(x0 + 0.5, qMaxX - px);
+            const y0 = qMinY + py;
+            const y1 = Math.max(y0 + 0.5, qMaxY - py);
+            return [x0, y0, x1, y0, x0, y1, x1, y1];
+          });
           const annot = page.createAnnotation('Redact');
-          annot.setQuadPoints(rep.quadList);
+          annot.setQuadPoints(tightened);
           annot.update();
           destroyQuietly(annot);
         }
         page.applyRedactions(false, 0, 0, 0);
 
-        // Stamp clean background patch & crisp replacement text in exact PDF coords
         const pageObj = pdfDoc.findPage(i);
-        const [x0, y0, x1, y1] = getPageBox(pageObj);
         const { ensureSubDict } = ensurePageResources(pdfDoc, pageObj);
-        const fDict = ensureSubDict('Font');
-        fDict.put('PDFEdRepF', fontObj);
-
+        const usedFonts = new Map();
         const ops = [];
         const safeReplacement = escapePdfLiteral(replaceText);
 
         for (const rep of replacements) {
-          const boxW = Math.max(8, rep.maxX - rep.minX);
+          if (!replaceText) continue;
           const boxH = Math.max(8, rep.maxY - rep.minY);
-          const pdfX = x0 + (rep.minX - bounds[0]);
-          const pdfBottomY = y0 + (pageH - (rep.maxY - bounds[1]));
-          const fontSize = Math.max(7, Math.min(48, +(boxH * 0.76).toFixed(1)));
-          const newTextEstW = String(replaceText).length * fontSize * 0.56;
-          const coverW = Math.max(boxW + 2, newTextEstW + 2);
-
-          ops.push(
-            `q ${br} ${bg} ${bb} rg ${(pdfX - 1).toFixed(2)} ${(pdfBottomY - 1).toFixed(2)} ${coverW.toFixed(2)} ${(boxH + 2).toFixed(2)} re f Q`
+          const fontSize = rep.style?.fontSize || Math.max(7, Math.min(48, +(boxH * 0.76).toFixed(1)));
+          const pdfFontName = resolveFontName(
+            rep.style?.fontFamily || 'helvetica',
+            Boolean(rep.style?.bold),
+            Boolean(rep.style?.italic)
           );
-          if (replaceText) {
-            const baselineY = pdfBottomY + boxH * 0.2;
-            ops.push(
-              `q ${tr} ${tg} ${tb} rg BT /PDFEdRepF ${fontSize} Tf ${pdfX.toFixed(2)} ${baselineY.toFixed(2)} Td (${safeReplacement}) Tj ET Q`
-            );
-          }
+          const fontRef = getFontRef(pdfFontName);
+          usedFonts.set(fontRef.resName, fontRef.fObj);
+
+          const effectiveColor = textColor || rep.style?.color || '#0f172a';
+          const [tr, tg, tb] = hexToRgb01(effectiveColor);
+          const baselineY = rep.style?.baselineY ?? rep.maxY - boxH * 0.2;
+          const tm = mupdf.Matrix.concat([1, 0, 0, -1, rep.minX, baselineY], invCtm);
+          const tmStr = tm.map((n) => Number(n).toFixed(3)).join(' ');
+
+          ops.push(`q ${tr} ${tg} ${tb} rg BT /${fontRef.resName} ${fontSize} Tf ${tmStr} Tm (${safeReplacement}) Tj ET Q`);
         }
 
-        appendOverlayStream(pdfDoc, pageObj, ops.join('\n'));
+        if (ops.length > 0) {
+          const fDict = ensureSubDict('Font');
+          for (const [k, v] of usedFonts.entries()) fDict.put(k, v);
+          appendOverlayStream(pdfDoc, pageObj, ops.join('\n'));
+        }
         totalReplaced += replacements.length;
         perPage.push({ pageNumber: i + 1, count: replacements.length });
       } finally {
@@ -622,6 +963,7 @@ async function findAndReplaceText({
 }
 
 module.exports = {
+  extractEditableTextLines,
   applyCanvasEdits,
   findAndReplaceText,
 };

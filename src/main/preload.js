@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld('pdfApi', {
   signPdf: (payload) => ipcRenderer.invoke('pro:sign', payload),
 
   // Interactive Editor & Office Converter APIs
+  extractEditableTextLines: (payload) => ipcRenderer.invoke('editor:extract-text-lines', payload),
   applyCanvasEdits: (payload) => ipcRenderer.invoke('editor:apply-edits', payload),
   findAndReplaceText: (payload) => ipcRenderer.invoke('editor:find-replace', payload),
   pdfToWord: (payload) => ipcRenderer.invoke('convert:pdf-to-word', payload),

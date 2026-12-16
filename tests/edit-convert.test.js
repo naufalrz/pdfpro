@@ -161,7 +161,105 @@ async function runTests() {
       assert.match(after.text, /Tahun 2026/);
     });
 
-    console.log(`\nHasil: ${passed}/7 pengujian Konversi Office & Editor PDF lulus!\n`);
+    // 8. Extract Editable Original Text Lines (with style & table-column splitting)
+    let extractedLines = [];
+    await test('8. Ekstraksi baris teks asli PDF + deteksi bold/ukuran font & pemisahan kolom tabel', async () => {
+      const res = await editorEngine.extractEditableTextLines({ filePath: samplePdf, pageIndex: 0 });
+      assert.equal(res.ok, true);
+      assert.equal(res.isLikelyScanned, false);
+      assert.ok(res.lines.length >= 6);
+      extractedLines = res.lines;
+
+      const heading = res.lines.find((l) => l.text.includes('Laporan Penjualan Tahun 2025'));
+      assert.ok(heading, 'Heading harus terdeteksi');
+      assert.equal(heading.bold, true);
+      assert.equal(heading.fontSize, 20);
+
+      const laptopCell = res.lines.find((l) => l.text === 'Laptop Pro');
+      const totalCell = res.lines.find((l) => l.text === '180000');
+      assert.ok(laptopCell, 'Kolom Laptop Pro harus terpisah rapi');
+      assert.ok(totalCell, 'Kolom 180000 harus terpisah rapi');
+    });
+
+    // 9. Direct Inline Edit & Delete of Original PDF Text Lines
+    await test('9. Edit & hapus langsung tulisan asli PDF (edit-text) tanpa merusak kolom/baris lain', async () => {
+      const heading = extractedLines.find((l) => l.text.includes('Laporan Penjualan Tahun 2025'));
+      const monitorCell = extractedLines.find((l) => l.text === 'Monitor 4K');
+      assert.ok(heading && monitorCell);
+
+      const directOut = path.join(tmpDir, 'laporan-direct-edit.pdf');
+      const res = await editorEngine.applyCanvasEdits({
+        filePath: samplePdf,
+        edits: [
+          {
+            type: 'edit-text',
+            sourceLineId: heading.id,
+            pageIndex: 0,
+            origXNorm: heading.xNorm,
+            origYNorm: heading.yNorm,
+            origWNorm: heading.wNorm,
+            origHNorm: heading.hNorm,
+            xNorm: heading.xNorm,
+            yNorm: heading.yNorm,
+            baselineYNorm: heading.baselineYNorm,
+            text: 'Laporan Keuangan Q4 2026',
+            fontFamily: heading.fontFamily,
+            fontSize: heading.fontSize,
+            bold: heading.bold,
+            italic: heading.italic,
+            color: heading.color,
+          },
+          {
+            type: 'edit-text',
+            sourceLineId: monitorCell.id,
+            pageIndex: 0,
+            origXNorm: monitorCell.xNorm,
+            origYNorm: monitorCell.yNorm,
+            origWNorm: monitorCell.wNorm,
+            origHNorm: monitorCell.hNorm,
+            xNorm: monitorCell.xNorm,
+            yNorm: monitorCell.yNorm,
+            baselineYNorm: monitorCell.baselineYNorm,
+            text: '', // delete cell cleanly
+          },
+        ],
+        outputPath: directOut,
+      });
+
+      assert.equal(res.ok, true);
+      const after = await proEngine.extractText({ filePath: res.outputPath, includePageHeaders: false });
+      assert.doesNotMatch(after.text, /Laporan Penjualan Tahun 2025/);
+      assert.match(after.text, /Laporan Keuangan Q4 2026/);
+      assert.doesNotMatch(after.text, /Monitor 4K/);
+      assert.match(after.text, /Laptop Pro/);
+      assert.match(after.text, /64000/); // adjacent column untouched!
+    });
+
+    // 10. Scanned / Image-Only PDF Detection
+    await test('10. Deteksi otomatis PDF hasil scan/gambar (isLikelyScanned = true)', async () => {
+      const imgDoc = new mupdf.PDFDocument();
+      const iconPng = fs.readFileSync(path.join(__dirname, '..', 'assets', 'icon.png'));
+      const img = new mupdf.Image(iconPng);
+      const imgRef = imgDoc.addImage(img);
+      const resDict = imgDoc.newDictionary();
+      const xDict = imgDoc.newDictionary();
+      xDict.put('Im0', imgRef);
+      resDict.put('XObject', xDict);
+      imgDoc.insertPage(-1, imgDoc.addPage([0, 0, 595, 842], 0, resDict, 'q 400 0 0 400 90 220 cm /Im0 Do Q'));
+      const buf = imgDoc.saveToBuffer('compress');
+      const scanPdf = path.join(tmpDir, 'scan-only.pdf');
+      fs.writeFileSync(scanPdf, Buffer.from(buf.asUint8Array()));
+      buf.destroy();
+      img.destroy();
+      imgDoc.destroy();
+
+      const scanRes = await editorEngine.extractEditableTextLines({ filePath: scanPdf, pageIndex: 0 });
+      assert.equal(scanRes.ok, true);
+      assert.equal(scanRes.isLikelyScanned, true);
+      assert.equal(scanRes.lines.length, 0);
+    });
+
+    console.log(`\nHasil: ${passed}/10 pengujian Konversi Office & Editor PDF lulus!\n`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

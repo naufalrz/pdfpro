@@ -536,6 +536,7 @@ ipcMain.handle('pro:redact-apply', async (_event, payload) => proEngine.applyPer
 ipcMain.handle('pro:sign', async (_event, payload) => proEngine.signPdf(payload));
 
 // ==================== EDITOR & OFFICE CONVERTER HANDLERS ====================
+ipcMain.handle('editor:extract-text-lines', async (_event, payload) => editorEngine.extractEditableTextLines(payload));
 ipcMain.handle('editor:apply-edits', async (_event, payload) => editorEngine.applyCanvasEdits(payload));
 ipcMain.handle('editor:find-replace', async (_event, payload) => editorEngine.findAndReplaceText(payload));
 ipcMain.handle('convert:pdf-to-word', async (_event, payload) => convertEngine.pdfToWord(payload));

@@ -245,7 +245,7 @@
     pageIndex: 0,
     pageCount: 0,
     zoom: 1.0,
-    tool: 'select', // select | text | whiteout | highlight | rect | ellipse | arrow | line | pen | stamp
+    tool: 'edit-text', // edit-text | select | text | whiteout | highlight | rect | ellipse | arrow | line | pen | stamp
     edits: [], // all edits across all pages
     undoStack: [],
     redoStack: [],
@@ -258,6 +258,14 @@
     moveStartSnapshot: null,
     baseImgNaturalW: 595,
     baseImgNaturalH: 842,
+    pageWidthPt: 595,
+    pageHeightPt: 842,
+    pageTextLines: [],
+    pageIsScanned: false,
+    textLinesCache: new Map(),
+    hoveredLineId: null,
+    activeInlineTargetId: null,
+    bgSampleCanvas: null,
   };
 
   function cloneEdits(list) {
@@ -269,6 +277,79 @@
     if (ed.undoStack.length > 50) ed.undoStack.shift();
     ed.redoStack = [];
     syncEditorControls();
+  }
+
+  function syncPropsBarFromItem(item) {
+    if (!item) return;
+    if (item.color) $('ed-color').value = item.color;
+    if (item.fontFamily) $('ed-font').value = item.fontFamily;
+    if (item.fontSize) $('ed-fontsize').value = Math.round(item.fontSize * 2) / 2;
+    $('ed-bold').checked = Boolean(item.bold);
+    $('ed-italic').checked = Boolean(item.italic);
+  }
+
+  function sampleBgColorForBox(xNorm, yNorm, wNorm, hNorm) {
+    const sc = ed.bgSampleCanvas;
+    if (!sc || !sc.width || !sc.height) return '#ffffff';
+    try {
+      const ctx = sc.getContext('2d', { willReadFrequently: true });
+      const sw = sc.width;
+      const sh = sc.height;
+      const x = Math.round(xNorm * sw);
+      const y = Math.round(yNorm * sh);
+      const w = Math.max(2, Math.round(wNorm * sw));
+      const h = Math.max(2, Math.round(hNorm * sh));
+      const pts = [
+        [x - 3, y + Math.floor(h / 2)],
+        [x + w + 3, y + Math.floor(h / 2)],
+        [x + Math.floor(w / 2), y - 3],
+        [x + Math.floor(w / 2), y + h + 3],
+        [x - 3, y - 3],
+        [x + w + 3, y - 3],
+        [x - 3, y + h + 3],
+        [x + w + 3, y + h + 3],
+      ];
+      const rs = [];
+      const gs = [];
+      const bs = [];
+      for (const [px, py] of pts) {
+        const cx = Math.max(0, Math.min(sw - 1, px));
+        const cy = Math.max(0, Math.min(sh - 1, py));
+        const data = ctx.getImageData(cx, cy, 1, 1).data;
+        rs.push(data[0]);
+        gs.push(data[1]);
+        bs.push(data[2]);
+      }
+      const med = (arr) => {
+        arr.sort((a, b) => a - b);
+        return arr[Math.floor(arr.length / 2)];
+      };
+      const toHex = (n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+      return `#${toHex(med(rs))}${toHex(med(gs))}${toHex(med(bs))}`;
+    } catch {
+      return '#ffffff';
+    }
+  }
+
+  function updateEditorModeBanner() {
+    const banner = $('ed-mode-banner');
+    if (!banner) return;
+    if (!ed.filePath) {
+      banner.classList.add('hidden');
+      return;
+    }
+    banner.classList.remove('hidden');
+    if (ed.pageIsScanned) {
+      banner.classList.add('warning');
+      banner.innerHTML = `<span>Halaman ${ed.pageIndex + 1} berupa gambar/hasil scan (tidak ada lapisan teks digital). Gunakan <strong>Whiteout</strong> lalu <strong>+ Teks Baru</strong> untuk mengubah tulisan.</span>`;
+    } else {
+      banner.classList.remove('warning');
+      const tip =
+        ed.tool === 'edit-text'
+          ? 'Klik langsung tulisan mana saja di halaman untuk mengedit atau menghapusnya.'
+          : 'Pilih tombol <strong>Edit Teks PDF</strong> (atau klik ganda tulisan) untuk mengedit teks asli PDF.';
+      banner.innerHTML = `<span>${ed.pageTextLines.length} baris teks PDF terdeteksi di Hal ${ed.pageIndex + 1} &mdash; ${tip}</span>`;
+    }
   }
 
   function syncEditorControls() {
@@ -287,14 +368,21 @@
 
   function setTool(toolName) {
     ed.tool = toolName;
-    if (toolName !== 'select') ed.selectedId = null;
+    if (toolName !== 'select' && toolName !== 'edit-text') ed.selectedId = null;
+    if (toolName !== 'edit-text') ed.hoveredLineId = null;
     document.querySelectorAll('[data-ed-tool]').forEach((b) => {
       b.classList.toggle('active', b.dataset.edTool === toolName);
     });
     const canvas = $('editor-draw-canvas');
     if (canvas) {
-      canvas.style.cursor = toolName === 'select' ? 'default' : toolName === 'text' ? 'text' : 'crosshair';
+      canvas.style.cursor =
+        toolName === 'select' || toolName === 'edit-text'
+          ? 'default'
+          : toolName === 'text'
+          ? 'text'
+          : 'crosshair';
     }
+    updateEditorModeBanner();
     redrawEditorCanvas();
     syncEditorControls();
   }
@@ -302,6 +390,27 @@
   document.querySelectorAll('[data-ed-tool]').forEach((btn) => {
     btn.addEventListener('click', () => setTool(btn.dataset.edTool));
   });
+
+  // Live style updates for currently selected text / edit-text object
+  function applyPropChangeToSelected(updater) {
+    if (!ed.selectedId) return;
+    const item = ed.edits.find((i) => i.id === ed.selectedId && (i.type === 'text' || i.type === 'edit-text'));
+    if (!item) return;
+    pushUndo();
+    const target = ed.edits.find((i) => i.id === ed.selectedId);
+    if (!target) return;
+    updater(target);
+    redrawEditorCanvas();
+    syncEditorControls();
+  }
+
+  $('ed-color').addEventListener('change', () => applyPropChangeToSelected((it) => { it.color = $('ed-color').value; }));
+  $('ed-font').addEventListener('change', () => applyPropChangeToSelected((it) => { it.fontFamily = $('ed-font').value; }));
+  $('ed-fontsize').addEventListener('change', () => applyPropChangeToSelected((it) => {
+    it.fontSize = Math.max(6, Math.min(96, Number($('ed-fontsize').value) || 14));
+  }));
+  $('ed-bold').addEventListener('change', () => applyPropChangeToSelected((it) => { it.bold = $('ed-bold').checked; }));
+  $('ed-italic').addEventListener('change', () => applyPropChangeToSelected((it) => { it.italic = $('ed-italic').checked; }));
 
   function getCanvasNormPt(canvas, evt) {
     const rect = canvas.getBoundingClientRect();
@@ -311,9 +420,31 @@
     };
   }
 
+  function findOriginalTextLineAt(px, py, cw, ch) {
+    for (const line of ed.pageTextLines) {
+      const lx = line.xNorm * cw;
+      const ly = line.yNorm * ch;
+      const lw = line.wNorm * cw;
+      const lh = line.hNorm * ch;
+      if (px >= lx - 4 && px <= lx + lw + 4 && py >= ly - 3 && py <= ly + lh + 3) {
+        return line;
+      }
+    }
+    return null;
+  }
+
   function getEditBox(item, cw, ch) {
+    const ptHeight = Math.max(1, ed.pageHeightPt || 842);
+    if (item.type === 'edit-text') {
+      const fontPx = Math.max(8, (Number(item.fontSize) || 12) * (ch / ptHeight));
+      const lines = String(item.text || '').split('\n');
+      const maxLen = Math.max(...lines.map((l) => l.length), 1);
+      const estW = item.text && item.text.trim() ? Math.max((item.wNorm || 0.08) * cw, maxLen * fontPx * 0.58 + 8) : (item.origWNorm || 0.08) * cw;
+      const estH = Math.max((item.origHNorm || 0.025) * ch, lines.length * fontPx * 1.25);
+      return { x: item.xNorm * cw, y: item.yNorm * ch, w: estW, h: estH };
+    }
     if (item.type === 'text') {
-      const fontPx = ((Number(item.fontSize) || 14) / 842) * ch * 1.15;
+      const fontPx = ((Number(item.fontSize) || 14) / ptHeight) * ch * 1.15;
       const lines = String(item.text || '').split('\n');
       const maxLen = Math.max(...lines.map((l) => l.length), 3);
       const w = Math.max(40, maxLen * fontPx * 0.58 + 10);
@@ -345,8 +476,45 @@
   function drawSingleEdit(ctx, item, cw, ch) {
     ctx.save();
     ctx.globalAlpha = item.opacity ?? 1;
+    const ptHeight = Math.max(1, ed.pageHeightPt || 842);
+    const ptWidth = Math.max(1, ed.pageWidthPt || 595);
 
-    if (item.type === 'whiteout') {
+    if (item.type === 'edit-text') {
+      // Mask original PDF pixels in live preview using exact sampled page background color
+      const ox = (item.origXNorm ?? item.xNorm) * cw;
+      const oy = (item.origYNorm ?? item.yNorm) * ch;
+      const ow = (item.origWNorm ?? item.wNorm ?? 0.1) * cw;
+      const oh = (item.origHNorm ?? item.hNorm ?? 0.025) * ch;
+      ctx.fillStyle = item.previewBgColor || '#ffffff';
+      ctx.fillRect(ox - 2, oy - 1, ow + 4, oh + 2);
+
+      if (item.id !== ed.activeInlineTargetId) {
+        const textStr = String(item.text ?? '');
+        if (textStr.trim()) {
+          const fontPx = Math.max(7, (Number(item.fontSize) || 12) * (ch / ptHeight));
+          const fam = item.fontFamily === 'times' ? 'Georgia, serif' : item.fontFamily === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif';
+          const weight = item.bold ? 'bold' : 'normal';
+          const style = item.italic ? 'italic' : 'normal';
+          ctx.font = `${style} ${weight} ${fontPx}px ${fam}`;
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillStyle = item.color || '#0f172a';
+          const lines = textStr.split('\n');
+          const lh = fontPx * 1.25;
+          const tx = item.xNorm * cw;
+          const baseY =
+            item.baselineYNorm !== undefined && item.baselineYNorm !== null
+              ? item.baselineYNorm * ch
+              : item.yNorm * ch + fontPx * 0.85;
+          lines.forEach((line, idx) => ctx.fillText(line, tx, baseY + idx * lh));
+        } else if (item.id === ed.selectedId || ed.tool === 'edit-text') {
+          ctx.strokeStyle = 'rgba(220, 38, 38, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(ox, oy, ow, oh);
+          ctx.setLineDash([]);
+        }
+      }
+    } else if (item.type === 'whiteout') {
       ctx.fillStyle = item.fillColor || '#ffffff';
       ctx.fillRect(item.xNorm * cw, item.yNorm * ch, item.wNorm * cw, item.hNorm * ch);
     } else if (item.type === 'highlight') {
@@ -355,11 +523,11 @@
       ctx.fillRect(item.xNorm * cw, item.yNorm * ch, item.wNorm * cw, item.hNorm * ch);
     } else if (item.type === 'rect') {
       ctx.strokeStyle = item.strokeColor || '#dc2626';
-      ctx.lineWidth = (Number(item.strokeWidth) || 2) * (cw / 595);
+      ctx.lineWidth = (Number(item.strokeWidth) || 2) * (cw / ptWidth);
       ctx.strokeRect(item.xNorm * cw, item.yNorm * ch, item.wNorm * cw, item.hNorm * ch);
     } else if (item.type === 'ellipse') {
       ctx.strokeStyle = item.strokeColor || '#2563eb';
-      ctx.lineWidth = (Number(item.strokeWidth) || 2) * (cw / 595);
+      ctx.lineWidth = (Number(item.strokeWidth) || 2) * (cw / ptWidth);
       const rx = (item.wNorm * cw) / 2;
       const ry = (item.hNorm * ch) / 2;
       ctx.beginPath();
@@ -370,7 +538,7 @@
       const y1 = item.y1Norm * ch;
       const x2 = item.x2Norm * cw;
       const y2 = item.y2Norm * ch;
-      const sw = (Number(item.strokeWidth) || 2.5) * (cw / 595);
+      const sw = (Number(item.strokeWidth) || 2.5) * (cw / ptWidth);
       ctx.strokeStyle = item.strokeColor || '#dc2626';
       ctx.fillStyle = item.strokeColor || '#dc2626';
       ctx.lineWidth = sw;
@@ -391,7 +559,7 @@
       }
     } else if (item.type === 'pen' && item.points?.length >= 2) {
       ctx.strokeStyle = item.strokeColor || '#0f172a';
-      ctx.lineWidth = (Number(item.strokeWidth) || 2.2) * (cw / 595);
+      ctx.lineWidth = (Number(item.strokeWidth) || 2.2) * (cw / ptWidth);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -401,23 +569,25 @@
       });
       ctx.stroke();
     } else if (item.type === 'text') {
-      const fontPx = Math.max(8, (Number(item.fontSize) || 14) * (ch / 842));
-      const fam = item.fontFamily === 'times' ? 'Georgia, serif' : item.fontFamily === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif';
-      const weight = item.bold ? 'bold' : 'normal';
-      const style = item.italic ? 'italic' : 'normal';
-      ctx.font = `${style} ${weight} ${fontPx}px ${fam}`;
-      ctx.textBaseline = 'top';
-      const lines = String(item.text || '').split('\n');
-      const lh = fontPx * 1.25;
-      const tx = item.xNorm * cw;
-      const ty = item.yNorm * ch;
-      if (item.bgColor && item.bgColor !== 'none') {
-        const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 24);
-        ctx.fillStyle = item.bgColor;
-        ctx.fillRect(tx - 3, ty - 2, maxW + 8, lines.length * lh + 4);
+      if (item.id !== ed.activeInlineTargetId) {
+        const fontPx = Math.max(8, (Number(item.fontSize) || 14) * (ch / ptHeight));
+        const fam = item.fontFamily === 'times' ? 'Georgia, serif' : item.fontFamily === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif';
+        const weight = item.bold ? 'bold' : 'normal';
+        const style = item.italic ? 'italic' : 'normal';
+        ctx.font = `${style} ${weight} ${fontPx}px ${fam}`;
+        ctx.textBaseline = 'top';
+        const lines = String(item.text || '').split('\n');
+        const lh = fontPx * 1.25;
+        const tx = item.xNorm * cw;
+        const ty = item.yNorm * ch;
+        if (item.bgColor && item.bgColor !== 'none') {
+          const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), 24);
+          ctx.fillStyle = item.bgColor;
+          ctx.fillRect(tx - 3, ty - 2, maxW + 8, lines.length * lh + 4);
+        }
+        ctx.fillStyle = item.color || '#0f172a';
+        lines.forEach((line, idx) => ctx.fillText(line, tx, ty + idx * lh));
       }
-      ctx.fillStyle = item.color || '#0f172a';
-      lines.forEach((line, idx) => ctx.fillText(line, tx, ty + idx * lh));
     } else if (item.type === 'stamp') {
       ctx.globalAlpha = item.opacity ?? 0.85;
       const x = item.xNorm * cw;
@@ -426,7 +596,7 @@
       const h = item.hNorm * ch;
       const col = item.color || '#059669';
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(2, 2.2 * (cw / 595));
+      ctx.lineWidth = Math.max(2, 2.2 * (cw / ptWidth));
       ctx.strokeRect(x, y, w, h);
       const label = String(item.label || 'DISETUJUI').toUpperCase();
       const fontPx = Math.max(10, Math.min(h * 0.52, (w - 14) / Math.max(1, label.length * 0.62)));
@@ -449,10 +619,10 @@
     }
 
     // Selection frame & resize handle
-    if (item.id && item.id === ed.selectedId) {
+    if (item.id && item.id === ed.selectedId && item.id !== ed.activeInlineTargetId) {
       const box = getEditBox(item, cw, ch);
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#2563eb';
+      ctx.strokeStyle = item.type === 'edit-text' ? '#059669' : '#2563eb';
       ctx.lineWidth = 1.6;
       ctx.setLineDash([5, 3]);
       ctx.strokeRect(box.x - 2, box.y - 2, box.w + 4, box.h + 4);
@@ -470,64 +640,207 @@
     const canvas = $('editor-draw-canvas');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const cw = canvas.width;
+    const ch = canvas.height;
+    ctx.clearRect(0, 0, cw, ch);
 
     const pageEdits = ed.edits.filter((e) => e.pageIndex === ed.pageIndex);
+
+    // Draw Acrobat-style subtle clickable outlines over original PDF text lines in 'edit-text' mode
+    if (ed.tool === 'edit-text' && ed.pageTextLines.length > 0) {
+      const editedSourceIds = new Set(pageEdits.filter((e) => e.type === 'edit-text' && e.sourceLineId).map((e) => e.sourceLineId));
+      ctx.save();
+      for (const line of ed.pageTextLines) {
+        if (editedSourceIds.has(line.id) || line.id === ed.activeInlineTargetId) continue;
+        const x = line.xNorm * cw;
+        const y = line.yNorm * ch;
+        const w = line.wNorm * cw;
+        const h = line.hNorm * ch;
+        const isHover = line.id === ed.hoveredLineId;
+        if (isHover) {
+          ctx.fillStyle = 'rgba(37, 99, 235, 0.09)';
+          ctx.fillRect(x - 2, y - 1, w + 4, h + 2);
+          ctx.strokeStyle = '#2563eb';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([]);
+          ctx.strokeRect(x - 2, y - 1, w + 4, h + 2);
+        } else {
+          ctx.strokeStyle = 'rgba(37, 99, 235, 0.24)';
+          ctx.lineWidth = 0.9;
+          ctx.setLineDash([3, 3]);
+          ctx.strokeRect(x - 1, y - 1, w + 2, h + 2);
+        }
+      }
+      ctx.restore();
+    }
+
     for (const item of pageEdits) {
-      drawSingleEdit(ctx, item, canvas.width, canvas.height);
+      drawSingleEdit(ctx, item, cw, ch);
     }
     if (ed.draftEdit) {
-      drawSingleEdit(ctx, ed.draftEdit, canvas.width, canvas.height);
+      drawSingleEdit(ctx, ed.draftEdit, cw, ch);
     }
   }
 
-  function openInlineTextBox(pt, existingEdit = null) {
+  function openInlineTextBox(pt, existingEdit = null, sourceLine = null) {
     const stage = $('ed-stage');
+    const canvas = $('editor-draw-canvas');
     stage.querySelector('.inline-ed-input')?.remove();
+
+    const isDirectPdfEdit = Boolean(sourceLine || existingEdit?.type === 'edit-text');
+    const targetRef = existingEdit || sourceLine;
+    if (targetRef) syncPropsBarFromItem(targetRef);
+
+    const ptHeight = Math.max(1, ed.pageHeightPt || 842);
+    const cw = canvas?.width || 600;
+    const ch = canvas?.height || 842;
+
+    const fontSize = targetRef ? Number(targetRef.fontSize) || 12 : Number($('ed-fontsize').value) || 15;
+    const fontFamily = targetRef ? targetRef.fontFamily || 'helvetica' : $('ed-font').value;
+    const bold = targetRef ? Boolean(targetRef.bold) : $('ed-bold').checked;
+    const italic = targetRef ? Boolean(targetRef.italic) : $('ed-italic').checked;
+    const color = targetRef ? targetRef.color || '#0f172a' : $('ed-color').value;
+    const previewBg = isDirectPdfEdit
+      ? existingEdit?.previewBgColor ||
+        sampleBgColorForBox(sourceLine.xNorm, sourceLine.yNorm, sourceLine.wNorm, sourceLine.hNorm)
+      : existingEdit
+      ? existingEdit.bgColor
+      : $('ed-text-bg').checked
+      ? '#ffffff'
+      : 'transparent';
+
+    const displayFontPx = Math.max(10, fontSize * (ch / ptHeight));
+    const xNorm = existingEdit ? existingEdit.xNorm : sourceLine ? sourceLine.xNorm : pt.xNorm;
+    const yNorm = existingEdit ? existingEdit.yNorm : sourceLine ? sourceLine.yNorm : pt.yNorm;
+    const origPixelW = isDirectPdfEdit
+      ? (existingEdit ? existingEdit.origWNorm || existingEdit.wNorm || 0.2 : sourceLine.wNorm) * cw
+      : 170;
+    const origPixelH = isDirectPdfEdit
+      ? (existingEdit ? existingEdit.origHNorm || existingEdit.hNorm || 0.03 : sourceLine.hNorm) * ch
+      : 32;
 
     const ta = document.createElement('textarea');
     ta.className = 'inline-ed-input';
-    ta.placeholder = 'Ketik teks di sini... (Enter untuk simpan, Shift+Enter baris baru)';
-    ta.value = existingEdit ? existingEdit.text : '';
-    const fontSize = existingEdit ? existingEdit.fontSize : Number($('ed-fontsize').value) || 15;
-    const color = existingEdit ? existingEdit.color : $('ed-color').value;
-    const bg = existingEdit ? existingEdit.bgColor : $('ed-text-bg').checked ? '#ffffff' : 'transparent';
+    ta.placeholder = isDirectPdfEdit
+      ? 'Edit teks... (kosongkan & Enter untuk hapus baris ini)'
+      : 'Ketik teks di sini... (Enter untuk simpan, Shift+Enter baris baru)';
+    ta.value = existingEdit ? existingEdit.text : sourceLine ? sourceLine.text : '';
+    ta.rows = Math.max(1, ta.value.split('\n').length);
 
     Object.assign(ta.style, {
       position: 'absolute',
-      left: `${(existingEdit ? existingEdit.xNorm : pt.xNorm) * 100}%`,
-      top: `${(existingEdit ? existingEdit.yNorm : pt.yNorm) * 100}%`,
-      minWidth: '170px',
-      minHeight: '34px',
-      padding: '4px 7px',
-      fontSize: `${Math.max(11, fontSize * ed.zoom)}px`,
+      left: `${Math.max(0, xNorm * cw - 3)}px`,
+      top: `${Math.max(0, yNorm * ch - 3)}px`,
+      minWidth: `${Math.max(140, Math.min(cw - xNorm * cw + 6, Math.round(origPixelW + 46)))}px`,
+      minHeight: `${Math.max(26, Math.round(origPixelH + 8))}px`,
+      padding: '2px 5px',
+      fontSize: `${displayFontPx.toFixed(1)}px`,
+      lineHeight: '1.22',
       color,
-      background: bg === 'transparent' || bg === 'none' ? 'rgba(255,255,255,0.92)' : bg,
+      background: previewBg === 'transparent' || previewBg === 'none' ? 'rgba(255,255,255,0.94)' : previewBg,
       border: '2px solid #2563eb',
       borderRadius: '4px',
+      boxShadow: '0 4px 14px rgba(37, 99, 235, 0.22)',
       outline: 'none',
       zIndex: 20,
-      fontFamily: $('ed-font').value === 'times' ? 'Georgia, serif' : $('ed-font').value === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif',
-      fontWeight: $('ed-bold').checked ? 'bold' : 'normal',
-      fontStyle: $('ed-italic').checked ? 'italic' : 'normal',
+      resize: 'both',
+      overflow: 'hidden',
+      fontFamily: fontFamily === 'times' ? 'Georgia, serif' : fontFamily === 'courier' ? 'Consolas, monospace' : 'Arial, sans-serif',
+      fontWeight: bold ? 'bold' : 'normal',
+      fontStyle: italic ? 'italic' : 'normal',
     });
 
+    const autoGrow = () => {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.max(26, ta.scrollHeight + 4)}px`;
+    };
+    ta.addEventListener('input', autoGrow);
+
+    ed.activeInlineTargetId = existingEdit ? existingEdit.id : sourceLine ? sourceLine.id : null;
+    redrawEditorCanvas();
+
     stage.appendChild(ta);
+    autoGrow();
     const openedAt = Date.now();
-    setTimeout(() => ta.focus(), 0);
+    setTimeout(() => {
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }, 0);
 
     let committed = false;
+    const cleanup = () => {
+      ed.activeInlineTargetId = null;
+      ta.remove();
+    };
+
     const commit = () => {
       if (committed) return;
       committed = true;
-      const val = ta.value.trim();
-      ta.remove();
-      if (!val) return;
-      pushUndo();
+      const rawVal = ta.value;
+      const val = rawVal.replace(/\r\n/g, '\n').trimEnd();
+      cleanup();
+
       if (existingEdit) {
-        existingEdit.text = val;
-        ed.selectedId = existingEdit.id;
+        if (existingEdit.type === 'edit-text') {
+          if (val !== existingEdit.text) {
+            pushUndo();
+            const target = ed.edits.find((i) => i.id === existingEdit.id);
+            if (target) target.text = val;
+          }
+          ed.selectedId = existingEdit.id;
+        } else {
+          if (!val.trim()) {
+            redrawEditorCanvas();
+            syncEditorControls();
+            return;
+          }
+          if (val !== existingEdit.text) {
+            pushUndo();
+            const target = ed.edits.find((i) => i.id === existingEdit.id);
+            if (target) target.text = val;
+          }
+          ed.selectedId = existingEdit.id;
+        }
+      } else if (sourceLine) {
+        // Direct edit of an original PDF text line (empty string deletes the line cleanly!)
+        if (val === sourceLine.text) {
+          redrawEditorCanvas();
+          syncEditorControls();
+          return;
+        }
+        pushUndo();
+        const newObj = {
+          id: `ed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          type: 'edit-text',
+          sourceLineId: sourceLine.id,
+          pageIndex: ed.pageIndex,
+          origXNorm: sourceLine.xNorm,
+          origYNorm: sourceLine.yNorm,
+          origWNorm: sourceLine.wNorm,
+          origHNorm: sourceLine.hNorm,
+          xNorm: sourceLine.xNorm,
+          yNorm: sourceLine.yNorm,
+          wNorm: sourceLine.wNorm,
+          hNorm: sourceLine.hNorm,
+          baselineYNorm: sourceLine.baselineYNorm,
+          previewBgColor: previewBg,
+          text: val,
+          fontFamily,
+          fontSize,
+          bold,
+          italic,
+          color,
+          opacity: 1,
+        };
+        ed.edits.push(newObj);
+        ed.selectedId = newObj.id;
       } else {
+        if (!val.trim()) {
+          redrawEditorCanvas();
+          syncEditorControls();
+          return;
+        }
+        pushUndo();
         const newObj = {
           id: `ed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           type: 'text',
@@ -563,33 +876,79 @@
         commit();
       } else if (e.key === 'Escape') {
         committed = true;
-        ta.remove();
+        cleanup();
+        redrawEditorCanvas();
       }
     });
   }
 
   function bindCanvasEvents(canvas) {
     canvas.addEventListener('dblclick', (e) => {
-      if (ed.tool !== 'select') return;
+      if (ed.tool !== 'select' && ed.tool !== 'edit-text') return;
       const pt = getCanvasNormPt(canvas, e);
       const px = pt.xNorm * canvas.width;
       const py = pt.yNorm * canvas.height;
       const pageEdits = ed.edits.filter((i) => i.pageIndex === ed.pageIndex).reverse();
       const hit = pageEdits.find((item) => {
-        if (item.type !== 'text') return false;
+        if (item.type !== 'text' && item.type !== 'edit-text') return false;
         const b = getEditBox(item, canvas.width, canvas.height);
-        return px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h;
+        return px >= b.x - 4 && px <= b.x + b.w + 4 && py >= b.y - 4 && py <= b.y + b.h + 4;
       });
-      if (hit) openInlineTextBox(pt, hit);
+      if (hit) {
+        openInlineTextBox(pt, hit, null);
+        return;
+      }
+      const origLine = findOriginalTextLineAt(px, py, canvas.width, canvas.height);
+      if (origLine) {
+        const linked = ed.edits.find((i) => i.pageIndex === ed.pageIndex && i.type === 'edit-text' && i.sourceLineId === origLine.id);
+        openInlineTextBox(pt, linked || null, linked ? null : origLine);
+      }
+    });
+
+    canvas.addEventListener('pointerleave', () => {
+      if (ed.hoveredLineId) {
+        ed.hoveredLineId = null;
+        redrawEditorCanvas();
+      }
     });
 
     canvas.addEventListener('pointerdown', (e) => {
       const pt = getCanvasNormPt(canvas, e);
       ed.startPt = pt;
 
+      if (ed.tool === 'edit-text') {
+        const px = pt.xNorm * canvas.width;
+        const py = pt.yNorm * canvas.height;
+        const pageEdits = ed.edits.filter((i) => i.pageIndex === ed.pageIndex).reverse();
+        const hitEdit = pageEdits.find((item) => {
+          if (item.type !== 'edit-text' && item.type !== 'text') return false;
+          const b = getEditBox(item, canvas.width, canvas.height);
+          return px >= b.x - 4 && px <= b.x + b.w + 4 && py >= b.y - 4 && py <= b.y + b.h + 4;
+        });
+        if (hitEdit) {
+          e.preventDefault();
+          openInlineTextBox(pt, hitEdit, null);
+          return;
+        }
+        const origLine = findOriginalTextLineAt(px, py, canvas.width, canvas.height);
+        if (origLine) {
+          e.preventDefault();
+          const linked = ed.edits.find((i) => i.pageIndex === ed.pageIndex && i.type === 'edit-text' && i.sourceLineId === origLine.id);
+          openInlineTextBox(pt, linked || null, linked ? null : origLine);
+          return;
+        }
+        if (ed.pageIsScanned) {
+          showToast('Halaman ini berupa hasil scan/gambar. Gunakan Whiteout + Teks Baru untuk mengubah tulisan.', 'warning');
+        }
+        ed.selectedId = null;
+        redrawEditorCanvas();
+        syncEditorControls();
+        return;
+      }
+
       if (ed.tool === 'text') {
         e.preventDefault();
-        openInlineTextBox(pt, null);
+        openInlineTextBox(pt, null, null);
         return;
       }
 
@@ -640,6 +999,7 @@
         });
         ed.selectedId = hit ? hit.id : null;
         if (hit) {
+          if (hit.type === 'text' || hit.type === 'edit-text') syncPropsBarFromItem(hit);
           ed.pointerDown = true;
           ed.dragMode = 'move';
           ed.moveStartSnapshot = cloneEdits(ed.edits);
@@ -673,8 +1033,27 @@
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      if (!ed.pointerDown) return;
       const pt = getCanvasNormPt(canvas, e);
+      if (!ed.pointerDown) {
+        if (ed.tool === 'edit-text') {
+          const px = pt.xNorm * canvas.width;
+          const py = pt.yNorm * canvas.height;
+          const pageEdits = ed.edits.filter((i) => i.pageIndex === ed.pageIndex).reverse();
+          const hitEdit = pageEdits.find((item) => {
+            if (item.type !== 'edit-text' && item.type !== 'text') return false;
+            const b = getEditBox(item, canvas.width, canvas.height);
+            return px >= b.x - 4 && px <= b.x + b.w + 4 && py >= b.y - 4 && py <= b.y + b.h + 4;
+          });
+          const hitOrig = hitEdit ? null : findOriginalTextLineAt(px, py, canvas.width, canvas.height);
+          const nextHoverId = hitOrig ? hitOrig.id : null;
+          canvas.style.cursor = hitEdit || hitOrig ? 'text' : 'default';
+          if (nextHoverId !== ed.hoveredLineId) {
+            ed.hoveredLineId = nextHoverId;
+            redrawEditorCanvas();
+          }
+        }
+        return;
+      }
 
       if (ed.dragMode === 'draw' && ed.draftEdit) {
         const d = ed.draftEdit;
@@ -707,8 +1086,12 @@
             p.yNorm += dy;
           });
         } else {
+          const prevY = item.yNorm;
           item.xNorm = Math.max(0, Math.min(0.96, item.xNorm + dx));
           item.yNorm = Math.max(0, Math.min(0.96, item.yNorm + dy));
+          if (item.type === 'edit-text' && item.baselineYNorm !== undefined && item.baselineYNorm !== null) {
+            item.baselineYNorm += item.yNorm - prevY;
+          }
         }
         redrawEditorCanvas();
       } else if (ed.dragMode === 'resize' && ed.selectedId) {
@@ -750,16 +1133,42 @@
 
   async function renderEditorPage() {
     if (!ed.filePath) return;
-    const res = await window.pdfApi.renderPagePreview({
-      filePath: ed.filePath,
-      password: $('ed-pw').value || '',
-      pageIndex: ed.pageIndex,
-      scale: 1.45,
-    });
+    const pw = $('ed-pw').value || '';
+    const pageIdx = ed.pageIndex;
+
+    const cachedLines = ed.textLinesCache.get(pageIdx);
+    const [res, textRes] = await Promise.all([
+      window.pdfApi.renderPagePreview({
+        filePath: ed.filePath,
+        password: pw,
+        pageIndex: pageIdx,
+        scale: 1.45,
+      }),
+      cachedLines
+        ? Promise.resolve(cachedLines)
+        : window.pdfApi.extractEditableTextLines({
+            filePath: ed.filePath,
+            password: pw,
+            pageIndex: pageIdx,
+          }),
+    ]);
+
     if (!res.ok) {
       $('ed-stage').innerHTML = `<div style="padding:56px; color:var(--danger);">${escapeHtml(res.error)}</div>`;
       return;
     }
+
+    if (textRes?.ok) {
+      ed.textLinesCache.set(pageIdx, textRes);
+      ed.pageTextLines = textRes.lines || [];
+      ed.pageIsScanned = Boolean(textRes.isLikelyScanned);
+      ed.pageWidthPt = textRes.pageWidthPt || 595;
+      ed.pageHeightPt = textRes.pageHeightPt || 842;
+    } else {
+      ed.pageTextLines = [];
+      ed.pageIsScanned = false;
+    }
+    ed.hoveredLineId = null;
 
     ed.pageCount = res.pageCount;
     const stage = $('ed-stage');
@@ -771,8 +1180,25 @@
     const initStage = () => {
       ed.baseImgNaturalW = bgImg.naturalWidth || 595;
       ed.baseImgNaturalH = bgImg.naturalHeight || 842;
+      // Prepare offscreen sampling canvas for accurate live background masking
+      try {
+        const sc = document.createElement('canvas');
+        sc.width = ed.baseImgNaturalW;
+        sc.height = ed.baseImgNaturalH;
+        sc.getContext('2d').drawImage(bgImg, 0, 0);
+        ed.bgSampleCanvas = sc;
+      } catch {
+        ed.bgSampleCanvas = null;
+      }
       applyEditorZoom();
       bindCanvasEvents(canvas);
+      canvas.style.cursor =
+        ed.tool === 'select' || ed.tool === 'edit-text'
+          ? 'default'
+          : ed.tool === 'text'
+          ? 'text'
+          : 'crosshair';
+      updateEditorModeBanner();
       redrawEditorCanvas();
       syncEditorControls();
     };
@@ -808,12 +1234,22 @@
     ed.undoStack = [];
     ed.redoStack = [];
     ed.selectedId = null;
+    ed.pageTextLines = [];
+    ed.pageIsScanned = false;
+    ed.textLinesCache.clear();
+    ed.hoveredLineId = null;
+    ed.activeInlineTargetId = null;
     $('ed-result').innerHTML = '';
     $('ed-pw').value = presetPassword || '';
     $('ed-pw').classList.toggle('hidden', !info.needsUserPassword);
+    setTool('edit-text');
     if (!info.needsUserPassword || presetPassword) {
       await renderEditorPage();
-      showToast(`"${fileBaseName(file)}" siap diedit! Pilih alat di toolbar atas.`, 'info');
+      if (ed.pageIsScanned) {
+        showToast(`"${fileBaseName(file)}" dibuka (PDF hasil scan). Gunakan Whiteout + Teks Baru.`, 'warning');
+      } else {
+        showToast(`"${fileBaseName(file)}" siap! Klik langsung tulisan mana saja di halaman untuk mengedit.`, 'info');
+      }
     } else {
       showToast('File terkunci password. Masukkan password di bilah properti lalu tekan Enter.', 'warning');
       $('ed-pw').focus();
@@ -972,8 +1408,7 @@
         findText,
         replaceText,
         caseSensitive: $('ed-replace-case').checked,
-        textColor: $('ed-color').value === '#dc2626' ? '#0f172a' : $('ed-color').value,
-        bgColor: '#ffffff',
+        textColor: null,
         outputPath: savePath,
       });
       if (res.ok) {

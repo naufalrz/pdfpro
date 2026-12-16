@@ -1071,7 +1071,7 @@
         <header class="view-header" style="padding-bottom: 10px;">
           <div>
             <h1 class="view-title">Edit PDF Interaktif (Acrobat Pro)</h1>
-            <p class="view-subtitle">Tambah/ganti teks, tutup teks lama (whiteout), stabilo, gambar bentuk/panah, coret pena, sisip gambar, &amp; stempel langsung di halaman.</p>
+            <p class="view-subtitle">Klik langsung tulisan asli PDF untuk mengedit di tempat, tambah teks baru, whiteout, stabilo, bentuk, coret pena, gambar, &amp; stempel.</p>
           </div>
           <div class="header-actions">
             <button class="btn" id="btn-ed-toggle-replace" type="button">Cari &amp; Ganti Teks</button>
@@ -1090,8 +1090,9 @@
 
           <!-- Main Editor Toolbar -->
           <div class="editor-toolbar">
-            <button class="tool-btn active" data-ed-tool="select" type="button" title="Pilih &amp; geser objek">Pilih / Geser</button>
-            <button class="tool-btn" data-ed-tool="text" type="button" title="Klik halaman untuk menambah teks">Teks</button>
+            <button class="tool-btn active" data-ed-tool="edit-text" type="button" title="Klik langsung tulisan asli PDF untuk mengedit di tempat">Edit Teks PDF</button>
+            <button class="tool-btn" data-ed-tool="select" type="button" title="Pilih, geser, &amp; ubah ukuran objek">Pilih / Geser</button>
+            <button class="tool-btn" data-ed-tool="text" type="button" title="Klik area mana saja untuk menambah teks baru">+ Teks Baru</button>
             <button class="tool-btn" data-ed-tool="whiteout" type="button" title="Tutup teks/bagian lama dengan warna latar">Whiteout</button>
             <button class="tool-btn" data-ed-tool="highlight" type="button" title="Stabilo transparan">Stabilo</button>
             <span class="toolbar-sep"></span>
@@ -1136,6 +1137,9 @@
             </label>
             <input type="password" id="ed-pw" class="input hidden" placeholder="Password PDF..." style="width:140px; padding:3px 8px; font-size:12px;" />
           </div>
+
+          <!-- Editable Text Detection Status Strip -->
+          <div class="editor-mode-banner hidden" id="ed-mode-banner"></div>
 
           <!-- Interactive Editor Workspace -->
           <div class="editor-workspace" id="ed-workspace">
