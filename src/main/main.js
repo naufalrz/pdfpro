@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { execFile } = require('node:child_process');
 const pdfEngine = require('./pdf-engine');
 const proEngine = require('./pdf-pro-engine');
@@ -71,6 +72,16 @@ function buildAppMenu() {
           click: () => sendMenuAction('open-pdf'),
         },
         {
+          label: 'Simpan',
+          accelerator: 'CmdOrCtrl+S',
+          click: () => sendMenuAction('save-pdf'),
+        },
+        {
+          label: 'Simpan Sebagai... (Save As)',
+          accelerator: 'CmdOrCtrl+Shift+S',
+          click: () => sendMenuAction('save-pdf-as'),
+        },
+        {
           label: 'Tutup Tab Aktif',
           accelerator: 'CmdOrCtrl+W',
           click: () => sendMenuAction('close-tab'),
@@ -83,6 +94,7 @@ function buildAppMenu() {
         },
         {
           label: 'Properti & Keamanan Dokumen',
+          accelerator: 'CmdOrCtrl+D',
           click: () => sendMenuAction('inspect-active'),
         },
         { type: 'separator' },
@@ -101,14 +113,25 @@ function buildAppMenu() {
     {
       label: '&Edit',
       submenu: [
+        { label: 'Potong', role: 'cut' },
+        { label: 'Salin', role: 'copy' },
+        { label: 'Tempel', role: 'paste' },
+        { label: 'Pilih Semua', role: 'selectAll' },
+        { type: 'separator' },
         {
           label: 'Cari Teks di PDF...',
           accelerator: 'CmdOrCtrl+F',
           click: () => sendMenuAction('find-text'),
         },
+        {
+          label: 'Cari & Ganti Teks (Edit PDF)...',
+          accelerator: 'CmdOrCtrl+H',
+          click: () => sendMenuAction('find-replace'),
+        },
         { type: 'separator' },
         {
           label: 'Edit PDF Ini (Editor Visual)',
+          accelerator: 'CmdOrCtrl+E',
           click: () => sendMenuAction('send-to-editor'),
         },
         {
@@ -147,6 +170,7 @@ function buildAppMenu() {
         { type: 'separator' },
         {
           label: 'Ganti Mode Terang / Gelap',
+          accelerator: 'CmdOrCtrl+Shift+D',
           click: () => sendMenuAction('toggle-theme'),
         },
         {
@@ -179,6 +203,11 @@ function buildAppMenu() {
     {
       label: '&Bantuan',
       submenu: [
+        {
+          label: 'Pintasan Keyboard...',
+          accelerator: 'F1',
+          click: () => sendMenuAction('show-shortcuts'),
+        },
         {
           label: 'Periksa Pembaruan...',
           click: () => sendMenuAction('open-updater'),
@@ -498,6 +527,32 @@ ipcMain.handle('fs:read-image-dataurl', async (_event, filePath) => {
 
 ipcMain.handle('fs:collect-pdfs', async (_event, inputPaths) => collectPdfFilesFromPaths(inputPaths));
 
+ipcMain.handle('fs:save-copy', async (_event, { sourcePath, outputPath }) => {
+  try {
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      return { ok: false, error: 'File sumber PDF tidak ditemukan.' };
+    }
+    if (!outputPath) {
+      return { ok: false, error: 'Lokasi simpan tidak valid.' };
+    }
+    const srcAbs = path.resolve(sourcePath);
+    const dstAbs = path.resolve(outputPath);
+    fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+    if (srcAbs.toLowerCase() !== dstAbs.toLowerCase()) {
+      fs.copyFileSync(srcAbs, dstAbs);
+    }
+    const stat = fs.statSync(dstAbs);
+    return {
+      ok: true,
+      outputPath: dstAbs,
+      outputFileName: path.basename(dstAbs),
+      outputSize: stat.size,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Gagal menyimpan salinan PDF.' };
+  }
+});
+
 // ==================== READER IPC HANDLERS ====================
 ipcMain.handle('reader:load', async (_event, payload) => readerEngine.loadReaderDocument(payload));
 ipcMain.handle('reader:render-page', async (_event, payload) => readerEngine.renderReaderPage(payload));
@@ -540,6 +595,26 @@ ipcMain.handle('editor:get-fonts', async () => editorEngine.getAvailableFonts())
 ipcMain.handle('editor:extract-text-lines', async (_event, payload) => editorEngine.extractEditableTextLines(payload));
 ipcMain.handle('editor:apply-edits', async (_event, payload) => editorEngine.applyCanvasEdits(payload));
 ipcMain.handle('editor:find-replace', async (_event, payload) => editorEngine.findAndReplaceText(payload));
+ipcMain.handle('editor:print-current', async (_event, { filePath, password = '', edits = [] }) => {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { ok: false, error: 'File PDF tidak ditemukan.' };
+  }
+  if (!edits || edits.length === 0) {
+    return readerEngine.printPdfNative({ filePath, password }, mainWindow);
+  }
+  const tmpPath = path.join(os.tmpdir(), `pdfpro-print-${process.pid}-${Date.now()}.pdf`);
+  try {
+    const built = await editorEngine.applyCanvasEdits({ filePath, password, edits, outputPath: tmpPath });
+    if (!built.ok) return { ok: false, error: built.error || 'Gagal menyiapkan PDF untuk dicetak.' };
+    return await readerEngine.printPdfNative({ filePath: tmpPath, password: '' }, mainWindow);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+  }
+});
 ipcMain.handle('convert:pdf-to-word', async (_event, payload) => convertEngine.pdfToWord(payload));
 ipcMain.handle('convert:pdf-to-excel', async (_event, payload) => convertEngine.pdfToExcel(payload));
 ipcMain.handle('convert:pdf-to-html', async (_event, payload) => convertEngine.pdfToHtml(payload));

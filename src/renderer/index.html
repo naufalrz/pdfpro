@@ -314,6 +314,7 @@
               <button class="btn btn-sm btn-ghost btn-icon" id="btn-rd-zoom-in" type="button" disabled title="Perbesar (Ctrl+=)">+</button>
               <button class="tool-btn" id="btn-rd-rotate" type="button" disabled title="Putar tampilan +90° (Ctrl+R)">Putar</button>
               <button class="tool-btn" id="btn-rd-find" type="button" disabled title="Cari teks (Ctrl+F)">Cari</button>
+              <button class="tool-btn" id="btn-rd-save-as" type="button" disabled title="Simpan Salinan / Save As (Ctrl+Shift+S)">Simpan</button>
               <button class="tool-btn" id="btn-rd-print" type="button" disabled title="Cetak PDF (Ctrl+P)">Cetak</button>
             </div>
 
@@ -1074,8 +1075,9 @@
             <p class="view-subtitle">Klik langsung tulisan asli PDF untuk mengedit di tempat, tambah teks baru, whiteout, stabilo, bentuk, coret pena, gambar, &amp; stempel.</p>
           </div>
           <div class="header-actions">
-            <button class="btn" id="btn-ed-toggle-replace" type="button">Cari &amp; Ganti Teks</button>
-            <button class="btn btn-primary" id="btn-ed-pick" type="button">Buka File PDF</button>
+            <button class="btn" id="btn-ed-print" type="button" disabled title="Cetak PDF (Ctrl+P)">Cetak</button>
+            <button class="btn" id="btn-ed-toggle-replace" type="button" title="Cari &amp; Ganti Teks (Ctrl+H)">Cari &amp; Ganti Teks</button>
+            <button class="btn btn-primary" id="btn-ed-pick" type="button" title="Buka PDF untuk diedit (Ctrl+O)">Buka File PDF</button>
           </div>
         </header>
 
@@ -1167,7 +1169,8 @@
           </div>
           <div style="display:flex; gap:8px;">
             <button class="btn btn-danger-ghost btn-sm" id="btn-ed-clear-page" type="button" disabled>Bersihkan Hal Ini</button>
-            <button class="btn btn-primary" id="btn-ed-save" type="button" disabled>Simpan PDF Hasil Edit</button>
+            <button class="btn" id="btn-ed-save-as" type="button" disabled title="Simpan sebagai file baru (Ctrl+Shift+S atau F12)">Simpan Sebagai...</button>
+            <button class="btn btn-primary" id="btn-ed-save" type="button" disabled title="Simpan langsung ke file ini (Ctrl+S)">Simpan (Ctrl+S)</button>
           </div>
         </footer>
       </section>
@@ -1513,6 +1516,53 @@
         <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
           <button class="btn" id="btn-default-modal-cancel" type="button">Tutup</button>
           <button class="btn btn-primary" id="btn-default-modal-open-win" type="button">Buka Pengaturan Default Apps Windows</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal (F1 / Ctrl+/) -->
+  <div class="modal-backdrop" id="shortcuts-modal" role="dialog" aria-modal="true">
+    <div class="modal" style="max-width: 580px;">
+      <div class="modal-header">
+        <h2 class="modal-title">Pintasan Keyboard (Shortcuts)</h2>
+        <button class="btn btn-ghost btn-icon" id="btn-close-shortcuts-modal" type="button">&times;</button>
+      </div>
+      <div style="padding: 16px 20px; display:flex; flex-direction:column; gap:14px; max-height: 74vh; overflow-y: auto;">
+        <div class="shortcut-section">
+          <div class="shortcut-heading">File &amp; Dokumen</div>
+          <div class="shortcut-grid">
+            <div class="shortcut-row"><span>Buka File PDF</span><kbd>Ctrl + O</kbd></div>
+            <div class="shortcut-row"><span>Simpan Langsung (Save)</span><kbd>Ctrl + S</kbd></div>
+            <div class="shortcut-row"><span>Simpan Sebagai (Save As)</span><kbd>Ctrl + Shift + S / F12</kbd></div>
+            <div class="shortcut-row"><span>Cetak PDF (Print)</span><kbd>Ctrl + P</kbd></div>
+            <div class="shortcut-row"><span>Tutup Tab Aktif</span><kbd>Ctrl + W</kbd></div>
+            <div class="shortcut-row"><span>Properti &amp; Keamanan</span><kbd>Ctrl + D</kbd></div>
+          </div>
+        </div>
+        <div class="shortcut-section">
+          <div class="shortcut-heading">Edit &amp; Pencarian</div>
+          <div class="shortcut-grid">
+            <div class="shortcut-row"><span>Cari Teks di PDF</span><kbd>Ctrl + F</kbd></div>
+            <div class="shortcut-row"><span>Cari &amp; Ganti Teks</span><kbd>Ctrl + H</kbd></div>
+            <div class="shortcut-row"><span>Edit PDF Ini (Editor)</span><kbd>Ctrl + E</kbd></div>
+            <div class="shortcut-row"><span>Undo / Redo (Editor)</span><kbd>Ctrl + Z / Ctrl + Y</kbd></div>
+            <div class="shortcut-row"><span>Hapus Objek Terpilih</span><kbd>Delete / Backspace</kbd></div>
+            <div class="shortcut-row"><span>Potong / Salin / Tempel</span><kbd>Ctrl + X / C / V</kbd></div>
+          </div>
+        </div>
+        <div class="shortcut-section">
+          <div class="shortcut-heading">Navigasi &amp; Tampilan</div>
+          <div class="shortcut-grid">
+            <div class="shortcut-row"><span>Halaman Sebelumnya / Berikutnya</span><kbd>&larr; / &rarr; atau PgUp / PgDn</kbd></div>
+            <div class="shortcut-row"><span>Halaman Pertama / Terakhir</span><kbd>Home / End</kbd></div>
+            <div class="shortcut-row"><span>Perbesar / Perkecil / Reset 100%</span><kbd>Ctrl + + / - / 0</kbd></div>
+            <div class="shortcut-row"><span>Zoom Halus Mouse</span><kbd>Ctrl + Scroll</kbd></div>
+            <div class="shortcut-row"><span>Putar Halaman +90&deg;</span><kbd>Ctrl + R</kbd></div>
+            <div class="shortcut-row"><span>Pindah Tab Pembaca</span><kbd>Ctrl + Tab</kbd></div>
+            <div class="shortcut-row"><span>Mode Terang / Gelap</span><kbd>Ctrl + Shift + D</kbd></div>
+            <div class="shortcut-row"><span>Layar Penuh / Tutup Dialog</span><kbd>F11 / Esc</kbd></div>
+          </div>
         </div>
       </div>
     </div>

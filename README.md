@@ -14,8 +14,8 @@ PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — m
 - **Buka Banyak PDF dalam Tab**: Buka beberapa dokumen sekaligus dalam satu jendela, termasuk saat klik dua kali file `.pdf` dari Windows Explorer.
 - **Panel Thumbnail & Daftar Isi (Bookmarks)**: Navigasi cepat antar halaman dan bab dokumen.
 - **Pencarian Teks (`Ctrl+F`)**: Cari kata lintas halaman dengan sorotan otomatis pada posisi kecocokan.
-- **Cetak Native Windows (`Ctrl+P`)**: Cetak langsung ke printer fisik maupun PDF virtual.
-- **Kontrol Tampilan**: Zoom (`Ctrl+Scroll`), putar halaman (`Ctrl+R`), layar penuh (`F11`), serta integrasi **Aplikasi Default `.pdf` Windows**.
+- **Cetak Native Windows (`Ctrl+P`) & Simpan Salinan (`Ctrl+Shift+S`)**: Cetak langsung ke printer fisik maupun PDF virtual dari Pembaca maupun Editor PDF, serta simpan salinan dokumen dengan cepat.
+- **Kontrol Tampilan & Pintasan Keyboard Lengkap (`F1`)**: Zoom (`Ctrl+Scroll`, `Ctrl++/-`, `Ctrl+0`), putar halaman (`Ctrl+R`), ganti tab (`Ctrl+Tab`), navigasi halaman (`←`/`→`, `Home`/`End`), layar penuh (`F11`), serta integrasi **Aplikasi Default `.pdf` Windows**.
 
 ### Keamanan & Privasi Dokumen
 - **Buka Kunci PDF (Tunggal & Batch)**: Hapus password buka (*User Password*) dan hilangkan batasan izin (*Owner Password*: cetak, salin, edit) secara otomatis tanpa perlu password buka. Mendukung proses banyak file sekaligus ke folder tujuan maupun arsip `.zip`.
@@ -29,7 +29,7 @@ PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — m
   - Tambah teks baru di mana saja dengan akses penuh ke seluruh katalog font Windows + subsetting otomatis agar ukuran PDF tetap ringan.
   - **Cari & Ganti Teks Otomatis** lintas halaman dengan pencocokan otomatis jenis font TrueType, ukuran, warna, dan ketebalan aslinya.
   - **Whiteout** (menutup bagian lama), **Stabilo / Highlight** transparan, **Bentuk** (kotak, lingkaran, panah, garis), **Pena Bebas**, **Sisip Gambar / Logo**, serta **Stempel Cepat** (`DISETUJUI`, `LUNAS`, `RAHASIA`, `DRAFT`, `DITOLAK`, `SELESAI`).
-  - Mendukung geser & ubah ukuran objek, Undo/Redo, serta penyimpanan vektor tajam.
+  - Mendukung **Simpan langsung (`Ctrl+S`)**, **Simpan Sebagai / Save As (`Ctrl+Shift+S` / `F12`)**, **Cetak langsung (`Ctrl+P`)**, geser & ubah ukuran objek, Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), serta penyimpanan vektor tajam.
 - **Tanda Tangan PDF (Fill & Sign)**: Gambar tanda tangan langsung di pad (tinta Hitam, Biru, Merah) atau unggah file PNG tanda tangan, tambahkan keterangan/tanggal, lalu tempatkan langsung di halaman PDF.
 - **Watermark & Nomor Halaman**: Tambahkan cap transparan (tengah, atas, bawah, atau pola berulang) dan penomoran halaman 6 posisi dengan pratinjau langsung.
 - **Edit & Sanitasi Metadata**: Ubah properti dokumen (Judul, Penulis, Subjek, Kata Kunci) atau bersihkan seluruh metadata & data tersembunyi dalam satu klik.

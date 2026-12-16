@@ -359,6 +359,46 @@ async function runTests() {
           assert.doesNotMatch(textAfter.text, new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
           assert.match(textAfter.text, new RegExp(item.newText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
         }
+
+        // 13. Verify Atomic In-Place Save (Ctrl+S overwrite onto same filePath)
+        const inPlacePdf = path.join(tmpDir, 'inplace-save.pdf');
+        fs.copyFileSync(outPdf, inPlacePdf);
+        const extracted2 = await editorEngine.extractEditableTextLines({ filePath: inPlacePdf, pageIndex: 0 });
+        const invLine = extracted2.lines.find((l) => l.text.includes('INV-2026-999'));
+        assert.ok(invLine, 'Baris INV-2026-999 harus terbaca sebelum Simpan langsung');
+
+        const inPlaceRes = await editorEngine.applyCanvasEdits({
+          filePath: inPlacePdf,
+          edits: [
+            {
+              type: 'edit-text',
+              sourceLineId: invLine.id,
+              pageIndex: 0,
+              origXNorm: invLine.xNorm,
+              origYNorm: invLine.yNorm,
+              origWNorm: invLine.wNorm,
+              origHNorm: invLine.hNorm,
+              xNorm: invLine.xNorm,
+              yNorm: invLine.yNorm,
+              baselineYNorm: invLine.baselineYNorm,
+              origText: invLine.text,
+              origWidthPt: invLine.origWidthPt,
+              origMatchedFontFamily: invLine.fontFamily,
+              text: 'INV-2026-FINAL',
+              fontFamily: invLine.fontFamily,
+              fontSize: invLine.fontSize,
+              bold: invLine.bold,
+              italic: invLine.italic,
+              color: invLine.color,
+            },
+          ],
+          outputPath: inPlacePdf, // Same path = Save (Ctrl+S)!
+        });
+        assert.equal(inPlaceRes.ok, true);
+        assert.equal(inPlaceRes.outputPath, inPlacePdf);
+        const textInPlace = await proEngine.extractText({ filePath: inPlacePdf, includePageHeaders: false });
+        assert.doesNotMatch(textInPlace.text, /INV-2026-999/);
+        assert.match(textInPlace.text, /INV-2026-FINAL/);
       } finally {
         loadedFzs.forEach((f) => { try { f.destroy(); } catch {} });
         doc.destroy();

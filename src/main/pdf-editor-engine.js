@@ -506,6 +506,36 @@ function resolveSavePath(explicitOutputPath, fallbackAutoPath) {
   return buildUniquePath(fallbackAutoPath);
 }
 
+function writeFileAtomically(targetPath, bytes) {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.pdfpro-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.pdf`);
+  try {
+    fs.writeFileSync(tmpPath, bytes);
+    try {
+      fs.renameSync(tmpPath, targetPath);
+    } catch {
+      // Fallback if Windows target file handle blocks rename overwrite
+      fs.writeFileSync(targetPath, bytes);
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    }
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    if (err?.code === 'EBUSY' || err?.code === 'EPERM' || err?.code === 'EACCES') {
+      throw new Error('File sedang dibuka oleh aplikasi lain atau tidak memiliki izin tulis. Gunakan "Simpan Sebagai (Ctrl+Shift+S)" ke nama file baru.');
+    }
+    throw err;
+  }
+}
+
 function openAuthenticatedPdf(mupdf, filePath, password = '') {
   if (!filePath || !fs.existsSync(filePath)) {
     throw new Error('File PDF tidak ditemukan.');
@@ -958,7 +988,7 @@ async function applyCanvasEdits({ filePath, password = '', edits = [], outputPat
       `${path.basename(filePath, path.extname(filePath))}_edited.pdf`
     );
     const finalPath = resolveSavePath(outputPath, defaultOut);
-    fs.writeFileSync(finalPath, outBytes);
+    writeFileAtomically(finalPath, outBytes);
 
     const firstEditedPage = Math.max(0, Math.min(Number(edits[0]?.pageIndex) || 0, totalPages - 1));
     const previewDataUrl = renderPreviewDataUrl(mupdf, pdfDoc, firstEditedPage, 600);
@@ -1153,7 +1183,7 @@ async function findAndReplaceText({
       `${path.basename(filePath, path.extname(filePath))}_replaced.pdf`
     );
     const finalPath = resolveSavePath(outputPath, defaultOut);
-    fs.writeFileSync(finalPath, outBytes);
+    writeFileAtomically(finalPath, outBytes);
 
     const previewDataUrl = renderPreviewDataUrl(mupdf, pdfDoc, perPage[0].pageNumber - 1, 600);
 

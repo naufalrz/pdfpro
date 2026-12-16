@@ -440,6 +440,7 @@
 
   function syncEditorControls() {
     const hasDoc = Boolean(ed.filePath && ed.pageCount > 0);
+    const hasEdits = ed.edits.length > 0;
     $('btn-ed-prev').disabled = !hasDoc || ed.pageIndex <= 0;
     $('btn-ed-next').disabled = !hasDoc || ed.pageIndex >= ed.pageCount - 1;
     $('ed-page-info').textContent = hasDoc ? `Hal ${ed.pageIndex + 1} / ${ed.pageCount}` : 'Hal - / -';
@@ -448,8 +449,13 @@
     $('btn-ed-redo').disabled = ed.redoStack.length === 0;
     $('btn-ed-delete-sel').disabled = !ed.selectedId;
     $('btn-ed-clear-page').disabled = !ed.edits.some((e) => e.pageIndex === ed.pageIndex);
-    $('btn-ed-save').disabled = !hasDoc || ed.edits.length === 0;
-    $('ed-edit-count').textContent = `${ed.edits.length} perubahan`;
+    $('btn-ed-save').disabled = !hasDoc || !hasEdits;
+    if ($('btn-ed-save-as')) $('btn-ed-save-as').disabled = !hasDoc;
+    if ($('btn-ed-print')) $('btn-ed-print').disabled = !hasDoc;
+    $('ed-edit-count').textContent = hasEdits ? `${ed.edits.length} perubahan • Belum disimpan` : hasDoc ? 'Tersimpan' : '0 perubahan';
+    if ($('view-editor')?.classList.contains('active') && ed.filePath) {
+      document.title = `${hasEdits ? '* ' : ''}${fileBaseName(ed.filePath)} — Edit PDF — PDF Studio Pro`;
+    }
   }
 
   function setTool(toolName) {
@@ -1468,19 +1474,49 @@
     applyEditorZoom();
   });
 
+  // Ctrl+Wheel zoom inside Editor workspace
+  $('ed-workspace')?.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey || !ed.filePath) return;
+      e.preventDefault();
+      ed.zoom = e.deltaY < 0 ? Math.min(1.75, +(ed.zoom + 0.1).toFixed(2)) : Math.max(0.65, +(ed.zoom - 0.1).toFixed(2));
+      applyEditorZoom();
+    },
+    { passive: false }
+  );
+
   // Keyboard shortcuts inside Editor view
   window.addEventListener('keydown', (e) => {
     if (!$('view-editor').classList.contains('active')) return;
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if (ctrl && key === 'z' && !e.shiftKey) {
       e.preventDefault();
       $('btn-ed-undo').click();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+    } else if (ctrl && (key === 'y' || (key === 'z' && e.shiftKey))) {
       e.preventDefault();
       $('btn-ed-redo').click();
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && ed.selectedId) {
       e.preventDefault();
       $('btn-ed-delete-sel').click();
+    } else if ((e.key === 'ArrowRight' || e.key === 'PageDown') && !$('btn-ed-next').disabled) {
+      e.preventDefault();
+      $('btn-ed-next').click();
+    } else if ((e.key === 'ArrowLeft' || e.key === 'PageUp') && !$('btn-ed-prev').disabled) {
+      e.preventDefault();
+      $('btn-ed-prev').click();
+    } else if (e.key === 'Home' && ed.filePath && ed.pageIndex > 0) {
+      e.preventDefault();
+      ed.pageIndex = 0;
+      ed.selectedId = null;
+      renderEditorPage();
+    } else if (e.key === 'End' && ed.filePath && ed.pageIndex < ed.pageCount - 1) {
+      e.preventDefault();
+      ed.pageIndex = ed.pageCount - 1;
+      ed.selectedId = null;
+      renderEditorPage();
     }
   });
 
@@ -1538,43 +1574,161 @@
     }
   });
 
-  // Save Visual Edits to PDF
-  $('btn-ed-save').addEventListener('click', async () => {
-    if (!ed.filePath || ed.edits.length === 0) return;
-    const savePath = await window.pdfApi.pickSavePdfPath(`${stripExt(ed.filePath)}_edited.pdf`);
-    if (!savePath) return;
+  function commitOpenInlineEditor() {
+    const activeTa = document.querySelector('#ed-stage .inline-ed-input');
+    if (activeTa) {
+      // Pressing synthetic Enter commits cleanly immediately
+      activeTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    }
+  }
 
-    const btn = $('btn-ed-save');
-    btn.disabled = true;
-    btn.textContent = 'Menyimpan PDF...';
+  let edSaving = false;
+  async function saveEditorPdf(mode = 'save') {
+    if (edSaving) return { ok: false };
+    commitOpenInlineEditor();
+    if (!ed.filePath) {
+      showToast('Buka file PDF terlebih dahulu.', 'warning');
+      return { ok: false };
+    }
+
+    const isSaveAs = mode === 'save-as';
+    const hasEdits = ed.edits.length > 0;
+
+    if (!isSaveAs && !hasEdits) {
+      showToast(`"${fileBaseName(ed.filePath)}" sudah tersimpan (tidak ada perubahan baru).`, 'info');
+      return { ok: true, unchanged: true };
+    }
+
+    let targetPath = ed.filePath;
+    if (isSaveAs) {
+      const suggested = hasEdits ? `${stripExt(ed.filePath)}_edited.pdf` : `${stripExt(ed.filePath)}_salinan.pdf`;
+      const picked = await window.pdfApi.pickSavePdfPath(suggested);
+      if (!picked) return { ok: false, canceled: true };
+      targetPath = picked;
+    }
+
+    edSaving = true;
+    const btnSave = $('btn-ed-save');
+    const btnSaveAs = $('btn-ed-save-as');
+    if (btnSave) {
+      btnSave.disabled = true;
+      if (!isSaveAs) btnSave.textContent = 'Menyimpan...';
+    }
+    if (btnSaveAs) {
+      btnSaveAs.disabled = true;
+      if (isSaveAs) btnSaveAs.textContent = 'Menyimpan...';
+    }
+
     try {
-      const res = await window.pdfApi.applyCanvasEdits({
-        filePath: ed.filePath,
-        password: $('ed-pw').value || '',
-        edits: ed.edits,
-        outputPath: savePath,
-      });
+      let res;
+      if (hasEdits) {
+        res = await window.pdfApi.applyCanvasEdits({
+          filePath: ed.filePath,
+          password: $('ed-pw').value || '',
+          edits: ed.edits,
+          outputPath: targetPath,
+        });
+      } else {
+        res = await window.pdfApi.savePdfCopy({
+          sourcePath: ed.filePath,
+          outputPath: targetPath,
+        });
+      }
+
       if (res.ok) {
+        const savedPath = res.outputPath;
+        const editCount = hasEdits ? res.editCount : 0;
+        const pagesModified = hasEdits ? res.pagesModified : 0;
+
+        // Adopt saved file cleanly as the new current base document (Adobe Acrobat / Word behavior)
+        ed.filePath = savedPath;
+        ed.edits = [];
+        ed.undoStack = [];
+        ed.redoStack = [];
+        ed.selectedId = null;
+        ed.textLinesCache.clear();
+        if (hasEdits) $('ed-pw').value = '';
+        await renderEditorPage();
+
+        // Sync any open Pembaca PDF tab displaying this file
+        window.pdfStudio.refreshReaderIfOpen?.(savedPath);
+
         renderResultBanner('ed-result', {
-          title: `Hasil Edit PDF Disimpan (${res.editCount} Objek di ${res.pagesModified} Halaman)`,
+          title: isSaveAs
+            ? hasEdits
+              ? `Disimpan Sebagai File Baru (${editCount} Perubahan di ${pagesModified} Halaman)`
+              : `Salinan PDF Berhasil Disimpan`
+            : `Tersimpan Langsung (${editCount} Perubahan di ${pagesModified} Halaman)`,
           subtitle: `Ukuran akhir: ${formatBytes(res.outputSize)}`,
-          outputPath: res.outputPath,
+          outputPath: savedPath,
           isPdf: true,
         });
         pushHistory({
           kind: 'pdf',
-          badgeText: `Edit PDF (${res.editCount} objek)`,
+          badgeText: isSaveAs ? (hasEdits ? `Simpan Sebagai (${editCount})` : 'Simpan Salinan') : `Simpan Edit (${editCount})`,
           fileName: res.outputFileName,
-          outputPath: res.outputPath,
+          outputPath: savedPath,
           outputSize: res.outputSize,
         });
-        showToast('Perubahan berhasil ditanamkan secara vektor ke PDF!', 'success');
+        showToast(
+          isSaveAs
+            ? `Berhasil disimpan sebagai "${res.outputFileName}"!`
+            : `Perubahan berhasil disimpan ke "${res.outputFileName}"!`,
+          'success'
+        );
+        return res;
       } else {
         showToast(res.error || 'Gagal menyimpan hasil edit PDF.', 'error');
+        return res;
       }
     } finally {
-      btn.disabled = ed.edits.length === 0;
-      btn.textContent = 'Simpan PDF Hasil Edit';
+      edSaving = false;
+      if (btnSave) btnSave.textContent = 'Simpan (Ctrl+S)';
+      if (btnSaveAs) btnSaveAs.textContent = 'Simpan Sebagai...';
+      syncEditorControls();
     }
-  });
+  }
+
+  async function printEditorPdf() {
+    commitOpenInlineEditor();
+    if (!ed.filePath) {
+      showToast('Buka file PDF terlebih dahulu untuk mencetak.', 'warning');
+      return;
+    }
+    showToast('Membuka dialog cetak Windows...', 'info');
+    const res = await window.pdfApi.printEditorCurrent({
+      filePath: ed.filePath,
+      password: $('ed-pw').value || '',
+      edits: ed.edits,
+    });
+    if (!res.ok && !res.canceled) {
+      showToast(res.error || 'Gagal mencetak PDF.', 'error');
+    }
+  }
+
+  // Save (Ctrl+S), Save As (Ctrl+Shift+S / F12), and Print (Ctrl+P) buttons
+  $('btn-ed-save').addEventListener('click', () => saveEditorPdf('save'));
+  $('btn-ed-save-as')?.addEventListener('click', () => saveEditorPdf('save-as'));
+  $('btn-ed-print')?.addEventListener('click', printEditorPdf);
+
+  window.pdfStudio.editorActions = {
+    hasFile: () => Boolean(ed.filePath),
+    getFilePath: () => ed.filePath,
+    getPassword: () => $('ed-pw')?.value || '',
+    openFile: () => $('btn-ed-pick')?.click(),
+    save: () => saveEditorPdf('save'),
+    saveAs: () => saveEditorPdf('save-as'),
+    print: () => printEditorPdf(),
+    zoomIn: () => $('btn-ed-zoom-in')?.click(),
+    zoomOut: () => $('btn-ed-zoom-out')?.click(),
+    zoomReset: () => {
+      if (!ed.filePath) return;
+      ed.zoom = 1.0;
+      applyEditorZoom();
+    },
+    openFindReplace: () => {
+      $('ed-find-replace-bar')?.classList.remove('hidden');
+      $('ed-find-text')?.focus();
+    },
+  };
 })();

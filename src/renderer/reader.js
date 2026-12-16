@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const { switchView, showToast, escapeHtml, formatBytes, runVerification, addPdfPaths } = window.pdfStudio;
+  const { switchView, showToast, pushHistory, escapeHtml, formatBytes, runVerification, addPdfPaths } = window.pdfStudio;
 
   const reader = {
     tabs: [], // { id, filePath, fileName, password, docInfo, pageIndex, zoom, rotation, thumbs, searchQuery, matches, matchCursor }
@@ -54,6 +54,7 @@
     $('rd-zoom-label').textContent = readable ? `${Math.round(tab.zoom * 100)}%` : '100%';
     $('btn-rd-rotate').disabled = !readable;
     $('btn-rd-find').disabled = !readable;
+    if ($('btn-rd-save-as')) $('btn-rd-save-as').disabled = !tab;
     $('btn-rd-print').disabled = !readable;
     $('btn-rd-to-edit').disabled = !readable;
     $('btn-rd-to-sign').disabled = !readable;
@@ -507,7 +508,51 @@
   $('btn-rd-find-prev').addEventListener('click', () => stepReaderMatch(-1));
   $('btn-rd-find-next').addEventListener('click', () => stepReaderMatch(1));
 
-  // Print & Quick-Send Actions
+  // Print, Save Copy & Quick-Send Actions
+  async function saveActiveReaderCopy() {
+    const tab = getActiveTab();
+    if (!tab) {
+      showToast('Buka file PDF terlebih dahulu untuk disimpan.', 'warning');
+      return;
+    }
+    const base = tab.fileName.replace(/\.pdf$/i, '');
+    const savePath = await window.pdfApi.pickSavePdfPath(`${base}_salinan.pdf`);
+    if (!savePath) return;
+    const res = await window.pdfApi.savePdfCopy({ sourcePath: tab.filePath, outputPath: savePath });
+    if (res.ok) {
+      pushHistory({
+        kind: 'pdf',
+        badgeText: 'Simpan Salinan',
+        fileName: res.outputFileName,
+        outputPath: res.outputPath,
+        outputSize: res.outputSize,
+      });
+      showToast(`Salinan PDF berhasil disimpan ke "${res.outputFileName}"!`, 'success');
+    } else {
+      showToast(res.error || 'Gagal menyimpan salinan PDF.', 'error');
+    }
+  }
+
+  async function refreshReaderIfOpen(filePath) {
+    if (!filePath) return;
+    const tab = reader.tabs.find((t) => t.filePath.toLowerCase() === filePath.toLowerCase());
+    if (!tab) return;
+    const reloaded = await window.pdfApi.readerLoad({ filePath: tab.filePath, password: tab.password });
+    if (reloaded?.ok) {
+      tab.docInfo = reloaded;
+      tab.thumbs = null;
+      tab.matches = [];
+      tab.matchCursor = -1;
+      if (tab.pageIndex >= reloaded.pageCount) tab.pageIndex = Math.max(0, reloaded.pageCount - 1);
+      if (getActiveTab()?.id === tab.id) {
+        await renderActivePage();
+        loadThumbsForTab(tab);
+      }
+    }
+  }
+  window.pdfStudio.refreshReaderIfOpen = refreshReaderIfOpen;
+
+  $('btn-rd-save-as')?.addEventListener('click', saveActiveReaderCopy);
   $('btn-rd-print').addEventListener('click', printActiveReaderTab);
   $('btn-rd-to-edit').addEventListener('click', () => {
     const tab = getActiveTab();
@@ -550,24 +595,120 @@
     showToast('Pengaturan Default Apps Windows dibuka. Pilih "PDF Studio Pro" untuk ekstensi .pdf.', 'info');
   });
 
-  // Native Windows Menu Bar Actions
+  function isViewActive(viewId) {
+    return Boolean($(`view-${viewId}`)?.classList.contains('active'));
+  }
+
+  function openShortcutsModal() {
+    $('shortcuts-modal')?.classList.add('open');
+  }
+  $('btn-close-shortcuts-modal')?.addEventListener('click', () => $('shortcuts-modal')?.classList.remove('open'));
+  $('shortcuts-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('shortcuts-modal')) $('shortcuts-modal').classList.remove('open');
+  });
+
+  async function handleGlobalSave(isSaveAs = false) {
+    const edActions = window.pdfStudio.editorActions;
+    if (isViewActive('editor')) {
+      if (edActions) await (isSaveAs ? edActions.saveAs() : edActions.save());
+      return;
+    }
+    if (isViewActive('reader')) {
+      await saveActiveReaderCopy();
+      return;
+    }
+    if (!isSaveAs) {
+      // Trigger primary Save / Run button in active Pro tool view
+      const activeActionButtons = {
+        protect: 'btn-protect-run',
+        merge: 'btn-merge-run',
+        split: 'btn-split-run',
+        organize: 'btn-org-save',
+        compress: 'btn-comp-run',
+        sign: 'btn-sign-save',
+        watermark: 'btn-wm-save',
+        metadata: 'btn-meta-save',
+        redact: 'btn-redact-apply',
+      };
+      for (const [viewId, btnId] of Object.entries(activeActionButtons)) {
+        if (isViewActive(viewId)) {
+          const btn = $(btnId);
+          if (btn && !btn.disabled) {
+            btn.click();
+            return;
+          }
+          showToast('Pilih file PDF terlebih dahulu sebelum menyimpan.', 'warning');
+          return;
+        }
+      }
+    }
+    if (edActions?.hasFile?.()) {
+      await (isSaveAs ? edActions.saveAs() : edActions.save());
+    } else if (getActiveTab()) {
+      await saveActiveReaderCopy();
+    } else {
+      showToast('Buka file PDF di Pembaca PDF atau Edit PDF terlebih dahulu.', 'info');
+    }
+  }
+
+  async function handleGlobalPrint() {
+    const edActions = window.pdfStudio.editorActions;
+    if (isViewActive('editor') && edActions?.hasFile?.()) {
+      await edActions.print();
+      return;
+    }
+    if (getActiveTab()) {
+      await printActiveReaderTab();
+      return;
+    }
+    if (edActions?.hasFile?.()) {
+      await edActions.print();
+      return;
+    }
+    showToast('Buka file PDF terlebih dahulu untuk mencetak.', 'warning');
+  }
+
+  // Native Windows Menu Bar Actions (Context-Aware across Reader, Editor, and All Pro Views)
   window.pdfApi.onMenuAction(async ({ action, payload }) => {
-    if (action === 'open-pdf') await pickAndOpenInReader();
-    else if (action === 'close-tab') {
+    const edActions = window.pdfStudio.editorActions;
+    if (action === 'open-pdf') {
+      if (isViewActive('editor') && edActions) edActions.openFile();
+      else await pickAndOpenInReader();
+    } else if (action === 'save-pdf') {
+      await handleGlobalSave(false);
+    } else if (action === 'save-pdf-as') {
+      await handleGlobalSave(true);
+    } else if (action === 'close-tab') {
       const tab = getActiveTab();
       if (tab) closeTab(tab.id);
-    } else if (action === 'print-pdf') await printActiveReaderTab();
-    else if (action === 'find-text') {
-      switchView('reader');
-      $('rd-find-bar').classList.remove('hidden');
-      $('rd-find-input').focus();
-    } else if (action === 'zoom-in') $('btn-rd-zoom-in').click();
-    else if (action === 'zoom-out') $('btn-rd-zoom-out').click();
-    else if (action === 'zoom-reset') {
-      const tab = getActiveTab();
-      if (tab) {
-        tab.zoom = 1.0;
-        await renderActivePage();
+    } else if (action === 'print-pdf') {
+      await handleGlobalPrint();
+    } else if (action === 'find-text') {
+      if (isViewActive('editor') && edActions) {
+        edActions.openFindReplace();
+      } else {
+        switchView('reader');
+        $('rd-find-bar').classList.remove('hidden');
+        $('rd-find-input').focus();
+      }
+    } else if (action === 'find-replace') {
+      switchView('editor');
+      edActions?.openFindReplace();
+    } else if (action === 'zoom-in') {
+      if (isViewActive('editor') && edActions) edActions.zoomIn();
+      else $('btn-rd-zoom-in').click();
+    } else if (action === 'zoom-out') {
+      if (isViewActive('editor') && edActions) edActions.zoomOut();
+      else $('btn-rd-zoom-out').click();
+    } else if (action === 'zoom-reset') {
+      if (isViewActive('editor') && edActions) {
+        edActions.zoomReset();
+      } else {
+        const tab = getActiveTab();
+        if (tab) {
+          tab.zoom = 1.0;
+          await renderActivePage();
+        }
       }
     } else if (action === 'rotate-cw') $('btn-rd-rotate').click();
     else if (action === 'toggle-theme') $('btn-theme-toggle').click();
@@ -581,13 +722,19 @@
       if (tab && window.pdfStudio.openInSign) window.pdfStudio.openInSign(tab.filePath, tab.password);
       else switchView('sign');
     } else if (action === 'inspect-active') {
-      const tab = getActiveTab();
-      if (tab) runVerification(tab.filePath, tab.password);
-      else switchView('verify');
+      if (isViewActive('editor') && edActions?.hasFile?.()) {
+        runVerification(edActions.getFilePath(), edActions.getPassword());
+      } else {
+        const tab = getActiveTab();
+        if (tab) runVerification(tab.filePath, tab.password);
+        else switchView('verify');
+      }
     } else if (action === 'set-default-pdf') {
       await openDefaultPdfGuideModal();
     } else if (action === 'open-updater') {
       await openUpdaterModal();
+    } else if (action === 'show-shortcuts') {
+      openShortcutsModal();
     }
   });
 
@@ -702,19 +849,88 @@
     }
   });
 
-  // Keyboard shortcuts: Escape closes dialogs; ArrowLeft/Right & PageUp/Down flip Reader pages
+  // Global & Reader keyboard shortcuts
   window.addEventListener('keydown', (e) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+
     if (e.key === 'Escape') {
       $('default-app-modal')?.classList.remove('open');
       $('updater-modal')?.classList.remove('open');
+      $('shortcuts-modal')?.classList.remove('open');
       return;
     }
+
+    // F12 -> Save As (Office / Adobe standard)
+    if (e.key === 'F12') {
+      e.preventDefault();
+      handleGlobalSave(true);
+      return;
+    }
+
+    // Ctrl+/ -> Keyboard Shortcuts modal
+    if (ctrl && e.key === '/') {
+      e.preventDefault();
+      openShortcutsModal();
+      return;
+    }
+
+    // Numpad & Shift+Plus Zoom shortcuts (Ctrl++ / NumpadAdd / NumpadSubtract / Numpad0)
+    if (ctrl && (e.key === '+' || e.code === 'NumpadAdd')) {
+      e.preventDefault();
+      if (isViewActive('editor')) window.pdfStudio.editorActions?.zoomIn();
+      else $('btn-rd-zoom-in')?.click();
+      return;
+    }
+    if (ctrl && e.code === 'NumpadSubtract') {
+      e.preventDefault();
+      if (isViewActive('editor')) window.pdfStudio.editorActions?.zoomOut();
+      else $('btn-rd-zoom-out')?.click();
+      return;
+    }
+    if (ctrl && e.code === 'Numpad0') {
+      e.preventDefault();
+      if (isViewActive('editor')) window.pdfStudio.editorActions?.zoomReset();
+      else {
+        const tab = getActiveTab();
+        if (tab) {
+          tab.zoom = 1.0;
+          renderActivePage();
+        }
+      }
+      return;
+    }
+
+    // Ctrl+Tab / Ctrl+Shift+Tab -> switch open Reader tabs
+    if (ctrl && e.key === 'Tab' && reader.tabs.length > 1) {
+      e.preventDefault();
+      const idx = reader.tabs.findIndex((t) => t.id === reader.activeTabId);
+      const nextIdx = e.shiftKey
+        ? (idx - 1 + reader.tabs.length) % reader.tabs.length
+        : (idx + 1) % reader.tabs.length;
+      reader.activeTabId = reader.tabs[nextIdx].id;
+      switchView('reader');
+      renderTabs();
+      renderActivePage();
+      return;
+    }
+
     if (!$('view-reader').classList.contains('active')) return;
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+    if (inInput) return;
+
+    const tab = getActiveTab();
     if (e.key === 'ArrowRight' || e.key === 'PageDown') {
       if (!$('btn-rd-next').disabled) $('btn-rd-next').click();
     } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
       if (!$('btn-rd-prev').disabled) $('btn-rd-prev').click();
+    } else if (e.key === 'Home' && tab && tab.pageIndex > 0) {
+      e.preventDefault();
+      tab.pageIndex = 0;
+      renderActivePage();
+    } else if (e.key === 'End' && tab && tab.docInfo?.pageCount && tab.pageIndex < tab.docInfo.pageCount - 1) {
+      e.preventDefault();
+      tab.pageIndex = tab.docInfo.pageCount - 1;
+      renderActivePage();
     }
   });
 

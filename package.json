@@ -1,6 +1,6 @@
 {
   "name": "pdf-studio-pro-desktop",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "PDF Studio Pro — Aplikasi Desktop Windows Lengkap ala Adobe Acrobat Pro (100% Offline & Lossless)",
   "main": "src/main/main.js",
   "repository": {

@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('pdfApi', {
   pickSingleImage: () => ipcRenderer.invoke('dialog:pick-single-image'),
   readImageDataUrl: (filePath) => ipcRenderer.invoke('fs:read-image-dataurl', filePath),
   collectPdfsFromPaths: (paths) => ipcRenderer.invoke('fs:collect-pdfs', paths),
+  savePdfCopy: (payload) => ipcRenderer.invoke('fs:save-copy', payload),
 
   // App & OS Default Integration + Auto-Updater
   consumePendingFiles: () => ipcRenderer.invoke('app:consume-pending-files'),
@@ -85,6 +86,7 @@ contextBridge.exposeInMainWorld('pdfApi', {
   extractEditableTextLines: (payload) => ipcRenderer.invoke('editor:extract-text-lines', payload),
   applyCanvasEdits: (payload) => ipcRenderer.invoke('editor:apply-edits', payload),
   findAndReplaceText: (payload) => ipcRenderer.invoke('editor:find-replace', payload),
+  printEditorCurrent: (payload) => ipcRenderer.invoke('editor:print-current', payload),
   pdfToWord: (payload) => ipcRenderer.invoke('convert:pdf-to-word', payload),
   pdfToExcel: (payload) => ipcRenderer.invoke('convert:pdf-to-excel', payload),
   pdfToHtml: (payload) => ipcRenderer.invoke('convert:pdf-to-html', payload),
