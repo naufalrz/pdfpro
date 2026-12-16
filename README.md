@@ -2,6 +2,8 @@
 
 **Aplikasi PDF Desktop Windows Lengkap, Cepat, & 100% Offline**
 
+[![Unduh PDF Studio Pro untuk Windows](https://img.shields.io/badge/Unduh_untuk_Windows-PDF_Studio_Pro_Setup.exe-2563EB?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/naufalrz/pdfpro/releases/latest/download/PDF-Studio-Pro-Setup.exe)
+
 PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — mencakup pembaca PDF multi-tab, editor visual interaktif, konverter Office (Word, Excel, HTML, Gambar), penghapus password & proteksi, redaksi permanen, tanda tangan, hingga pengelola halaman — semuanya berjalan langsung di komputer Anda tanpa mengunggah file ke internet.
 
 ---
@@ -55,6 +57,6 @@ PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — m
 ---
 
 ## Unduh & Instalasi (Windows)
-1. Buka halaman **[Releases](https://github.com/naufalrz/pdfpro/releases/latest)** dan unduh file **`PDF-Studio-Pro-Setup-*.exe`**.
+1. Klik link berikut untuk langsung mengunduh installer versi terbaru: **[Unduh PDF-Studio-Pro-Setup.exe](https://github.com/naufalrz/pdfpro/releases/latest/download/PDF-Studio-Pro-Setup.exe)** *(atau lihat semua versi di halaman [Releases](https://github.com/naufalrz/pdfpro/releases))*.
 2. Jalankan file installer dan ikuti panduan pemasangan hingga selesai *(jika Windows SmartScreen muncul saat instalasi pertama, klik **More info → Run anyway**)*.
 3. Untuk menjadikan aplikasi default saat membuka file PDF, klik **"Atur sebagai Default .PDF"** di layar Beranda aplikasi lalu pilih **PDF Studio Pro** pada pengaturan *Default Apps* Windows.

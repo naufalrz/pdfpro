@@ -83,7 +83,7 @@
         }
       ],
       "icon": "assets/icon.ico",
-      "artifactName": "PDF-Studio-Pro-Setup-${version}.exe"
+      "artifactName": "PDF-Studio-Pro-Setup.exe"
     },
     "nsis": {
       "oneClick": false,
