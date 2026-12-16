@@ -8,6 +8,9 @@ const proEngine = require('./pdf-pro-engine');
 const editorEngine = require('./pdf-editor-engine');
 const convertEngine = require('./pdf-convert-engine');
 const readerEngine = require('./pdf-reader-engine');
+const acrobatEngine = require('./pdf-acrobat-engine');
+const reviewEngine = require('./pdf-review-engine');
+const digitalSignEngine = require('./pdf-digital-sign-engine');
 const { createUpdaterController } = require('./updater');
 
 let mainWindow = null;
@@ -195,7 +198,16 @@ function buildAppMenu() {
         { label: 'Atur Halaman Visual', click: () => sendMenuAction('switch-view', 'organize') },
         { type: 'separator' },
         { label: 'Kompres & Optimasi PDF', click: () => sendMenuAction('switch-view', 'compress') },
-        { label: 'Konversi Dokumen (Word/Excel/HTML/Gambar)', click: () => sendMenuAction('switch-view', 'convert') },
+        { label: 'Konversi Dokumen (Word/Excel/PPTX/HTML/Gambar)', click: () => sendMenuAction('switch-view', 'convert') },
+        { label: 'OCR PDF Scan (Cari & Edit Teks Scan)', click: () => sendMenuAction('switch-view', 'ocr') },
+        { label: 'Formulir PDF Interaktif (AcroForm)', click: () => sendMenuAction('switch-view', 'forms') },
+        { label: 'Bandingkan 2 PDF (Compare)', click: () => sendMenuAction('switch-view', 'compare') },
+        { type: 'separator' },
+        { label: 'Potong Halaman, Header/Footer & Flatten', click: () => sendMenuAction('switch-view', 'page-tools') },
+        { label: 'Komentar, Daftar Isi (Bookmarks) & Ukur', click: () => sendMenuAction('switch-view', 'review') },
+        { label: 'Tanda Tangan Digital Sertifikat (.pfx/.p12)', click: () => sendMenuAction('switch-view', 'digisign') },
+        { label: 'Bates Numbering, Preflight, CMYK & PDF/A', click: () => sendMenuAction('switch-view', 'production') },
+        { type: 'separator' },
         { label: 'Watermark & Nomor Halaman', click: () => sendMenuAction('switch-view', 'watermark') },
         { label: 'Edit & Sanitasi Metadata', click: () => sendMenuAction('switch-view', 'metadata') },
       ],
@@ -225,7 +237,7 @@ function buildAppMenu() {
               title: 'Tentang PDF Studio Pro',
               message: `PDF Studio Pro v${(() => { try { return require('../../package.json').version; } catch { return app.getVersion(); } })()}`,
               detail:
-                'Suite PDF Desktop Windows Lengkap & 100% Offline.\n\nPembaca Multi-Tab, Edit PDF Interaktif, Konversi Word/Excel/HTML/Gambar, Buka Kunci & Enkripsi AES-256, Redaksi Permanen, Tanda Tangan, Gabung, Pisah, Atur Halaman, & Kompresi.',
+                'Suite PDF Desktop Windows Lengkap & 100% Offline ala Adobe Acrobat Pro.\n\nPembaca Multi-Tab, Edit PDF Interaktif (Font Windows Lengkap), OCR Offline (ID+EN), Formulir AcroForm, Bandingkan 2 PDF, Konversi Word/Excel/PowerPoint/HTML/Gambar, Potong Halaman, Header & Footer, Flatten, Komentar & Sticky Notes, Bookmarks & Hyperlink, Alat Ukur, Tanda Tangan Digital Sertifikat (.p12/.pfx), Bates Numbering, Preflight, CMYK/Grayscale & Arsip PDF/A.',
               buttons: ['OK'],
             });
           },
@@ -499,6 +511,45 @@ ipcMain.handle('dialog:pick-save-html', async (_event, defaultName) => {
   return canceled ? null : filePath;
 });
 
+ipcMain.handle('dialog:pick-save-pptx', async (_event, defaultName) => {
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Simpan Presentasi PowerPoint (.pptx)',
+    defaultPath: defaultName || 'presentasi.pptx',
+    filters: [{ name: 'Microsoft PowerPoint', extensions: ['pptx'] }],
+  });
+  return canceled ? null : filePath;
+});
+
+ipcMain.handle('dialog:pick-cert-file', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: 'Pilih Sertifikat Digital (.pfx / .p12)',
+    properties: ['openFile'],
+    filters: [{ name: 'Sertifikat Digital PKCS#12 (.pfx, .p12)', extensions: ['pfx', 'p12'] }],
+  });
+  return canceled || filePaths.length === 0 ? null : filePaths[0];
+});
+
+ipcMain.handle('dialog:pick-save-p12', async (_event, defaultName) => {
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Simpan Sertifikat Digital (.p12)',
+    defaultPath: defaultName || 'sertifikat-digital.p12',
+    filters: [{ name: 'Sertifikat PKCS#12 (.p12)', extensions: ['p12', 'pfx'] }],
+  });
+  return canceled ? null : filePath;
+});
+
+ipcMain.handle('dialog:pick-save-report', async (_event, defaultName) => {
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Simpan Laporan',
+    defaultPath: defaultName || 'laporan.html',
+    filters: [
+      { name: 'Laporan Web (.html)', extensions: ['html'] },
+      { name: 'File Teks (.txt)', extensions: ['txt'] },
+    ],
+  });
+  return canceled ? null : filePath;
+});
+
 ipcMain.handle('dialog:pick-image-files', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
     title: 'Pilih File Gambar',
@@ -620,7 +671,39 @@ ipcMain.handle('editor:print-current', async (_event, payload) => {
 ipcMain.handle('convert:pdf-to-word', async (_event, payload) => convertEngine.pdfToWord(payload));
 ipcMain.handle('convert:pdf-to-excel', async (_event, payload) => convertEngine.pdfToExcel(payload));
 ipcMain.handle('convert:pdf-to-html', async (_event, payload) => convertEngine.pdfToHtml(payload));
+ipcMain.handle('convert:pdf-to-pptx', async (_event, payload) => convertEngine.pdfToPptx(payload));
 ipcMain.handle('convert:office-to-pdf', async (_event, payload) => convertEngine.officeToPdf(payload));
+
+// ==================== ACROBAT PRO v3.0.0 HANDLERS ====================
+ipcMain.handle('acrobat:ocr', async (event, payload) =>
+  acrobatEngine.runOcrPdf(payload, (progress) => {
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('ocr:progress', progress);
+    }
+  })
+);
+ipcMain.handle('acrobat:forms-inspect', async (_event, payload) => acrobatEngine.inspectFormFields(payload));
+ipcMain.handle('acrobat:forms-save', async (_event, payload) => acrobatEngine.fillAndCreateFormFields(payload));
+ipcMain.handle('acrobat:compare', async (_event, payload) => acrobatEngine.comparePdfs(payload));
+ipcMain.handle('acrobat:crop', async (_event, payload) => acrobatEngine.cropPdfPages(payload));
+ipcMain.handle('acrobat:header-footer', async (_event, payload) => acrobatEngine.applyHeaderFooter(payload));
+ipcMain.handle('acrobat:flatten', async (_event, payload) => acrobatEngine.flattenPdf(payload));
+ipcMain.handle('acrobat:preflight', async (_event, payload) => acrobatEngine.runPreflightAudit(payload));
+ipcMain.handle('acrobat:colorspace', async (_event, payload) => acrobatEngine.convertColorSpace(payload));
+ipcMain.handle('acrobat:pdfa', async (_event, payload) => acrobatEngine.convertToPdfA(payload));
+
+ipcMain.handle('review:comments-list', async (_event, payload) => reviewEngine.listComments(payload));
+ipcMain.handle('review:comments-save', async (_event, payload) => reviewEngine.saveComments(payload));
+ipcMain.handle('review:comments-export', async (_event, payload) => reviewEngine.exportCommentsSummary(payload));
+ipcMain.handle('review:bookmarks-get', async (_event, payload) => reviewEngine.getBookmarksAndLinks(payload));
+ipcMain.handle('review:bookmarks-save', async (_event, payload) => reviewEngine.saveBookmarksAndLinks(payload));
+ipcMain.handle('review:measure-stamp', async (_event, payload) => reviewEngine.stampMeasurements(payload));
+ipcMain.handle('review:bates', async (_event, payload) => reviewEngine.applyBatesNumbering(payload));
+
+ipcMain.handle('digisign:generate-p12', async (_event, payload) => digitalSignEngine.generateSelfSignedP12(payload));
+ipcMain.handle('digisign:inspect-cert', async (_event, payload) => digitalSignEngine.inspectCertificate(payload));
+ipcMain.handle('digisign:sign', async (_event, payload) => digitalSignEngine.signPdfWithCertificate(payload));
+ipcMain.handle('digisign:verify', async (_event, payload) => digitalSignEngine.verifyDigitalSignatures(payload));
 
 // ==================== SHELL ====================
 ipcMain.handle('shell:open-path', async (_event, targetPath) => {

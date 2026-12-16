@@ -1,6 +1,6 @@
 {
   "name": "pdf-studio-pro-desktop",
-  "version": "2.4.0",
+  "version": "3.0.0",
   "description": "PDF Studio Pro — Aplikasi Desktop Windows Lengkap ala Adobe Acrobat Pro (100% Offline & Lossless)",
   "main": "src/main/main.js",
   "repository": {
@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node tests/pdf-engine.test.js && node tests/pdf-pro-engine.test.js && node tests/edit-convert.test.js && node tests/reader.test.js && node tests/updater.test.js",
+    "test": "node tests/pdf-engine.test.js && node tests/pdf-pro-engine.test.js && node tests/edit-convert.test.js && node tests/reader.test.js && node tests/updater.test.js && node tests/acrobat-v3.test.js",
     "build:installer": "electron-builder --win nsis --publish never",
     "build:portable": "electron-builder --win portable --publish never",
     "build:all": "electron-builder --win nsis portable --publish never",
@@ -33,7 +33,10 @@
     "exceljs": "^4.4.0",
     "jszip": "^3.10.1",
     "mammoth": "^1.13.1",
-    "mupdf": "^1.25.0"
+    "mupdf": "^1.25.0",
+    "node-forge": "^1.4.5",
+    "pptxgenjs": "^4.0.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "electron": "^35.0.0",
@@ -53,7 +56,10 @@
       "package.json"
     ],
     "asarUnpack": [
-      "node_modules/mupdf/**/*"
+      "node_modules/mupdf/**/*",
+      "node_modules/tesseract.js/**/*",
+      "node_modules/tesseract.js-core/**/*",
+      "assets/tessdata/**/*"
     ],
     "publish": [
       {

@@ -765,7 +765,7 @@
     btn.addEventListener('click', () => {
       const target = btn.dataset.subtab;
       document.querySelectorAll('#convert-subtabs .subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      ['pdf2word', 'pdf2excel', 'pdf2html', 'office2pdf', 'pdf2img', 'img2pdf', 'pdf2txt'].forEach((k) => {
+      ['pdf2word', 'pdf2excel', 'pdf2pptx', 'pdf2html', 'office2pdf', 'pdf2img', 'img2pdf', 'pdf2txt'].forEach((k) => {
         $(`subtab-${k}`)?.classList.toggle('hidden', k !== target);
       });
     });

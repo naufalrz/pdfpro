@@ -59,6 +59,9 @@
 
   function showToast(message, type = 'info') {
     const container = $('toast-container');
+    while (container.children.length >= 4) {
+      container.firstElementChild?.remove();
+    }
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
     toast.textContent = message;

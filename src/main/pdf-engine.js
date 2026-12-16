@@ -340,7 +340,18 @@ async function renderPagePreview({ filePath, password = '', pageIndex = 0, scale
     const clampedScale = Math.max(0.5, Math.min(Number(scale) || 1.4, 3.0));
     const dataUrl = renderPageToDataUrl(mupdf, doc, pageIndex, clampedScale, null);
     if (!dataUrl) return { ok: false, error: 'Gagal merender halaman.' };
-    return { ok: true, dataUrl, pageCount: doc.countPages() };
+    let widthPt = 595;
+    let heightPt = 842;
+    let p = null;
+    try {
+      p = doc.loadPage(Math.max(0, Math.min(pageIndex, doc.countPages() - 1)));
+      const b = p.getBounds();
+      widthPt = Math.max(1, b[2] - b[0]);
+      heightPt = Math.max(1, b[3] - b[1]);
+    } finally {
+      destroyQuietly(p);
+    }
+    return { ok: true, dataUrl, pageCount: doc.countPages(), widthPt, heightPt };
   } catch (err) {
     return { ok: false, error: err?.message || 'Gagal merender halaman.' };
   } finally {

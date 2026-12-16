@@ -827,6 +827,9 @@
         watermark: 'btn-wm-save',
         metadata: 'btn-meta-save',
         redact: 'btn-redact-apply',
+        ocr: 'btn-ocr-run',
+        forms: 'btn-form-save',
+        compare: 'btn-cmp-export',
       };
       for (const [viewId, btnId] of Object.entries(activeActionButtons)) {
         if (isViewActive(viewId)) {

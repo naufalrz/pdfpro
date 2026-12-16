@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('pdfApi', {
   pickSaveDocxPath: (defaultName) => ipcRenderer.invoke('dialog:pick-save-docx', defaultName),
   pickSaveXlsxPath: (defaultName) => ipcRenderer.invoke('dialog:pick-save-xlsx', defaultName),
   pickSaveHtmlPath: (defaultName) => ipcRenderer.invoke('dialog:pick-save-html', defaultName),
+  pickSavePptxPath: (defaultName) => ipcRenderer.invoke('dialog:pick-save-pptx', defaultName),
+  pickCertFile: () => ipcRenderer.invoke('dialog:pick-cert-file'),
+  pickSaveP12Path: (defaultName) => ipcRenderer.invoke('dialog:pick-save-p12', defaultName),
+  pickSaveReportPath: (defaultName) => ipcRenderer.invoke('dialog:pick-save-report', defaultName),
   pickImageFiles: () => ipcRenderer.invoke('dialog:pick-image-files'),
   pickSingleImage: () => ipcRenderer.invoke('dialog:pick-single-image'),
   readImageDataUrl: (filePath) => ipcRenderer.invoke('fs:read-image-dataurl', filePath),
@@ -91,7 +95,38 @@ contextBridge.exposeInMainWorld('pdfApi', {
   pdfToWord: (payload) => ipcRenderer.invoke('convert:pdf-to-word', payload),
   pdfToExcel: (payload) => ipcRenderer.invoke('convert:pdf-to-excel', payload),
   pdfToHtml: (payload) => ipcRenderer.invoke('convert:pdf-to-html', payload),
+  pdfToPptx: (payload) => ipcRenderer.invoke('convert:pdf-to-pptx', payload),
   officeToPdf: (payload) => ipcRenderer.invoke('convert:office-to-pdf', payload),
+
+  // Acrobat Pro v3.0.0 APIs (OCR, Forms, Compare, Crop, H/F, Flatten, Review, DigiSign, Bates, Preflight, CMYK, PDF/A)
+  runOcrPdf: (payload) => ipcRenderer.invoke('acrobat:ocr', payload),
+  onOcrProgress(callback) {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('ocr:progress', listener);
+    return () => ipcRenderer.removeListener('ocr:progress', listener);
+  },
+  inspectFormFields: (payload) => ipcRenderer.invoke('acrobat:forms-inspect', payload),
+  fillAndCreateFormFields: (payload) => ipcRenderer.invoke('acrobat:forms-save', payload),
+  comparePdfs: (payload) => ipcRenderer.invoke('acrobat:compare', payload),
+  cropPdfPages: (payload) => ipcRenderer.invoke('acrobat:crop', payload),
+  applyHeaderFooter: (payload) => ipcRenderer.invoke('acrobat:header-footer', payload),
+  flattenPdf: (payload) => ipcRenderer.invoke('acrobat:flatten', payload),
+  runPreflightAudit: (payload) => ipcRenderer.invoke('acrobat:preflight', payload),
+  convertColorSpace: (payload) => ipcRenderer.invoke('acrobat:colorspace', payload),
+  convertToPdfA: (payload) => ipcRenderer.invoke('acrobat:pdfa', payload),
+
+  listComments: (payload) => ipcRenderer.invoke('review:comments-list', payload),
+  saveComments: (payload) => ipcRenderer.invoke('review:comments-save', payload),
+  exportCommentsSummary: (payload) => ipcRenderer.invoke('review:comments-export', payload),
+  getBookmarksAndLinks: (payload) => ipcRenderer.invoke('review:bookmarks-get', payload),
+  saveBookmarksAndLinks: (payload) => ipcRenderer.invoke('review:bookmarks-save', payload),
+  stampMeasurements: (payload) => ipcRenderer.invoke('review:measure-stamp', payload),
+  applyBatesNumbering: (payload) => ipcRenderer.invoke('review:bates', payload),
+
+  generateSelfSignedP12: (payload) => ipcRenderer.invoke('digisign:generate-p12', payload),
+  inspectCertificate: (payload) => ipcRenderer.invoke('digisign:inspect-cert', payload),
+  signPdfWithCertificate: (payload) => ipcRenderer.invoke('digisign:sign', payload),
+  verifyDigitalSignatures: (payload) => ipcRenderer.invoke('digisign:verify', payload),
 
   // Shell & Events
   openPath: (targetPath) => ipcRenderer.invoke('shell:open-path', targetPath),

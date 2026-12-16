@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const mammoth = require('mammoth');
 const ExcelJS = require('exceljs');
+const PptxGenJS = require('pptxgenjs');
 const {
   Document: DocxDocument,
   Packer,
@@ -587,10 +588,139 @@ async function officeToPdf({ filePath, pageSize = 'A4', orientation = 'auto', ou
   }
 }
 
+// ============================================================================
+// 6. PDF -> POWERPOINT (.PPTX) — MODE EDITABLE & TATA LETAK PRESISI
+// ============================================================================
+async function pdfToPptx({ filePath, password = '', mode = 'editable', outputPath = null }) {
+  const mupdf = await getMuPDF();
+  let pdfDoc = null;
+
+  try {
+    pdfDoc = openAuthenticatedPdf(mupdf, filePath, password);
+    const totalPages = pdfDoc.countPages();
+    const pptx = new PptxGenJS();
+    pptx.author = 'PDF Studio Pro';
+    pptx.title = path.basename(filePath, path.extname(filePath));
+
+    // Match slide aspect ratio to first page dimensions
+    let slideW = 10;
+    let slideH = 7.5;
+    if (totalPages > 0) {
+      const p0 = pdfDoc.loadPage(0);
+      try {
+        const b0 = p0.getBounds();
+        const wIn = Math.max(4, Math.min(20, (b0[2] - b0[0]) / 72));
+        const hIn = Math.max(4, Math.min(20, (b0[3] - b0[1]) / 72));
+        slideW = +wIn.toFixed(2);
+        slideH = +hIn.toFixed(2);
+      } finally {
+        destroyQuietly(p0);
+      }
+    }
+    pptx.defineLayout({ name: 'PDF_EXACT', width: slideW, height: slideH });
+    pptx.layout = 'PDF_EXACT';
+
+    for (let i = 0; i < totalPages; i++) {
+      let page = null;
+      let stext = null;
+      let pix = null;
+      try {
+        page = pdfDoc.loadPage(i);
+        const b = page.getBounds();
+        const pw = Math.max(1, b[2] - b[0]);
+        const ph = Math.max(1, b[3] - b[1]);
+        const slide = pptx.addSlide();
+        slide.background = { color: 'FFFFFF' };
+
+        let addedEditableText = false;
+        if (mode === 'editable') {
+          stext = page.toStructuredText('preserve-whitespace');
+          const parsed = JSON.parse(stext.asJSON(1) || '{}');
+          const blocks = (parsed.blocks || []).filter((blk) => blk.type === 'text' && Array.isArray(blk.lines));
+
+          for (const blk of blocks) {
+            const linesText = [];
+            let dominantSize = 12;
+            let isBold = false;
+            let isItalic = false;
+            for (const ln of blk.lines) {
+              const t = String(ln.text || '').trim();
+              if (!t) continue;
+              linesText.push(t);
+              if (ln.font?.size) dominantSize = Math.max(8, Math.min(60, Math.round(ln.font.size)));
+              if (ln.font?.weight === 'bold') isBold = true;
+              if (ln.font?.style === 'italic') isItalic = true;
+            }
+            if (linesText.length === 0) continue;
+
+            const bx = ((blk.bbox.x - b[0]) / pw) * slideW;
+            const by = ((blk.bbox.y - b[1]) / ph) * slideH;
+            const bw = Math.max(0.8, Math.min(slideW - Math.max(0, bx), (blk.bbox.w / pw) * slideW + 0.35));
+            const bh = Math.max(0.35, Math.min(slideH - Math.max(0, by), (blk.bbox.h / ph) * slideH + 0.25));
+
+            slide.addText(linesText.join('\n'), {
+              x: Math.max(0, bx),
+              y: Math.max(0, by),
+              w: bw,
+              h: bh,
+              fontSize: dominantSize,
+              fontFace: 'Calibri',
+              bold: isBold,
+              italic: isItalic,
+              color: '0F172A',
+              margin: 2,
+              valign: 'top',
+            });
+            addedEditableText = true;
+          }
+        }
+
+        if (mode === 'layout' || !addedEditableText) {
+          const scale = Math.min(180 / 72, 1800 / Math.max(pw, ph));
+          pix = page.toPixmap(mupdf.Matrix.scale(scale, scale), mupdf.ColorSpace.DeviceRGB, false, true);
+          const pngBase64 = Buffer.from(pix.asPNG()).toString('base64');
+          slide.addImage({
+            data: `image/png;base64,${pngBase64}`,
+            x: 0,
+            y: 0,
+            w: slideW,
+            h: slideH,
+            sizing: { type: 'contain', w: slideW, h: slideH },
+          });
+        }
+      } finally {
+        destroyQuietly(pix, stext, page);
+      }
+    }
+
+    const defaultOut = path.join(
+      path.dirname(filePath),
+      `${path.basename(filePath, path.extname(filePath))}.pptx`
+    );
+    const finalPath = resolveSavePath(outputPath, defaultOut);
+    await pptx.writeFile({ fileName: finalPath });
+    const stat = fs.statSync(finalPath);
+
+    return {
+      ok: true,
+      outputPath: finalPath,
+      outputFileName: path.basename(finalPath),
+      outputSize: stat.size,
+      slideCount: totalPages,
+      mode,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Gagal mengonversi PDF ke PowerPoint (.pptx).' };
+  } finally {
+    destroyQuietly(pdfDoc);
+  }
+}
+
 module.exports = {
   pdfToWord,
   pdfToExcel,
   pdfToHtml,
+  pdfToPptx,
   buildHtmlFromOfficeFile,
   officeToPdf,
 };

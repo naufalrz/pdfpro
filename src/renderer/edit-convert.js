@@ -137,6 +137,57 @@
     }
   });
 
+  // 1B2: PDF -> PowerPoint (.pptx)
+  const p2pState = { filePath: null };
+  $('btn-p2p-pick')?.addEventListener('click', async () => {
+    const file = await window.pdfApi.pickSinglePdf();
+    if (!file) return;
+    const info = await window.pdfApi.inspectPdf(file);
+    p2pState.filePath = file;
+    $('p2p-file-name').textContent = `${fileBaseName(file)} (${formatBytes(info.fileSize || 0)}${info.pageCount ? ` • ${info.pageCount} hal` : ''})`;
+    $('p2p-file-name').style.color = 'var(--text-primary)';
+    $('p2p-pw-wrap').classList.toggle('hidden', !info.needsUserPassword);
+    $('p2p-result').innerHTML = '';
+  });
+
+  $('btn-p2p-run')?.addEventListener('click', async () => {
+    if (!p2pState.filePath) return showToast('Pilih file PDF terlebih dahulu.', 'warning');
+    const savePath = await window.pdfApi.pickSavePptxPath(`${stripExt(p2pState.filePath)}.pptx`);
+    if (!savePath) return;
+
+    const btn = $('btn-p2p-run');
+    btn.disabled = true;
+    btn.textContent = 'Mengonversi ke PowerPoint...';
+    try {
+      const res = await window.pdfApi.pdfToPptx({
+        filePath: p2pState.filePath,
+        password: $('p2p-pw').value || '',
+        mode: $('p2p-mode').value,
+        outputPath: savePath,
+      });
+      if (res.ok) {
+        renderResultBanner('p2p-result', {
+          title: `Berhasil Dikonversi ke PowerPoint (.pptx)`,
+          subtitle: `${res.slideCount} slide • Mode ${res.mode === 'layout' ? 'Tata Letak Presisi' : 'Teks Dapat Diedit'} • ${formatBytes(res.outputSize)}`,
+          outputPath: res.outputPath,
+        });
+        pushHistory({
+          kind: 'pptx',
+          badgeText: 'PDF → PowerPoint (.pptx)',
+          fileName: res.outputFileName,
+          outputPath: res.outputPath,
+          outputSize: res.outputSize,
+        });
+        showToast('PDF berhasil dikonversi ke PowerPoint (.pptx)!', 'success');
+      } else {
+        showToast(res.error || 'Gagal mengonversi PDF ke PowerPoint.', 'error');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Konversi ke PowerPoint (.pptx)';
+    }
+  });
+
   // 1C: PDF -> HTML
   const p2hState = { filePath: null };
   $('btn-p2h-pick').addEventListener('click', async () => {

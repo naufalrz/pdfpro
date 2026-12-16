@@ -2308,3 +2308,215 @@ select {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== ACROBAT PRO v3.0.0 ADDITIONS ==================== */
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.compare-pane {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compare-pane-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.compare-img-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  min-height: 260px;
+  max-height: 440px;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+}
+
+.compare-img-box img {
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+  border-radius: 3px;
+}
+
+.diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.diff-line {
+  padding: 5px 9px;
+  border-radius: 5px;
+  word-break: break-word;
+}
+
+.diff-line.added {
+  background: var(--success-soft);
+  color: var(--success);
+  border-left: 3px solid var(--success);
+}
+
+.diff-line.removed {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-left: 3px solid var(--danger);
+  text-decoration: line-through;
+}
+
+/* Visual Interactive Stage Overlay (Forms, Crop, Comments, Bookmarks, Measure) */
+.pro-visual-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.pro-visual-stage img.stage-img {
+  display: block;
+  max-width: 100%;
+  max-height: 540px;
+  width: auto;
+  height: auto;
+  background: #fff;
+  box-shadow: var(--shadow-md);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.crop-overlay-rect {
+  position: absolute;
+  border: 2px dashed var(--accent);
+  background: rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.34);
+  pointer-events: none;
+}
+
+.crop-stage-clip {
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.field-pin-box {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  background: rgba(37, 99, 235, 0.14);
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #1e3a8a;
+  padding: 1px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+}
+
+.field-pin-box.new-field {
+  border-color: var(--success);
+  background: rgba(16, 185, 129, 0.18);
+  color: #065f46;
+}
+
+.sticky-pin {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  border: 2px solid #fff;
+}
+
+.link-overlay-box {
+  position: absolute;
+  border: 1.5px dashed #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #1d4ed8;
+  padding: 1px 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.measure-svg-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.hf-zone-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.cert-summary-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--success-border);
+  background: var(--success-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.cert-summary-card.invalid {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.item-mini-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+}
+
+@media (max-width: 1040px) {
+  .compare-grid,
+  .hf-zone-grid {
+    grid-template-columns: 1fr;
+  }
+}
