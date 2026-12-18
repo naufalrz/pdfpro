@@ -1,5 +1,5 @@
 @echo off
-title PDF Unlocker Desktop
+title PDF Studio Pro
 cd /d "%~dp0"
 
 if not exist "node_modules\electron\dist\electron.exe" (

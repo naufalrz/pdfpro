@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node tests/pdf-engine.test.js && node tests/pdf-pro-engine.test.js && node tests/edit-convert.test.js && node tests/reader.test.js && node tests/updater.test.js && node tests/acrobat-v3.test.js",
+    "test": "node tests/run.js",
+    "test:ui": "electron tests/ui/smoke.js && electron tests/ui/safety.js && electron tests/ui/web-page.js",
     "build:installer": "electron-builder --win nsis --publish never",
     "build:portable": "electron-builder --win portable --publish never",
     "build:all": "electron-builder --win nsis portable --publish never",
@@ -26,14 +27,15 @@
     "mupdf"
   ],
   "author": "",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "dependencies": {
+    "@xmldom/xmldom": "^0.8.15",
     "docx": "^9.17.0",
     "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.1",
     "mammoth": "^1.13.1",
-    "mupdf": "^1.25.0",
+    "mupdf": "^1.28.6",
     "node-forge": "^1.4.5",
     "pptxgenjs": "^4.0.1",
     "tesseract.js": "^7.0.0"
@@ -55,10 +57,20 @@
       "assets/**/*",
       "package.json"
     ],
+    "extraFiles": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE.txt"
+      }
+    ],
     "asarUnpack": [
       "node_modules/mupdf/**/*",
       "node_modules/tesseract.js/**/*",
       "node_modules/tesseract.js-core/**/*",
+      "node_modules/bmp-js/**/*",
+      "node_modules/is-url/**/*",
+      "node_modules/regenerator-runtime/**/*",
+      "node_modules/wasm-feature-detect/**/*",
       "assets/tessdata/**/*"
     ],
     "publish": [

@@ -4,10 +4,14 @@ const os = require('node:os');
 const path = require('node:path');
 const JSZip = require('jszip');
 
-const acrobat = require('../src/main/pdf-acrobat-engine');
+const compare = require('../src/main/pdf-compare-engine');
+const forms = require('../src/main/pdf-forms-engine');
+const ocr = require('../src/main/pdf-ocr-engine');
+const production = require('../src/main/pdf-production-engine');
+const stamp = require('../src/main/pdf-stamp-engine');
+const toOffice = require('../src/main/pdf-to-office-engine');
 const review = require('../src/main/pdf-review-engine');
 const digisign = require('../src/main/pdf-digital-sign-engine');
-const convert = require('../src/main/pdf-convert-engine');
 const editEngine = require('../src/main/pdf-editor-engine');
 
 async function getMuPDF() {
@@ -167,7 +171,7 @@ async function runTests() {
 
       let lastPct = 0;
       const ocrOut = path.join(tmpDir, 'scanned_ocr.pdf');
-      const res = await acrobat.runOcrPdf(
+      const res = await ocr.runOcrPdf(
         { filePath: scannedPdf, language: 'ind+eng', dpi: 200, outputPath: ocrOut },
         (p) => { lastPct = p.percent; }
       );
@@ -188,7 +192,7 @@ async function runTests() {
     let formFilledPdf = path.join(tmpDir, 'form_filled.pdf');
     await runCase('2. AcroForm: create Text/Checkbox/Dropdown, inspect, fill, and flatten', async () => {
       const formCreatedPdf = path.join(tmpDir, 'form_created.pdf');
-      const createRes = await acrobat.fillAndCreateFormFields({
+      const createRes = await forms.fillAndCreateFormFields({
         filePath: basePdf,
         newFields: [
           { pageIndex: 0, kind: 'text', name: 'NamaLengkap', value: 'Awal', xNorm: 0.1, yNorm: 0.45, wNorm: 0.4, hNorm: 0.04 },
@@ -201,7 +205,7 @@ async function runTests() {
       assert.equal(createRes.ok, true, createRes.error);
       assert.equal(createRes.createdCount, 3);
 
-      const insp1 = await acrobat.inspectFormFields({ filePath: formCreatedPdf });
+      const insp1 = await forms.inspectFormFields({ filePath: formCreatedPdf });
       assert.equal(insp1.ok, true, insp1.error);
       assert.equal(insp1.fieldCount, 3, `Expected 3 fields, got ${insp1.fieldCount}`);
       const fText = insp1.fields.find((f) => f.name === 'NamaLengkap');
@@ -212,7 +216,7 @@ async function runTests() {
       assert.ok(fDrop && fDrop.kind === 'dropdown' && fDrop.options.includes('Teknologi'));
 
       // Fill values
-      const fillRes = await acrobat.fillAndCreateFormFields({
+      const fillRes = await forms.fillAndCreateFormFields({
         filePath: formCreatedPdf,
         updates: [
           { pageIndex: fText.pageIndex, widgetIndex: fText.widgetIndex, kind: 'text', value: 'Naufal Ramadhan' },
@@ -225,20 +229,20 @@ async function runTests() {
       assert.equal(fillRes.ok, true, fillRes.error);
       assert.equal(fillRes.updatedCount, 3);
 
-      const insp2 = await acrobat.inspectFormFields({ filePath: formFilledPdf });
+      const insp2 = await forms.inspectFormFields({ filePath: formFilledPdf });
       assert.equal(insp2.fields.find((f) => f.name === 'NamaLengkap').value, 'Naufal Ramadhan');
       assert.equal(insp2.fields.find((f) => f.name === 'SetujuSyarat').value, true);
       assert.equal(insp2.fields.find((f) => f.name === 'Divisi').value, 'Teknologi');
 
       // Flatten
       const flatOut = path.join(tmpDir, 'form_flattened.pdf');
-      const flatRes = await acrobat.fillAndCreateFormFields({
+      const flatRes = await forms.fillAndCreateFormFields({
         filePath: formFilledPdf,
         flatten: true,
         outputPath: flatOut,
       });
       assert.equal(flatRes.ok, true, flatRes.error);
-      const insp3 = await acrobat.inspectFormFields({ filePath: flatOut });
+      const insp3 = await forms.inspectFormFields({ filePath: flatOut });
       assert.equal(insp3.fieldCount, 0, 'Flattened form should have 0 interactive widgets');
       const flatText = extractAllText(mupdf, flatOut).join(' ');
       assert.ok(flatText.includes('Naufal Ramadhan'), `Baked text missing: ${flatText}`);
@@ -247,7 +251,7 @@ async function runTests() {
     // 3. Compare 2 PDFs
     await runCase('3. Compare 2 PDFs detects text & visual diffs + exports HTML report', async () => {
       const reportHtml = path.join(tmpDir, 'compare_report.html');
-      const res = await acrobat.comparePdfs({
+      const res = await compare.comparePdfs({
         filePathA: basePdf,
         filePathB: v2Pdf,
         exportReportPath: reportHtml,
@@ -265,7 +269,7 @@ async function runTests() {
       assert.ok(htmlStr.includes('base_2pages.pdf') && htmlStr.includes('base_v2.pdf'));
 
       // Identical self-compare
-      const sameRes = await acrobat.comparePdfs({ filePathA: basePdf, filePathB: basePdf });
+      const sameRes = await compare.comparePdfs({ filePathA: basePdf, filePathB: basePdf });
       assert.equal(sameRes.ok, true);
       assert.equal(sameRes.identical, true);
       assert.equal(sameRes.visualChangedPages, 0);
@@ -274,7 +278,7 @@ async function runTests() {
     // 4. Crop Pages
     await runCase('4. Crop Pages shrinks CropBox/MediaBox accurately (all & odd scope)', async () => {
       const croppedAll = path.join(tmpDir, 'cropped_all.pdf');
-      const res = await acrobat.cropPdfPages({
+      const res = await stamp.cropPdfPages({
         filePath: basePdf,
         cropNorm: { left: 0.1, top: 0.1, right: 0.9, bottom: 0.9 },
         pageScope: 'all',
@@ -291,7 +295,7 @@ async function runTests() {
 
       // Odd pages only
       const croppedOdd = path.join(tmpDir, 'cropped_odd.pdf');
-      const resOdd = await acrobat.cropPdfPages({
+      const resOdd = await stamp.cropPdfPages({
         filePath: basePdf,
         cropNorm: { left: 0.2, top: 0.2, right: 0.8, bottom: 0.8 },
         pageScope: 'odd',
@@ -309,7 +313,7 @@ async function runTests() {
 
     // 5. Header & Footer 6-zone
     await runCase('5. Header & Footer 6-zone expands tokens with TrueType font + preview', async () => {
-      const prev = await acrobat.applyHeaderFooter({
+      const prev = await stamp.applyHeaderFooter({
         filePath: basePdf,
         header: { left: 'RAHASIA', center: '{filename}', right: '{date}' },
         footer: { left: 'PDF Studio Pro', right: 'Hal {page} / {total}' },
@@ -320,7 +324,7 @@ async function runTests() {
       assert.ok(prev.previewDataUrl.startsWith('data:image/png;base64,'));
 
       const hfOut = path.join(tmpDir, 'with_hf.pdf');
-      const res = await acrobat.applyHeaderFooter({
+      const res = await stamp.applyHeaderFooter({
         filePath: basePdf,
         header: { left: 'RAHASIA', center: '{filename}', right: '{date}' },
         footer: { left: 'PDF Studio Pro', right: 'Hal {page} / {total}' },
@@ -379,7 +383,7 @@ async function runTests() {
 
       // Flatten PDF (has BOTH widgets AND sticky note annot)
       const flatAllPdf = path.join(tmpDir, 'flattened_all.pdf');
-      const flatRes = await acrobat.flattenPdf({
+      const flatRes = await forms.flattenPdf({
         filePath: commentedPdf,
         flattenAnnots: true,
         flattenForms: true,
@@ -394,7 +398,7 @@ async function runTests() {
     // 7. PDF -> PowerPoint (.pptx)
     await runCase('7. PDF -> PowerPoint (.pptx) works in both editable and layout modes', async () => {
       const pptxEdit = path.join(tmpDir, 'slides_editable.pptx');
-      const resE = await convert.pdfToPptx({ filePath: basePdf, mode: 'editable', outputPath: pptxEdit });
+      const resE = await toOffice.pdfToPptx({ filePath: basePdf, mode: 'editable', outputPath: pptxEdit });
       assert.equal(resE.ok, true, resE.error);
       assert.equal(resE.slideCount, 2);
       const zipE = await JSZip.loadAsync(fs.readFileSync(pptxEdit));
@@ -404,7 +408,7 @@ async function runTests() {
       assert.ok(slide2Xml.includes('LAMPIRAN DOKUMEN'), 'Editable PPTX slide 2 missing text');
 
       const pptxLayout = path.join(tmpDir, 'slides_layout.pptx');
-      const resL = await convert.pdfToPptx({ filePath: basePdf, mode: 'layout', outputPath: pptxLayout });
+      const resL = await toOffice.pdfToPptx({ filePath: basePdf, mode: 'layout', outputPath: pptxLayout });
       assert.equal(resL.ok, true, resL.error);
       assert.equal(resL.slideCount, 2);
       const zipL = await JSZip.loadAsync(fs.readFileSync(pptxLayout));
@@ -464,7 +468,7 @@ async function runTests() {
       createSamplePdf(mupdf, docB, [{ lines: [{ text: 'BERKAS BUKTI KEDUA', size: 16 }] }]);
 
       const zipOut = path.join(tmpDir, 'bates_bundle.zip');
-      const res = await review.applyBatesNumbering({
+      const res = await stamp.applyBatesNumbering({
         filePaths: [basePdf, docB],
         prefix: 'LEGAL-',
         suffix: '-ID',
@@ -491,7 +495,7 @@ async function runTests() {
 
       // Also folder mode
       const batesDir = path.join(tmpDir, 'bates_folder');
-      const resDir = await review.applyBatesNumbering({
+      const resDir = await stamp.applyBatesNumbering({
         filePaths: [basePdf],
         prefix: 'CASE-',
         startNumber: 10,
@@ -505,23 +509,23 @@ async function runTests() {
 
     // 11. Preflight Audit, Grayscale/CMYK Color Space (with pixel color polarity check!), & PDF/A
     await runCase('11. Preflight, Grayscale/CMYK (non-inverted color check!) & PDF/A Archive', async () => {
-      const pre1 = await acrobat.runPreflightAudit({ filePath: basePdf });
+      const pre1 = await production.runPreflightAudit({ filePath: basePdf });
       assert.equal(pre1.ok, true, pre1.error);
       assert.equal(pre1.checks.length, 6);
       assert.equal(pre1.hasOutputIntent, false);
 
       // Grayscale
       const grayPdf = path.join(tmpDir, 'out_gray.pdf');
-      const gRes = await acrobat.convertColorSpace({ filePath: basePdf, mode: 'grayscale', dpi: 150, outputPath: grayPdf });
+      const gRes = await production.convertColorSpace({ filePath: basePdf, mode: 'grayscale', dpi: 150, outputPath: grayPdf });
       assert.equal(gRes.ok, true, gRes.error);
-      const preGray = await acrobat.runPreflightAudit({ filePath: grayPdf });
+      const preGray = await production.runPreflightAudit({ filePath: grayPdf });
       assert.ok(preGray.colorSpaces.includes('DeviceGray'), `Expected DeviceGray, got ${preGray.colorSpaces}`);
 
       // CMYK + verify colors are NOT inverted!
       const cmykPdf = path.join(tmpDir, 'out_cmyk.pdf');
-      const cRes = await acrobat.convertColorSpace({ filePath: basePdf, mode: 'cmyk', dpi: 150, outputPath: cmykPdf });
+      const cRes = await production.convertColorSpace({ filePath: basePdf, mode: 'cmyk', dpi: 150, outputPath: cmykPdf });
       assert.equal(cRes.ok, true, cRes.error);
-      const preCmyk = await acrobat.runPreflightAudit({ filePath: cmykPdf });
+      const preCmyk = await production.runPreflightAudit({ filePath: cmykPdf });
       assert.ok(preCmyk.colorSpaces.includes('DeviceCMYK'), `Expected DeviceCMYK, got ${preCmyk.colorSpaces}`);
 
       // Render CMYK PDF back to RGB and inspect background (should be WHITE!) & red box (should be RED!)
@@ -544,10 +548,10 @@ async function runTests() {
 
       // PDF/A-2b Archive
       const pdfaOut = path.join(tmpDir, 'archive_pdfa2b.pdf');
-      const aRes = await acrobat.convertToPdfA({ filePath: formFilledPdf, conformance: '2b', outputPath: pdfaOut });
+      const aRes = await production.convertToPdfA({ filePath: formFilledPdf, conformance: '2b', outputPath: pdfaOut });
       assert.equal(aRes.ok, true, aRes.error);
       assert.equal(aRes.standard, 'PDF/A-2b');
-      const preA = await acrobat.runPreflightAudit({ filePath: pdfaOut });
+      const preA = await production.runPreflightAudit({ filePath: pdfaOut });
       assert.equal(preA.hasOutputIntent, true, 'PDF/A must have OutputIntent');
       assert.equal(preA.hasMetadataStream, true, 'PDF/A must have XMP Metadata');
       assert.equal(preA.hasJavaScript, false);
@@ -598,13 +602,14 @@ async function runTests() {
       const reopened = mupdf.Document.openDocument(fs.readFileSync(signedPdf), 'application/pdf').asPDF();
       assert.equal(reopened.countPages(), 2);
       const p0 = reopened.loadPage(0);
+      // Stempel digambar di kolom tanda tangan, bukan ditulis ke isi halaman, supaya isi dokumen aslinya tidak berubah.
+      const signedText = p0.toDisplayList(true).toStructuredText('preserve-whitespace').asText();
       const pix = p0.toPixmap(mupdf.Matrix.scale(1, 1), mupdf.ColorSpace.DeviceRGB, false, true);
       assert.ok(pix.asPNG().length > 1000);
       pix.destroy();
       p0.destroy();
       reopened.destroy();
 
-      const signedText = extractAllText(mupdf, signedPdf)[0];
       assert.ok(signedText.includes('DITANDATANGANI SECARA DIGITAL') && signedText.includes('Naufal Ramadhan'),
         `Visible digital seal missing: ${signedText}`);
 

@@ -5,8 +5,9 @@ const path = require('node:path');
 const mammoth = require('mammoth');
 const ExcelJS = require('exceljs');
 const editorEngine = require('../src/main/pdf-editor-engine');
-const convertEngine = require('../src/main/pdf-convert-engine');
-const proEngine = require('../src/main/pdf-pro-engine');
+const fromOffice = require('../src/main/office-to-pdf-engine');
+const optimize = require('../src/main/pdf-optimize-engine');
+const toOffice = require('../src/main/pdf-to-office-engine');
 
 async function makeTabularPdf(mupdf) {
   const doc = new mupdf.PDFDocument();
@@ -62,7 +63,7 @@ async function runTests() {
     // 1. PDF -> Word (.docx) Editable
     await test('1. Konversi PDF -> Word (.docx) Mode Editable & baca balik isi DOCX', async () => {
       const outDocx = path.join(tmpDir, 'laporan.docx');
-      const res = await convertEngine.pdfToWord({ filePath: samplePdf, mode: 'editable', outputPath: outDocx });
+      const res = await toOffice.pdfToWord({ filePath: samplePdf, mode: 'editable', outputPath: outDocx });
       assert.equal(res.ok, true);
       assert.ok(fs.existsSync(res.outputPath));
       const parsed = await mammoth.extractRawText({ path: res.outputPath });
@@ -73,7 +74,7 @@ async function runTests() {
     // 2. PDF -> Word (.docx) Layout-Preserved
     await test('2. Konversi PDF -> Word (.docx) Mode Tata Letak Presisi', async () => {
       const outDocx = path.join(tmpDir, 'laporan-layout.docx');
-      const res = await convertEngine.pdfToWord({ filePath: samplePdf, mode: 'layout', outputPath: outDocx });
+      const res = await toOffice.pdfToWord({ filePath: samplePdf, mode: 'layout', outputPath: outDocx });
       assert.equal(res.ok, true);
       assert.ok(res.outputSize > 5000);
     });
@@ -81,7 +82,7 @@ async function runTests() {
     // 3. PDF -> Excel (.xlsx)
     await test('3. Konversi PDF -> Excel (.xlsx) dengan deteksi baris, kolom, & angka otomatis', async () => {
       const outXlsx = path.join(tmpDir, 'laporan.xlsx');
-      const res = await convertEngine.pdfToExcel({ filePath: samplePdf, outputPath: outXlsx });
+      const res = await toOffice.pdfToExcel({ filePath: samplePdf, outputPath: outXlsx });
       assert.equal(res.ok, true);
       assert.ok(res.totalRows >= 4);
 
@@ -98,7 +99,7 @@ async function runTests() {
     // 4. PDF -> HTML (.html)
     await test('4. Konversi PDF -> HTML (.html) mandiri', async () => {
       const outHtml = path.join(tmpDir, 'laporan.html');
-      const res = await convertEngine.pdfToHtml({ filePath: samplePdf, outputPath: outHtml });
+      const res = await toOffice.pdfToHtml({ filePath: samplePdf, outputPath: outHtml });
       assert.equal(res.ok, true);
       const html = fs.readFileSync(res.outputPath, 'utf8');
       assert.match(html, /<!DOCTYPE html>/i);
@@ -107,9 +108,9 @@ async function runTests() {
 
     // 5. Word (.docx) & Excel (.xlsx) -> HTML pipeline check
     await test('5. Parser Word (.docx) & Excel (.xlsx) siap cetak ke PDF', async () => {
-      const docxRes = await convertEngine.buildHtmlFromOfficeFile(path.join(tmpDir, 'laporan.docx'));
+      const docxRes = await fromOffice.buildHtmlFromOfficeFile(path.join(tmpDir, 'laporan.docx'));
       assert.match(docxRes.html, /Laporan Penjualan/);
-      const xlsxRes = await convertEngine.buildHtmlFromOfficeFile(path.join(tmpDir, 'laporan.xlsx'));
+      const xlsxRes = await fromOffice.buildHtmlFromOfficeFile(path.join(tmpDir, 'laporan.xlsx'));
       assert.match(xlsxRes.html, /<table>/i);
       assert.match(xlsxRes.html, /Laptop Pro/);
     });
@@ -140,7 +141,7 @@ async function runTests() {
       assert.equal(res.ok, true);
       assert.equal(res.editCount, 10);
       assert.ok(res.previewDataUrl.startsWith('data:image/png;base64,'));
-      const textAfter = await proEngine.extractText({ filePath: res.outputPath, includePageHeaders: false });
+      const textAfter = await optimize.extractText({ filePath: res.outputPath, includePageHeaders: false });
       assert.match(textAfter.text, /Catatan Revisi Final/);
       assert.match(textAfter.text, /DISETUJUI/);
     });
@@ -156,7 +157,7 @@ async function runTests() {
       });
       assert.equal(res.ok, true);
       assert.equal(res.totalReplaced, 1);
-      const after = await proEngine.extractText({ filePath: res.outputPath, includePageHeaders: false });
+      const after = await optimize.extractText({ filePath: res.outputPath, includePageHeaders: false });
       assert.doesNotMatch(after.text, /Tahun 2025/);
       assert.match(after.text, /Tahun 2026/);
     });
@@ -227,7 +228,7 @@ async function runTests() {
       });
 
       assert.equal(res.ok, true);
-      const after = await proEngine.extractText({ filePath: res.outputPath, includePageHeaders: false });
+      const after = await optimize.extractText({ filePath: res.outputPath, includePageHeaders: false });
       assert.doesNotMatch(after.text, /Laporan Penjualan Tahun 2025/);
       assert.match(after.text, /Laporan Keuangan Q4 2026/);
       assert.doesNotMatch(after.text, /Monitor 4K/);
@@ -354,7 +355,7 @@ async function runTests() {
         // Subsetting keeps 4 TrueType fonts compact (< 450 KB instead of 4+ MB)
         assert.ok(saveRes.outputSize < 500 * 1024, `PDF subsetted harus ringkas (${saveRes.outputSize} bytes)`);
 
-        const textAfter = await proEngine.extractText({ filePath: outPdf, includePageHeaders: false });
+        const textAfter = await optimize.extractText({ filePath: outPdf, includePageHeaders: false });
         for (const item of tryFaces) {
           assert.doesNotMatch(textAfter.text, new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
           assert.match(textAfter.text, new RegExp(item.newText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -396,7 +397,7 @@ async function runTests() {
         });
         assert.equal(inPlaceRes.ok, true);
         assert.equal(inPlaceRes.outputPath, inPlacePdf);
-        const textInPlace = await proEngine.extractText({ filePath: inPlacePdf, includePageHeaders: false });
+        const textInPlace = await optimize.extractText({ filePath: inPlacePdf, includePageHeaders: false });
         assert.doesNotMatch(textInPlace.text, /INV-2026-999/);
         assert.match(textInPlace.text, /INV-2026-FINAL/);
       } finally {

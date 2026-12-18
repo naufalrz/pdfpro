@@ -1,1153 +1,1263 @@
+// ============================================================================
+// PEMBACA — tab dokumen, toolbar, dan perintah dokumen.
+//
+// Setiap tab memegang satu sesi di mesin pembaca (dokumen terbuka di memori) dan satu
+// DocView. Modul lain (teks, komentar, formulir, panel) menempel lewat `S.reader.on(...)`
+// dan mengubah dokumen hanya lewat `S.reader.change(...)`.
+// ============================================================================
 (() => {
   'use strict';
+  const S = window.pdfStudio;
+  const api = window.pdfApi;
+  const { switchView, showToast, pushHistory } = S;
+  const { el, icon, iconButton, menu, dialog, confirm, debounce, clamp, baseName, stem, dirName, formatDate } = S.ui;
 
-  const $ = (id) => document.getElementById(id);
-  const { switchView, showToast, pushHistory, escapeHtml, formatBytes, runVerification, addPdfPaths } = window.pdfStudio;
-
-  const reader = {
-    tabs: [], // { id, filePath, fileName, password, docInfo, pageIndex, zoom, rotation, thumbs, searchQuery, matches, matchCursor }
-    activeTabId: null,
-    sideMode: 'thumbs', // 'thumbs' | 'outline'
-    sideCollapsed: false,
+  const PREFS = {
+    zoomMode: 'width',
+    columns: 1,
+    scrolling: true,
+    cover: true,
+    panel: 'pages',
+    panelOpen: true,
+    panelWidth: 232,
+    night: false,
+    commentBar: false,
+    highlightFields: true,
   };
 
-  function getActiveTab() {
-    return reader.tabs.find((t) => t.id === reader.activeTabId) || null;
-  }
+  const R = {
+    tabs: [],
+    active: null,
+    tool: 'select',
+    tools: {},
+    prefs: { ...PREFS },
+    author: '',
+    listeners: {},
+  };
+  S.reader = R;
+  let nextTab = 1;
 
-  function updateTabBadge() {
-    $('nav-reader-count').textContent = String(reader.tabs.length);
-  }
+  R.on = (name, fn) => {
+    (R.listeners[name] ||= []).push(fn);
+  };
+  R.emit = (name, ...args) => {
+    for (const fn of R.listeners[name] || []) fn(...args);
+  };
 
-  function renderTabs() {
-    updateTabBadge();
-    const bar = $('reader-tabbar');
-    const tabsHtml = reader.tabs
-      .map(
-        (t) => `
-      <div class="reader-tab ${t.id === reader.activeTabId ? 'active' : ''}" data-rd-tab="${t.id}" title="${escapeHtml(t.filePath)}">
-        <span style="font-size:11px;">${t.docInfo?.needsPassword ? '&#128274;' : '&#128196;'}</span>
-        <span class="reader-tab-title">${escapeHtml(t.fileName)}</span>
-        <button class="reader-tab-close" data-rd-close="${t.id}" type="button" title="Tutup tab">&times;</button>
-      </div>`
-      )
-      .join('');
+  const savePrefs = debounce(() => api.setSettings({ reader: R.prefs, authorName: R.author }), 300);
+  R.setPref = (patch) => {
+    Object.assign(R.prefs, patch);
+    savePrefs();
+  };
+  R.setAuthor = (name) => {
+    R.author = name;
+    savePrefs();
+  };
 
-    bar.innerHTML = `${tabsHtml}<button class="btn btn-sm btn-ghost" id="btn-reader-new-tab" type="button" title="Buka PDF di tab baru (Ctrl+O)">+ Buka PDF</button>`;
-    $('btn-reader-new-tab').addEventListener('click', pickAndOpenInReader);
-  }
+  // ---------------------------------------------------------------------------
+  // Kerangka tampilan
+  // ---------------------------------------------------------------------------
+  const dom = {
+    tabs: el('div.rd-tabs', { role: 'tablist', 'aria-label': 'Dokumen terbuka' }),
+    bar: el('div.rd-bar', { role: 'toolbar', 'aria-label': 'Alat pembaca' }),
+    bar2: el('div.rd-bar2', { role: 'toolbar', 'aria-label': 'Alat komentar', hidden: true }),
+    notices: el('div.rd-notices', { 'aria-live': 'polite' }),
+    side: el('aside.rd-side'),
+    host: el('div.rd-host'),
+    hint: el('div.rd-hint', { hidden: true }),
+  };
+  R.dom = dom;
+  const view = document.getElementById('view-reader');
+  view.replaceChildren(el('div.rd', {}, dom.tabs, dom.bar, dom.bar2, dom.notices, el('div.rd-main', {}, dom.side, dom.host, dom.hint)));
 
-  function syncReaderToolbar() {
-    const tab = getActiveTab();
-    const readable = Boolean(tab && tab.docInfo?.ok && !tab.docInfo.needsPassword);
-    const total = readable ? tab.docInfo.pageCount : 0;
+  R.isVisible = () => view.classList.contains('active');
+  const current = () => (R.active && R.active.state === 'open' ? R.active : null);
+  R.current = current;
 
-    $('btn-rd-prev').disabled = !readable || tab.pageIndex <= 0;
-    $('btn-rd-next').disabled = !readable || tab.pageIndex >= total - 1;
-    $('rd-page-input').disabled = !readable;
-    $('rd-page-input').value = readable ? String(tab.pageIndex + 1) : '1';
-    $('rd-page-input').max = String(Math.max(1, total));
-    $('rd-page-total').textContent = readable ? `/ ${total}` : '/ -';
+  // ---------------------------------------------------------------------------
+  // Panggilan sesi
+  // ---------------------------------------------------------------------------
+  /** Panggil mesin untuk sebuah tab. Bila mesin sempat mati, sesi dibuka ulang (beserta perubahannya) lalu dicoba lagi. */
+  R.call = async (tab, fn, payload = {}) => {
+    const res = await api[fn]({ ...payload, sessionId: tab.sessionId });
+    if (res?.code !== 'SESSION_LOST' && res?.code !== 'ENGINE_STOPPED') return res;
+    if (!(await reviveSession(tab))) return res;
+    return api[fn]({ ...payload, sessionId: tab.sessionId });
+  };
 
-    $('btn-rd-zoom-out').disabled = !readable;
-    $('btn-rd-zoom-in').disabled = !readable;
-    $('rd-zoom-label').textContent = readable ? `${Math.round(tab.zoom * 100)}%` : '100%';
-    $('btn-rd-rotate').disabled = !readable;
-    $('btn-rd-find').disabled = !readable;
-    if ($('btn-rd-save-as')) $('btn-rd-save-as').disabled = !tab;
-    $('btn-rd-print').disabled = !readable;
-    $('btn-rd-to-edit').disabled = !readable;
-    $('btn-rd-to-sign').disabled = !readable;
-    $('btn-rd-props').disabled = !tab;
-
-    const showUnlock = Boolean(tab && tab.docInfo?.isEncrypted);
-    $('btn-rd-to-unlock').classList.toggle('hidden', !showUnlock);
-
-    if (tab && tab.fileName) {
-      document.title = `${tab.fileName} — PDF Studio Pro`;
-    } else {
-      document.title = 'PDF Studio Pro';
-    }
-  }
-
-  function renderOutlineList(tab) {
-    const list = $('rd-outline-list');
-    const items = tab?.docInfo?.outline || [];
-    if (!tab || items.length === 0) {
-      list.innerHTML = `<div style="padding:14px; font-size:12px; color:var(--text-muted); text-align:center;">Dokumen ini tidak memiliki Daftar Isi / Bookmark.</div>`;
-      return;
-    }
-
-    function walk(nodes, depth = 0) {
-      return nodes
-        .map((n) => {
-          const pad = 8 + depth * 14;
-          const self = `<button class="bookmark-btn" data-rd-goto="${n.page}" style="padding-left:${pad}px;" title="${escapeHtml(n.title)}">${escapeHtml(n.title)}</button>`;
-          const children = n.down?.length ? walk(n.down, depth + 1) : '';
-          return self + children;
-        })
-        .join('');
-    }
-    list.innerHTML = walk(items, 0);
-  }
-
-  function renderThumbsList(tab) {
-    const list = $('rd-thumbs-list');
-    if (!tab || tab.docInfo?.needsPassword) {
-      list.innerHTML = `<div style="padding:14px; font-size:12px; color:var(--text-muted); text-align:center;">Belum ada halaman ditampilkan.</div>`;
-      return;
-    }
-    if (!tab.thumbs) {
-      list.innerHTML = `<div style="padding:18px; text-align:center; color:var(--text-muted);"><span class="spinner"></span></div>`;
-      return;
-    }
-    list.innerHTML = tab.thumbs
-      .map(
-        (th) => `
-      <div class="reader-thumb-item ${th.sourceIndex === tab.pageIndex ? 'active' : ''}" data-rd-goto="${th.sourceIndex}">
-        <img src="${th.dataUrl}" alt="Hal ${th.pageNumber}" />
-        <span class="meta-mono" style="font-size:11px; color:var(--text-secondary);">Halaman ${th.pageNumber}</span>
-      </div>`
-      )
-      .join('');
-  }
-
-  async function renderActivePage() {
-    const tab = getActiveTab();
-    const viewport = $('rd-viewport');
-    syncReaderToolbar();
-
-    if (!tab) {
-      viewport.innerHTML = `
-        <div class="empty-state" style="max-width:480px; margin-top:60px;">
-          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
-          <div style="font-weight:700; font-size:15px; color:var(--text-primary);">Pembaca PDF Multi-Tab</div>
-          <div style="font-size:12.5px;">Klik <strong>+ Buka PDF</strong> (atau tekan <code>Ctrl+O</code>) maupun tarik file PDF ke jendela ini.</div>
-          <button class="btn btn-primary btn-sm" id="btn-rd-empty-open" type="button" style="margin-top:8px;">Buka File PDF</button>
-        </div>`;
-      $('btn-rd-empty-open')?.addEventListener('click', pickAndOpenInReader);
-      renderThumbsList(null);
-      renderOutlineList(null);
-      return;
-    }
-
-    if (tab.docInfo?.needsPassword) {
-      viewport.innerHTML = `
-        <div class="card form-stack" style="max-width:420px; width:100%; margin-top:70px; padding:22px;">
-          <div style="font-weight:800; font-size:16px;">Dokumen Dilindungi Password</div>
-          <div style="font-size:13px; color:var(--text-secondary);">Masukkan password untuk membuka <strong>${escapeHtml(tab.fileName)}</strong> (${escapeHtml(tab.docInfo.encryptionMethod || 'Terenkripsi')}).</div>
-          <input type="password" id="rd-unlock-pw" class="input" placeholder="Masukkan password PDF..." autocomplete="off" />
-          ${tab.docInfo.wrongPassword ? `<div class="file-message error">Password salah. Periksa kembali huruf besar/kecil.</div>` : ''}
-          <div style="display:flex; justify-content:flex-end; gap:8px;">
-            <button class="btn btn-sm" id="btn-rd-pw-strip" type="button">Hapus Password Permanen</button>
-            <button class="btn btn-primary btn-sm" id="btn-rd-pw-open" type="button">Buka Dokumen</button>
-          </div>
-        </div>`;
-      const input = $('rd-unlock-pw');
-      input?.focus();
-      const submitPw = async () => {
-        tab.password = input.value;
-        const reloaded = await window.pdfApi.readerLoad({ filePath: tab.filePath, password: tab.password });
-        tab.docInfo = reloaded;
-        renderTabs();
-        if (!reloaded.needsPassword) {
-          loadThumbsForTab(tab);
-          renderOutlineList(tab);
+  function reviveSession(tab) {
+    tab.reviving ||= (async () => {
+      try {
+        const { items = [] } = await api.sessionRecoveryList();
+        const saved = items.find((i) => i.id === tab.info?.recoveryId);
+        const info = await api.sessionOpen({ filePath: tab.filePath, password: tab.password, recoverId: saved?.id || null });
+        if (!info.ok) {
+          stopTab(tab, info);
+          return false;
         }
-        await renderActivePage();
-      };
-      $('btn-rd-pw-open')?.addEventListener('click', submitPw);
-      input?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') submitPw();
-      });
-      $('btn-rd-pw-strip')?.addEventListener('click', async () => {
-        switchView('unlock');
-        await addPdfPaths([tab.filePath]);
-      });
-      renderThumbsList(tab);
-      renderOutlineList(tab);
-      return;
-    }
-
-    viewport.innerHTML = `<div style="padding:80px; color:var(--text-muted);"><span class="spinner"></span> Merender halaman ${tab.pageIndex + 1}...</div>`;
-
-    const res = await window.pdfApi.readerRenderPage({
-      filePath: tab.filePath,
-      password: tab.password,
-      pageIndex: tab.pageIndex,
-      scale: 1.35 * tab.zoom,
-      rotation: tab.rotation,
-    });
-
-    if (!res.ok) {
-      viewport.innerHTML = `<div class="file-message error" style="margin-top:40px;">${escapeHtml(res.error || 'Gagal merender halaman.')}</div>`;
-      return;
-    }
-
-    // Highlight search matches on current page (when rotation === 0)
-    let hlHtml = '';
-    if (tab.rotation === 0 && tab.matches?.length > 0) {
-      tab.matches.forEach((m, idx) => {
-        if (m.pageIndex !== tab.pageIndex) return;
-        const isCurrent = idx === tab.matchCursor;
-        for (const r of m.rects) {
-          hlHtml += `<div class="search-hl-box ${isCurrent ? 'current' : ''}" style="left:${r.xNorm * 100}%; top:${r.yNorm * 100}%; width:${r.wNorm * 100}%; height:${r.hNorm * 100}%;"></div>`;
-        }
-      });
-    }
-
-    viewport.innerHTML = `
-      <div class="reader-page-wrap">
-        <img src="${res.dataUrl}" alt="Halaman ${tab.pageIndex + 1}" />
-        ${hlHtml}
-      </div>`;
-
-    renderThumbsList(tab);
-    renderOutlineList(tab);
-    syncReaderToolbar();
-  }
-
-  async function loadThumbsForTab(tab) {
-    if (!tab || tab.thumbs || tab.docInfo?.needsPassword) return;
-    const res = await window.pdfApi.getPageThumbnails({
-      filePath: tab.filePath,
-      password: tab.password,
-      thumbMaxEdge: 150,
-    });
-    if (res.ok) {
-      tab.thumbs = res.pages;
-      if (getActiveTab()?.id === tab.id) {
-        renderThumbsList(tab);
+        const unsaved = tab.info?.dirty;
+        adopt(tab, info);
+        const problems = info.warnings || [];
+        const outcome = saved ? !problems.length && `${saved.changes} perubahan di "${tab.fileName}" dipulihkan.` : unsaved && `Perubahan yang belum disimpan di "${tab.fileName}" tidak bisa dipulihkan.`;
+        showToast(['Mesin PDF dimulai ulang.', outcome, ...problems].filter(Boolean).join(' '), 'warning');
+        return true;
+      } finally {
+        tab.reviving = null;
       }
-    }
+    })();
+    return tab.reviving;
   }
 
-  async function openPdfInReader(filePath) {
-    if (!filePath) return;
-    switchView('reader');
-
-    const existing = reader.tabs.find((t) => t.filePath.toLowerCase() === filePath.toLowerCase());
-    if (existing) {
-      reader.activeTabId = existing.id;
-      renderTabs();
-      await renderActivePage();
-      return;
+  /** Pasang informasi sesi baru ke tab dan gambar ulang semuanya. */
+  function adopt(tab, info) {
+    tab.sessionId = info.sessionId;
+    tab.info = info;
+    tab.filePath = info.filePath;
+    tab.fileName = info.fileName;
+    tab.state = 'open';
+    tab.diskNotice = false;
+    tab.text.clear();
+    tab.objects.clear();
+    tab.view.minRevision = 0;
+    const samePages = tab.view.pages.length === info.pages.length;
+    if (samePages) {
+      tab.view.pages = info.pages;
+      tab.view.refresh('all', 0);
+      tab.view.relayout();
+      for (const page of tab.view.mounted.values()) R.loadObjects(tab, page.index);
+    } else {
+      tab.view.setPages(info.pages);
     }
+    R.emit('document', tab);
+    syncTab(tab);
+  }
 
-    const docInfo = await window.pdfApi.readerLoad({ filePath, password: '' });
-    if (!docInfo.ok) {
-      showToast(docInfo.error || 'Gagal membuka file PDF.', 'error');
-      return;
+  /** Jalankan perubahan dokumen. Mengembalikan jawaban mesin; kesalahan sudah ditampilkan. */
+  R.change = (tab, fn, payload, options) => {
+    const work = sendChange(tab, fn, payload, options).finally(() => tab.changes.delete(work));
+    tab.changes.add(work);
+    return work;
+  };
+
+  /** Selesaikan ketikan yang masih terbuka dan tunggu perubahan yang sedang dikirim; baru sesudah itu `tab.info.dirty` bisa dipercaya. */
+  R.settle = async (tab) => {
+    await R.commitPending?.(tab);
+    while (tab?.changes.size) await Promise.allSettled(tab.changes);
+  };
+
+  async function sendChange(tab, fn, payload, { quiet = false } = {}) {
+    const res = await R.call(tab, fn, payload);
+    if (!res.ok) {
+      // Tidak ada yang perlu dikerjakan bukan kesalahan, hanya kabar.
+      if (!quiet) showToast(res.error || 'Perubahan gagal disimpan ke dokumen.', String(res.code).startsWith('NOTHING') ? 'info' : 'error');
+      return res;
     }
+    R.applyChange(tab, res);
+    if (res.warnings?.length && !quiet) showToast(res.warnings.join(' '), 'warning');
+    return res;
+  }
 
-    const newTab = {
-      id: `rd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  R.applyChange = (tab, res) => {
+    const { dirty, canUndo, canRedo, undoLabel, redoLabel, revision } = res;
+    Object.assign(tab.info, { dirty, canUndo, canRedo, undoLabel, redoLabel, revision });
+    for (const key of ['layers', 'outline', 'attachments']) if (res[key]) tab.info[key] = res[key];
+    const affected = res.affectedPages || [];
+    if (res.structure) {
+      const resized = JSON.stringify(res.pages.map((p) => [p.width, p.height])) !== JSON.stringify(tab.info.pages.map((p) => [p.width, p.height]));
+      const { pages, pageCount, hasForm, hasSignatures, unsignedFields, fieldPages } = res;
+      Object.assign(tab.info, { pages, pageCount, hasForm, hasSignatures, unsignedFields, fieldPages });
+      tab.text.clear();
+      tab.objects.clear();
+      tab.view.minRevision = revision;
+      if (resized) tab.view.setPages(res.pages);
+      else tab.view.pages = res.pages;
+    }
+    const hit = affected === 'all' ? [...tab.objects.keys()] : affected;
+    for (const i of hit) tab.objects.delete(i);
+    tab.view.refresh(affected, revision);
+    for (const page of tab.view.mounted.values()) if (affected === 'all' || affected.includes(page.index)) R.loadObjects(tab, page.index);
+    R.emit('change', tab, { affected, structure: Boolean(res.structure), outline: Boolean(res.outline), attachments: Boolean(res.attachments) });
+    if (res.structure && tab === current()) R.renderNotices();
+    syncTab(tab);
+  };
+
+  /** Teks halaman (baris & kata) dengan cache per tab. */
+  R.text = (tab, i) => {
+    let entry = tab.text.get(i);
+    if (!entry) {
+      entry = { lines: null };
+      entry.promise = R.call(tab, 'sessionTextLayer', { pageIndex: i }).then((res) => {
+        entry.lines = res.ok ? res.lines : [];
+        return entry.lines;
+      });
+      tab.text.set(i, entry);
+    }
+    return entry.promise;
+  };
+  R.textNow = (tab, i) => tab.text.get(i)?.lines || null;
+
+  /** Tautan, komentar, dan kolom formulir di halaman. */
+  R.loadObjects = async (tab, i) => {
+    let entry = tab.objects.get(i);
+    if (!entry) {
+      entry = { data: null };
+      entry.promise = R.call(tab, 'sessionPageObjects', { pageIndex: i }).then((res) => {
+        entry.data = res.ok ? res : { links: [], annotations: [], widgets: [] };
+        return entry.data;
+      });
+      tab.objects.set(i, entry);
+    }
+    const data = await entry.promise;
+    const page = tab.view.mounted.get(i);
+    if (page && tab.objects.get(i) === entry) R.emit('objects', tab, page, data);
+    return data;
+  };
+  R.objectsNow = (tab, i) => tab.objects.get(i)?.data || null;
+
+  // ---------------------------------------------------------------------------
+  // Tab
+  // ---------------------------------------------------------------------------
+  function createTab(filePath) {
+    const tab = {
+      id: `rd${nextTab++}`,
       filePath,
-      fileName: docInfo.fileName,
+      fileName: baseName(filePath),
       password: '',
-      docInfo,
-      pageIndex: 0,
-      zoom: 1.0,
-      rotation: 0,
-      thumbs: null,
-      searchQuery: '',
-      matches: [],
-      matchCursor: -1,
+      state: 'asleep', // 'asleep' | 'opening' | 'locked' | 'open' | 'failed'
+      sessionId: null,
+      info: null,
+      changes: new Set(),
+      text: new Map(),
+      objects: new Map(),
+      trail: [],
+      trailAt: -1,
     };
-
-    reader.tabs.push(newTab);
-    reader.activeTabId = newTab.id;
-    renderTabs();
-    await renderActivePage();
-    if (!docInfo.needsPassword) {
-      loadThumbsForTab(newTab);
-    }
+    tab.view = new S.DocView({ render: (request) => R.call(tab, 'sessionRender', request) });
+    tab.view.zoomMode = R.prefs.zoomMode === 'custom' ? 'width' : R.prefs.zoomMode;
+    Object.assign(tab.view, { columns: R.prefs.columns, scrolling: R.prefs.scrolling, cover: R.prefs.cover });
+    tab.view.root.hidden = true;
+    dom.host.append(tab.view.root);
+    tab.view
+      .on('mount', (page) => {
+        R.emit('mount', tab, page);
+        R.loadObjects(tab, page.index);
+      })
+      .on('unmount', (page) => R.emit('unmount', tab, page))
+      .on('place', (page) => R.emit('place', tab, page))
+      .on('painted', (page) => {
+        R.emit('painted', tab, page);
+        if (tab === R.active) R.text(tab, page.index).then(() => R.emit('text', tab, page.index));
+      })
+      .on('page', () => {
+        syncBar();
+        R.emit('page', tab);
+        rememberReading();
+      })
+      .on('zoom', syncBar)
+      .on('layout', syncBar)
+      .on('scroll', () => R.emit('scroll', tab));
+    bindPointer(tab);
+    R.tabs.push(tab);
+    return tab;
   }
 
-  async function pickAndOpenInReader() {
-    const files = await window.pdfApi.pickPdfFiles();
-    for (const f of files) {
-      await openPdfInReader(f);
+  const findTab = (filePath) => R.tabs.find((t) => t.filePath.toLowerCase() === String(filePath).toLowerCase());
+
+  /** Buka file di tab baru, atau pindah ke tabnya bila sudah terbuka. */
+  R.open = async (filePath, { password = '', page = null, activate = true, recoverId = null } = {}) => {
+    if (!filePath) return null;
+    let tab = findTab(filePath);
+    if (tab && !recoverId) {
+      if (activate) await R.activate(tab);
+      if (page !== null && tab.state === 'open') tab.view.goTo(page);
+      return tab;
     }
-  }
-
-  function closeTab(tabId) {
-    const idx = reader.tabs.findIndex((t) => t.id === tabId);
-    if (idx === -1) return;
-    reader.tabs.splice(idx, 1);
-    if (reader.activeTabId === tabId) {
-      reader.activeTabId = reader.tabs[Math.min(idx, reader.tabs.length - 1)]?.id || null;
-    }
-    renderTabs();
-    renderActivePage();
-  }
-
-  // Search inside Reader
-  async function runReaderSearch() {
-    const tab = getActiveTab();
-    if (!tab || tab.docInfo?.needsPassword) return;
-    const query = $('rd-find-input').value.trim();
-    tab.searchQuery = query;
-    if (!query) {
-      tab.matches = [];
-      tab.matchCursor = -1;
-      $('rd-find-status').textContent = '';
-      $('btn-rd-find-prev').disabled = true;
-      $('btn-rd-find-next').disabled = true;
-      await renderActivePage();
-      return;
-    }
-
-    const res = await window.pdfApi.readerSearch({
-      filePath: tab.filePath,
-      password: tab.password,
-      query,
-    });
-    if (!res.ok) {
-      showToast(res.error || 'Gagal mencari teks.', 'error');
-      return;
-    }
-
-    tab.matches = res.matches || [];
-    tab.matchCursor = tab.matches.length > 0 ? 0 : -1;
-    $('btn-rd-find-prev').disabled = tab.matches.length === 0;
-    $('btn-rd-find-next').disabled = tab.matches.length === 0;
-
-    if (tab.matches.length === 0) {
-      $('rd-find-status').textContent = '0 hasil';
+    tab ||= createTab(filePath);
+    tab.password = password;
+    tab.startPage = page;
+    // Dititipkan di tab: menampilkan pembaca saja sudah bisa memulai pembukaan dokumen ini, lebih dulu dari baris berikut.
+    tab.recoverId = recoverId;
+    if (activate) {
+      await R.activate(tab);
     } else {
-      $('rd-find-status').textContent = `1 / ${tab.matches.length}`;
-      tab.pageIndex = tab.matches[0].pageIndex;
+      renderTabs();
     }
-    await renderActivePage();
-  }
-
-  async function stepReaderMatch(delta) {
-    const tab = getActiveTab();
-    if (!tab || !tab.matches?.length) return;
-    tab.matchCursor = (tab.matchCursor + delta + tab.matches.length) % tab.matches.length;
-    $('rd-find-status').textContent = `${tab.matchCursor + 1} / ${tab.matches.length}`;
-    tab.pageIndex = tab.matches[tab.matchCursor].pageIndex;
-    await renderActivePage();
-  }
-
-  // ==================== PRO PRINT PREVIEW & PRINTER DIALOG (CTRL+P) ====================
-  const printCtx = {
-    source: 'reader', // 'reader' | 'editor'
-    filePath: null,
-    fileName: '',
-    password: '',
-    pageCount: 1,
-    currentPage: 1,
-    previewPageIdx: 0,
-    edits: [],
-    printers: [],
-    printing: false,
+    return R.tabs.includes(tab) ? tab : null;
   };
 
-  async function renderPrintModalPreview() {
-    if (!printCtx.filePath) return;
-    $('prn-page-indicator').textContent = `Hal ${printCtx.previewPageIdx + 1} / ${printCtx.pageCount}`;
-    $('btn-prn-prev').disabled = printCtx.previewPageIdx <= 0;
-    $('btn-prn-next').disabled = printCtx.previewPageIdx >= printCtx.pageCount - 1;
-    const res = await window.pdfApi.readerRenderPage({
-      filePath: printCtx.filePath,
-      password: printCtx.password,
-      pageIndex: printCtx.previewPageIdx,
-      scale: 0.9,
-      rotation: 0,
-    });
-    if (res?.ok && res.dataUrl) {
-      const img = $('prn-preview-img');
-      img.src = res.dataUrl;
-      img.classList.toggle('grayscale', $('prn-color').value === 'gray');
-    }
+  /** Semua yang menunggu dokumen yang sama berbagi satu proses buka, jadi `await R.open()` selalu selesai setelah dokumennya siap. */
+  function loadTab(tab) {
+    tab.loading ||= readTab(tab).finally(() => (tab.loading = null));
+    return tab.loading;
   }
 
-  function updateSelectedPrinterWarning() {
-    const selName = $('prn-device').value;
-    const info = printCtx.printers.find((p) => p.name === selName);
-    const stEl = $('prn-printer-status');
-    if (!stEl) return;
-    if (!info) {
-      stEl.textContent = '';
+  async function readTab(tab) {
+    const retry = tab.state === 'locked';
+    tab.state = 'opening';
+    showHost(tab);
+    const info = await api.sessionOpen({ filePath: tab.filePath, password: tab.password, recoverId: tab.recoverId });
+    if (!R.tabs.includes(tab)) {
+      if (info.ok) api.sessionClose({ sessionId: info.sessionId, keepRecovery: true });
       return;
     }
-    if (info.isOffline) {
-      stEl.style.color = 'var(--warning)';
-      stEl.textContent = '⚠ Printer ini sedang offline/tidak terhubung. Nyalakan printer atau pilih printer lain (mis. Microsoft Print to PDF).';
-    } else {
-      stEl.style.color = 'var(--success)';
-      stEl.textContent = info.isDefault ? '✓ Printer Default Windows siap digunakan.' : '✓ Printer siap digunakan.';
+    if (!info.ok) {
+      stopTab(tab, info, retry);
+      return;
     }
+    tab.recoverId = null;
+    const old = tab.sessionId;
+    const recent = (await api.listRecent()).find((r) => r.path.toLowerCase() === tab.filePath.toLowerCase());
+    adopt(tab, info);
+    if (old) api.sessionClose({ sessionId: old });
+    api.addRecent(info.filePath, { pageCount: info.pageCount, encrypted: info.encrypted });
+    const start = tab.startPage ?? recent?.lastPage ?? 0;
+    tab.startPage = null;
+    if (start > 0 && start < info.pageCount) tab.view.goTo(start, { silent: true });
+    if (tab === R.active) showHost(tab);
+    for (const w of info.warnings || []) showToast(w, 'warning');
+    R.emit('opened', tab);
+    rememberTabs();
   }
 
-  async function openPrintDialog(ctx) {
-    if (!ctx?.filePath) {
-      showToast('Buka file PDF terlebih dahulu untuk mencetak.', 'warning');
-      return;
-    }
-    printCtx.source = ctx.source || 'reader';
-    printCtx.filePath = ctx.filePath;
-    printCtx.fileName = ctx.fileName || ctx.filePath.split(/[\\/]/).pop();
-    printCtx.password = ctx.password || '';
-    printCtx.pageCount = Math.max(1, Number(ctx.pageCount) || 1);
-    printCtx.currentPage = Math.max(1, Math.min(printCtx.pageCount, Number(ctx.currentPage) || 1));
-    printCtx.previewPageIdx = printCtx.currentPage - 1;
-    printCtx.edits = Array.isArray(ctx.edits) ? ctx.edits : [];
-    printCtx.printing = false;
+  /** Dokumen tidak bisa dibuka: minta passwordnya, atau tampilkan alasannya. */
+  function stopTab(tab, info, retry = false) {
+    tab.state = String(info.code).startsWith('PASSWORD_') ? 'locked' : 'failed';
+    tab.wrongPassword = retry && info.code === 'PASSWORD_WRONG';
+    tab.error = info.error || 'Dokumen gagal dibuka.';
+    renderTabs();
+    showHost(tab);
+  }
 
-    $('prn-doc-subtitle').textContent = `${printCtx.fileName} (${printCtx.pageCount} halaman)`;
-    const editsNote = $('prn-edits-note');
-    if (printCtx.edits.length > 0) {
-      editsNote.textContent = `Termasuk ${printCtx.edits.length} perubahan edit terbaru`;
-      editsNote.classList.remove('hidden');
-    } else {
-      editsNote.classList.add('hidden');
-    }
-
-    $('prn-page-mode').value = 'all';
-    $('prn-range-wrap').classList.add('hidden');
-    $('prn-range').value = `1-${printCtx.pageCount}`;
-    $('prn-copies').value = '1';
-    $('prn-paper').value = 'auto';
-    $('prn-orient').value = 'auto';
-    $('prn-color').value = 'color';
-    $('prn-status-bar').textContent = '';
-
-    // Load real Windows printers dynamically
-    const prnRes = await window.pdfApi.listPrinters();
-    printCtx.printers = prnRes?.printers || [];
-    const sel = $('prn-device');
-    sel.innerHTML = '';
-    if (printCtx.printers.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'Printer Default Sistem';
-      sel.appendChild(opt);
-    } else {
-      for (const p of printCtx.printers) {
-        const opt = document.createElement('option');
-        opt.value = p.name;
-        const tags = [];
-        if (p.isDefault) tags.push('Default');
-        if (p.isOffline) tags.push('Offline');
-        opt.textContent = tags.length ? `${p.displayName} (${tags.join(' • ')})` : p.displayName;
-        sel.appendChild(opt);
+  R.activate = async (tab) => {
+    if (!R.isVisible()) switchView('reader');
+    if (R.active !== tab) {
+      if (R.active) {
+        rememberPosition(R.active);
+        R.active.view.deactivate();
+        R.active.view.root.hidden = true;
+        R.emit('leave', R.active);
       }
-      // Prefer online default printer; if default is offline, still show it first with clear warning
-      sel.selectedIndex = 0;
+      R.active = tab;
     }
-    updateSelectedPrinterWarning();
+    renderTabs();
+    if (tab.state === 'asleep' || tab.loading || (tab.recoverId && tab.state === 'open')) await loadTab(tab);
+    else showHost(tab);
+    R.emit('tab', R.active);
+    rememberTabs();
+  };
 
-    $('print-modal').classList.add('open');
-    await renderPrintModalPreview();
+  /** Isi area kanan sesuai keadaan tab: dokumen, permintaan password, kesalahan, atau layar awal. */
+  function showHost(tab) {
+    if (tab !== R.active) return;
+    dom.host.querySelector('.rd-card-wrap')?.remove();
+    for (const t of R.tabs) t.view.root.hidden = t !== tab || t.state !== 'open';
+    if (!tab) dom.host.append(R.emptyState ? R.emptyState() : el('div.rd-card-wrap'));
+    else if (tab.state === 'open') {
+      tab.view.activate();
+      tab.view.root.focus({ preventScroll: true });
+    } else if (tab.state === 'opening') dom.host.append(el('div.rd-card-wrap', {}, el('div.rd-wait', {}, el('span.spinner'), `Membuka ${tab.fileName}`)));
+    else if (tab.state === 'locked') dom.host.append(passwordCard(tab));
+    else if (tab.state === 'failed') dom.host.append(failureCard(tab));
+    document.documentElement.classList.toggle('rd-night', R.prefs.night);
+    R.emit('host', tab);
+    syncBar();
+    renderNotices();
   }
-  window.pdfStudio.openPrintDialog = openPrintDialog;
 
-  async function executePrintJob(silentMode = true) {
-    if (printCtx.printing || !printCtx.filePath) return;
-    printCtx.printing = true;
-    const btnRun = $('btn-prn-run');
-    const btnSys = $('btn-prn-system');
-    btnRun.disabled = true;
-    btnSys.disabled = true;
-    $('prn-status-bar').style.color = 'var(--accent)';
-    $('prn-status-bar').textContent = silentMode
-      ? 'Menyiapkan halaman & mengirim ke printer...'
-      : 'Membuka dialog printer sistem Windows...';
+  function passwordCard(tab) {
+    const input = el('input.input', { type: 'password', autocomplete: 'off', placeholder: 'Password' });
+    const submit = () => {
+      tab.password = input.value;
+      tab.state = 'locked';
+      loadTab(tab).then(() => R.emit('tab', tab));
+    };
+    input.addEventListener('keydown', (e) => e.key === 'Enter' && submit());
+    setTimeout(() => input.focus(), 0);
+    return el(
+      'div.rd-card-wrap',
+      {},
+      el(
+        'div.rd-card',
+        {},
+        el('div.rd-card-icon', {}, icon('lock', 22)),
+        el('h2', {}, 'Dokumen ini dilindungi password'),
+        el('p', {}, `Masukkan password untuk membuka ${tab.fileName}.`),
+        input,
+        tab.wrongPassword ? el('div.field-error', { role: 'alert' }, 'Password salah. Periksa huruf besar dan kecilnya.') : null,
+        el('div.rd-card-actions', {}, el('button.btn', { type: 'button', onclick: () => R.close(tab) }, 'Batal'), el('button.btn.btn-primary', { type: 'button', onclick: submit }, 'Buka'))
+      )
+    );
+  }
 
-    const mode = $('prn-page-mode').value;
-    const pageRange =
-      mode === 'current'
-        ? String(printCtx.currentPage)
-        : mode === 'custom'
-        ? $('prn-range').value.trim()
-        : '';
+  function failureCard(tab) {
+    return el(
+      'div.rd-card-wrap',
+      {},
+      el(
+        'div.rd-card',
+        {},
+        el('div.rd-card-icon.bad', {}, icon('warning', 22)),
+        el('h2', {}, 'Dokumen gagal dibuka'),
+        el('p', {}, tab.error),
+        el('p.path', {}, tab.filePath),
+        el(
+          'div.rd-card-actions',
+          {},
+          el('button.btn', { type: 'button', onclick: () => R.close(tab) }, 'Tutup Tab'),
+          el('button.btn.btn-primary', { type: 'button', onclick: () => loadTab(tab).then(() => R.emit('tab', tab)) }, 'Coba Lagi')
+        )
+      )
+    );
+  }
 
-    const payload = {
-      filePath: printCtx.filePath,
-      password: printCtx.password,
-      deviceName: $('prn-device').value || '',
-      silent: Boolean(silentMode),
-      pageRange,
-      copies: Math.max(1, Math.min(99, parseInt($('prn-copies').value, 10) || 1)),
-      color: $('prn-color').value !== 'gray',
-      paperSize: $('prn-paper').value || 'auto',
-      orientation: $('prn-orient').value || 'auto',
+  /** Perintah tutup beruntun untuk tab yang sama berbagi satu proses. */
+  R.close = async (tab) => {
+    if (!R.tabs.includes(tab)) return true;
+    tab.closing ||= closeTab(tab).finally(() => (tab.closing = null));
+    return tab.closing;
+  };
+
+  async function closeTab(tab) {
+    await R.settle(tab);
+    if (tab.info?.dirty && tab.state === 'open') {
+      await R.activate(tab);
+      const choice = await dialog({
+        title: 'Simpan perubahan?',
+        width: 430,
+        body: el('p.dlg-text', {}, `Perubahan di "${tab.fileName}" belum disimpan.`),
+        actions: [
+          { label: 'Batal', value: null },
+          { label: 'Jangan Simpan', value: 'discard' },
+          { label: 'Simpan', value: 'save', primary: true },
+        ],
+      });
+      if (!choice || (choice === 'save' && !(await R.save(tab)))) return false;
+    }
+    rememberPosition(tab);
+    const at = R.tabs.indexOf(tab);
+    R.tabs.splice(at, 1);
+    if (tab.sessionId) api.sessionClose({ sessionId: tab.sessionId });
+    R.emit('closed', tab);
+    tab.view.destroy();
+    if (R.active === tab) {
+      R.active = null;
+      const next = R.tabs[Math.min(at, R.tabs.length - 1)];
+      if (next) await R.activate(next);
+      else {
+        renderTabs();
+        showHost(null);
+        R.emit('tab', null);
+      }
+    } else renderTabs();
+    rememberTabs();
+    reportUnsaved();
+    return true;
+  }
+
+  function rememberPosition(tab) {
+    if (tab.state === 'open') api.updateRecent(tab.filePath, { lastPage: tab.view.current, pageCount: tab.info.pageCount });
+  }
+  let restored = false; // sebelum tab lama dipulihkan, daftar di sini belum lengkap dan tidak boleh menimpa catatannya
+  /** Tab yang belum sempat dibuka tetap membawa halaman dari pemakaian sebelumnya; null = ikuti daftar file terakhir. */
+  const pageOf = (tab) => tab.startPage ?? (tab.state === 'open' ? tab.view.current : null);
+  const saveTabs = () => restored && api.setSettings({ openTabs: R.tabs.filter((t) => t.state !== 'failed').map((t) => ({ path: t.filePath, page: pageOf(t) })), activeTab: R.active?.filePath || null });
+  const rememberTabs = debounce(saveTabs, 400);
+  /** Catat sekarang juga tab yang terbuka dan halaman yang sedang dibaca. */
+  R.saveReading = () => {
+    if (R.active) rememberPosition(R.active);
+    saveTabs();
+  };
+  const rememberReading = debounce(R.saveReading, 1000);
+
+  function reportUnsaved() {
+    S.reportUnsaved?.();
+  }
+
+  function syncTab(tab) {
+    renderTabs();
+    if (tab === R.active) {
+      syncBar();
+      renderNotices();
+    }
+    reportUnsaved();
+  }
+
+  let dragTab = null;
+  function renderTabs() {
+    document.getElementById('nav-reader-count').textContent = R.tabs.length || '';
+    const scroll = dom.tabs.scrollLeft;
+    dom.tabs.replaceChildren(
+      ...R.tabs.map((tab) => {
+        const node = el(
+          `div.rd-tab${tab === R.active ? '.active' : ''}`,
+          {
+            role: 'tab',
+            tabIndex: 0,
+            'aria-selected': String(tab === R.active),
+            title: tab.filePath,
+            draggable: true,
+            onclick: () => R.activate(tab),
+            onkeydown: (e) => (e.key === 'Enter' || e.key === ' ') && R.activate(tab),
+            // Tanpa preventDefault, klik tengah memulai gulir otomatis Chromium dan tab tidak pernah tertutup.
+            onmousedown: (e) => e.button === 1 && e.preventDefault(),
+            onmouseup: (e) => e.button === 1 && R.close(tab),
+            oncontextmenu: (e) => {
+              e.preventDefault();
+              tabMenu(tab, e);
+            },
+            ondragstart: (e) => {
+              dragTab = tab;
+              e.dataTransfer.effectAllowed = 'move';
+            },
+            ondragend: () => (dragTab = null),
+            ondragover: (e) => dragTab && dragTab !== tab && e.preventDefault(),
+            ondrop: (e) => {
+              if (!dragTab || dragTab === tab) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const [from, to] = [R.tabs.indexOf(dragTab), R.tabs.indexOf(tab)];
+              R.tabs.splice(to, 0, R.tabs.splice(from, 1)[0]);
+              renderTabs();
+              rememberTabs();
+            },
+          },
+          icon(tab.state === 'locked' ? 'lock' : tab.state === 'failed' ? 'warning' : 'file', 13),
+          el('span.rd-tab-name', {}, tab.fileName),
+          tab.info?.dirty ? el('span.rd-tab-dot', { title: 'Belum disimpan', 'aria-label': 'Belum disimpan' }) : null,
+          el('button.rd-tab-x', {
+            type: 'button',
+            title: 'Tutup (Ctrl+W)',
+            'aria-label': `Tutup ${tab.fileName}`,
+            onclick: (e) => {
+              e.stopPropagation();
+              R.close(tab);
+            },
+          }, icon('close', 12))
+        );
+        return node;
+      }),
+      iconButton('plus', 'Buka PDF (Ctrl+O)', R.pickAndOpen, { className: 'tb rd-tab-new' })
+    );
+    dom.tabs.scrollLeft = scroll;
+    dom.tabs.querySelector('.rd-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    api.setWindowTitle(R.active?.fileName || '');
+  }
+  dom.tabs.addEventListener('wheel', (e) => (dom.tabs.scrollLeft += e.deltaY || e.deltaX), { passive: true });
+
+  function tabMenu(tab, e) {
+    const closeMany = async (list) => {
+      for (const t of list) if (!(await R.close(t))) return;
+    };
+    menu({ x: e.clientX, y: e.clientY }, [
+      { label: 'Tutup', shortcut: 'Ctrl+W', action: () => R.close(tab) },
+      { label: 'Tutup Tab Lain', disabled: R.tabs.length < 2, action: () => closeMany(R.tabs.filter((t) => t !== tab)) },
+      { label: 'Tutup Semua', action: () => closeMany([...R.tabs]) },
+      '-',
+      { label: 'Salin Lokasi File', icon: 'copy', action: () => api.copyText(tab.filePath) },
+      { label: 'Tampilkan di Folder', icon: 'folder', action: () => api.showInFolder(tab.filePath) },
+    ]);
+  }
+
+  R.pickAndOpen = async () => {
+    const files = await api.pickPdfFiles();
+    await openMany(files);
+  };
+  const openMany = async (files) => {
+    for (const [i, file] of files.entries()) await R.open(file, { activate: i === files.length - 1 });
+  };
+
+  // ---------------------------------------------------------------------------
+  // Simpan, urungkan, muat ulang
+  // ---------------------------------------------------------------------------
+  R.save = async (tab = current(), { as = false } = {}) => {
+    if (!tab || tab.state !== 'open') return false;
+    await R.settle(tab);
+    if (!as && !tab.info.dirty && !tab.info.repaired) {
+      showToast('Tidak ada perubahan baru untuk disimpan.', 'info');
+      return true;
+    }
+    let outputPath = null;
+    if (as) {
+      outputPath = await api.pickSave({ title: 'Simpan Sebagai', defaultName: tab.filePath, filters: [{ name: 'Dokumen PDF', extensions: ['pdf'] }] });
+      if (!outputPath) return false;
+      const other = findTab(outputPath);
+      if (other && other !== tab) {
+        showToast('File tujuan sedang terbuka di tab lain. Tutup tab itu atau pilih nama lain.', 'warning');
+        return false;
+      }
+    }
+    let res = await R.call(tab, 'sessionSave', { outputPath });
+    if (res.code === 'FILE_CHANGED') {
+      const choice = await dialog({
+        title: 'File sudah berubah di luar aplikasi',
+        width: 460,
+        body: el('p.dlg-text', {}, `"${tab.fileName}" diubah program lain setelah Anda membukanya. Menimpa akan menghapus perubahan program itu.`),
+        actions: [
+          { label: 'Batal', value: null },
+          { label: 'Timpa', value: 'overwrite', danger: true },
+          { label: 'Simpan Sebagai', value: 'as', primary: true },
+        ],
+      });
+      if (choice === 'as') return R.save(tab, { as: true });
+      if (choice !== 'overwrite') return false;
+      res = await R.call(tab, 'sessionSave', { overwriteExternalChanges: true });
+    }
+    if (!res.ok) {
+      showToast(res.error || 'Dokumen gagal disimpan.', 'error');
+      return false;
+    }
+    adopt(tab, res);
+    for (const w of res.warnings || []) showToast(w, 'warning');
+    if (as) {
+      api.addRecent(res.filePath, { pageCount: res.pageCount });
+      rememberTabs();
+    }
+    pushHistory({ kind: 'pdf', badgeText: as ? 'Simpan Sebagai' : 'Simpan', fileName: res.fileName, outputPath: res.filePath, outputSize: res.outputSize });
+    showToast(`"${res.fileName}" tersimpan.`, 'success');
+    return true;
+  };
+
+  async function step(fn, emptyMessage) {
+    const tab = current();
+    if (!tab) return;
+    await R.settle(tab);
+    const res = await R.change(tab, fn, {});
+    if (res.ok && res.nothing) showToast(emptyMessage, 'info');
+  }
+  R.undo = () => step('sessionUndo', 'Tidak ada yang bisa diurungkan.');
+  R.redo = () => step('sessionRedo', 'Tidak ada yang bisa diulangi.');
+
+  const warnChangedOnDisk = (tab) => {
+    tab.diskNotice = true;
+    if (tab === R.active) renderNotices();
+  };
+  /** Ganti isi tab yang belum diubah dengan isi file di disk. Mengembalikan true bila sudah diganti. */
+  async function reload(tab) {
+    const info = await api.sessionOpen({ filePath: tab.filePath, password: tab.password });
+    await R.settle(tab);
+    const open = R.tabs.includes(tab);
+    // Komentar yang ditambah selagi isi baru dibaca hanya ada di sesi lama, jadi sesi itu yang dipertahankan.
+    if (!open || tab.info.dirty) {
+      if (info.ok) api.sessionClose({ sessionId: info.sessionId });
+      if (open) warnChangedOnDisk(tab);
+      return false;
+    }
+    if (!info.ok) {
+      stopTab(tab, info);
+      return false;
+    }
+    const old = tab.sessionId;
+    adopt(tab, info);
+    if (old) api.sessionClose({ sessionId: old });
+    return true;
+  }
+  /** Alat lain menulis file yang sedang dibuka. Perubahan yang belum disimpan tidak pernah ditimpa diam-diam. */
+  S.refreshReaderIfOpen = async (filePath) => {
+    const tab = findTab(filePath);
+    if (tab?.state !== 'open') return;
+    await R.settle(tab);
+    if (tab.info.dirty) warnChangedOnDisk(tab);
+    else await reload(tab);
+  };
+
+  // Program lain mengubah file yang sedang dibuka: muat ulang, kecuali ada perubahan belum disimpan.
+  window.addEventListener('focus', async () => {
+    for (const tab of R.tabs.filter((t) => t.state === 'open')) {
+      const info = await api.sessionInfo({ sessionId: tab.sessionId, checkDisk: true });
+      if (!info.ok || !info.changedOnDisk || tab.diskNotice) continue;
+      await R.settle(tab);
+      if (tab.info.dirty) warnChangedOnDisk(tab);
+      else if (await reload(tab)) showToast(`"${tab.fileName}" berubah di disk dan sudah dimuat ulang.`, 'info');
+    }
+  });
+
+  /** Pastikan isi file di disk sama dengan yang terlihat sebelum alat lain memakainya. */
+  R.withSavedFile = async (tab = current()) => {
+    if (!tab) return null;
+    await R.settle(tab);
+    if (tab.info?.dirty) {
+      const choice = await dialog({
+        title: 'Simpan dulu?',
+        width: 440,
+        body: el('p.dlg-text', {}, `Alat ini bekerja dari file di disk. Perubahan di "${tab.fileName}" belum disimpan.`),
+        actions: [
+          { label: 'Batal', value: null },
+          { label: 'Lanjut Tanpa Menyimpan', value: 'skip' },
+          { label: 'Simpan', value: 'save', primary: true },
+        ],
+      });
+      if (!choice || (choice === 'save' && !(await R.save(tab)))) return null;
+    }
+    return { filePath: tab.filePath, password: tab.password, fileName: tab.fileName, pageCount: tab.info?.pageCount, pageIndex: tab.view.current };
+  };
+
+  // ---------------------------------------------------------------------------
+  // Navigasi dengan riwayat (Alt+Kiri / Alt+Kanan)
+  // ---------------------------------------------------------------------------
+  R.jump = (tab, index, options = {}) => {
+    const here = tab.view.position();
+    tab.trail.length = tab.trailAt + 1;
+    tab.trail.push(here);
+    if (tab.trail.length > 60) tab.trail.shift();
+    tab.trailAt = tab.trail.length - 1;
+    tab.view.goTo(index, options);
+    syncBar();
+  };
+  R.back = () => {
+    const tab = current();
+    if (!tab || tab.trailAt < 0) return;
+    const here = tab.view.position();
+    const target = tab.trail[tab.trailAt];
+    tab.trail[tab.trailAt] = here;
+    tab.trailAt--;
+    tab.view.restore(target);
+    syncBar();
+  };
+  R.forward = () => {
+    const tab = current();
+    if (!tab || tab.trailAt >= tab.trail.length - 1) return;
+    tab.trailAt++;
+    const here = tab.view.position();
+    const target = tab.trail[tab.trailAt];
+    tab.trail[tab.trailAt] = here;
+    tab.view.restore(target);
+    syncBar();
+  };
+
+  R.goToLabel = (tab, text) => {
+    const value = String(text).trim();
+    if (!value) return;
+    const { pages } = tab.info;
+    let i = pages.findIndex((p) => p.label.toLowerCase() === value.toLowerCase());
+    if (i < 0 && /^\d+$/.test(value)) i = clamp(Number(value), 1, pages.length) - 1;
+    if (i < 0) showToast(`Halaman "${value}" tidak ada. Dokumen ini punya ${pages.length} halaman.`, 'warning');
+    else R.jump(tab, i);
+    syncBar();
+  };
+
+  // ---------------------------------------------------------------------------
+  // Penunjuk: geser (tangan / tombol tengah / Spasi) atau diteruskan ke alat aktif
+  // ---------------------------------------------------------------------------
+  R.setTool = (name, options = {}) => {
+    if (R.tool === name && !options.force) return;
+    R.tools[R.tool]?.off?.();
+    R.tool = name;
+    R.tools[name]?.on?.(options);
+    syncCursor();
+    R.emit('tool', name);
+    syncBar();
+  };
+  function syncCursor() {
+    const cursor = R.space ? 'grab' : R.tool === 'hand' ? 'grab' : R.tools[R.tool]?.cursor || '';
+    for (const tab of R.tabs) tab.view.root.style.cursor = cursor;
+  }
+  R.tools.hand = {};
+
+  function bindPointer(tab) {
+    const root = tab.view.root;
+    const interactive = (target) => target.closest('input, textarea, select, button, a, [contenteditable="true"], .keep');
+    let drag = null;
+    let last = null;
+
+    /** Event pointer selalu melaporkan `detail` 0, jadi klik beruntun dihitung sendiri ke R.clicks. */
+    const countClicks = (e) => {
+      const again = last && e.button === last.button && e.timeStamp - last.time < 450 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 5;
+      R.clicks = again ? R.clicks + 1 : 1;
+      last = { button: e.button, time: e.timeStamp, x: e.clientX, y: e.clientY };
     };
 
-    try {
-      const res =
-        printCtx.source === 'editor' && printCtx.edits.length > 0
-          ? await window.pdfApi.printEditorCurrent({ ...payload, edits: printCtx.edits })
-          : await window.pdfApi.readerPrint(payload);
-
-      if (res.ok) {
-        $('print-modal').classList.remove('open');
-        showToast(`Dokumen (${res.printedPages || printCtx.pageCount} hal) berhasil dikirim ke "${res.deviceName || 'Printer'}"!`, 'success');
-      } else if (res.canceled) {
-        $('prn-status-bar').style.color = 'var(--text-muted)';
-        $('prn-status-bar').textContent = 'Pencetakan dibatalkan.';
-      } else {
-        $('prn-status-bar').style.color = 'var(--danger)';
-        $('prn-status-bar').textContent = res.error || 'Gagal mencetak dokumen.';
-        showToast(res.error || 'Gagal mencetak dokumen.', 'error');
+    const autoScroll = () => {
+      if (!drag || drag.pan) return;
+      const box = root.getBoundingClientRect();
+      const push = (v, lo, hi) => (v < lo + 28 ? v - lo - 28 : v > hi - 28 ? v - hi + 28 : 0);
+      const dy = push(drag.y, box.top, box.bottom);
+      const dx = push(drag.x, box.left, box.right);
+      if (drag.moved && (dy || dx)) {
+        root.scrollTop += clamp(dy, -60, 60) * 0.5;
+        root.scrollLeft += clamp(dx, -60, 60) * 0.5;
+        drag.tool.move?.(tab, tab.view.locate(drag.x, drag.y), drag.event);
       }
-    } finally {
-      printCtx.printing = false;
-      btnRun.disabled = false;
-      btnSys.disabled = false;
-    }
+      drag.frame = requestAnimationFrame(autoScroll);
+    };
+
+    root.addEventListener('pointerdown', (e) => {
+      if (tab.state !== 'open') return;
+      const box = root.getBoundingClientRect();
+      if (e.target === root && (e.clientX - box.left > root.clientWidth || e.clientY - box.top > root.clientHeight)) return; // bilah gulir
+      if (interactive(e.target)) return;
+      root.focus({ preventScroll: true });
+      const pan = e.button === 1 || (e.button === 0 && (R.space || R.tool === 'hand'));
+      if (!pan && e.button !== 0) return;
+      e.preventDefault();
+      root.setPointerCapture(e.pointerId);
+      countClicks(e);
+      const tool = R.tools[R.tool] || {};
+      drag = { pan, tool, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, left: root.scrollLeft, top: root.scrollTop, event: e, moved: false };
+      if (pan) root.style.cursor = 'grabbing';
+      else {
+        tool.down?.(tab, tab.view.locate(e.clientX, e.clientY), e);
+        drag.frame = requestAnimationFrame(autoScroll);
+      }
+    });
+    root.addEventListener('pointermove', (e) => {
+      if (tab.state !== 'open') return;
+      if (!drag) {
+        if (!interactive(e.target)) R.tools[R.tool]?.hover?.(tab, tab.view.locate(e.clientX, e.clientY), e);
+        return;
+      }
+      Object.assign(drag, { x: e.clientX, y: e.clientY, event: e });
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true;
+      if (drag.pan) {
+        root.scrollLeft = drag.left - (e.clientX - drag.startX);
+        root.scrollTop = drag.top - (e.clientY - drag.startY);
+      } else drag.tool.move?.(tab, tab.view.locate(e.clientX, e.clientY), e);
+    });
+    const finish = (e, cancelled) => {
+      if (!drag) return;
+      const done = drag;
+      drag = null;
+      cancelAnimationFrame(done.frame);
+      if (done.pan) {
+        syncCursor();
+        // Klik tanpa menggeser pada alat Tangan tetap mengikuti tautan.
+        if (!done.moved && !cancelled && e.button === 0) R.tools.select.click?.(tab, tab.view.locate(e.clientX, e.clientY), e);
+      } else if (cancelled) done.tool.cancel?.(tab);
+      else done.tool.up?.(tab, tab.view.locate(e.clientX, e.clientY), e, done.moved);
+    };
+    root.addEventListener('pointerup', (e) => finish(e, false));
+    root.addEventListener('pointercancel', (e) => finish(e, true));
+    root.addEventListener('auxclick', (e) => e.preventDefault());
+    root.addEventListener('dblclick', (e) => !interactive(e.target) && R.tools[R.tool]?.double?.(tab, tab.view.locate(e.clientX, e.clientY), e));
+    root.addEventListener('contextmenu', (e) => {
+      if (tab.state !== 'open' || e.target.closest('input, textarea')) return;
+      e.preventDefault();
+      R.contextMenu(tab, tab.view.locate(e.clientX, e.clientY), e);
+    });
   }
 
-  $('btn-close-print-modal')?.addEventListener('click', () => $('print-modal')?.classList.remove('open'));
-  $('print-modal')?.addEventListener('click', (e) => {
-    if (e.target === $('print-modal') && !printCtx.printing) $('print-modal').classList.remove('open');
-  });
-  $('prn-device')?.addEventListener('change', updateSelectedPrinterWarning);
-  $('prn-page-mode')?.addEventListener('change', () => {
-    $('prn-range-wrap').classList.toggle('hidden', $('prn-page-mode').value !== 'custom');
-  });
-  $('prn-color')?.addEventListener('change', () => {
-    $('prn-preview-img')?.classList.toggle('grayscale', $('prn-color').value === 'gray');
-  });
-  $('btn-prn-prev')?.addEventListener('click', async () => {
-    if (printCtx.previewPageIdx > 0) {
-      printCtx.previewPageIdx--;
-      await renderPrintModalPreview();
-    }
-  });
-  $('btn-prn-next')?.addEventListener('click', async () => {
-    if (printCtx.previewPageIdx < printCtx.pageCount - 1) {
-      printCtx.previewPageIdx++;
-      await renderPrintModalPreview();
-    }
-  });
-  $('btn-prn-run')?.addEventListener('click', () => executePrintJob(true));
-  $('btn-prn-system')?.addEventListener('click', () => executePrintJob(false));
+  /** Menu klik kanan; modul lain menambah butir lewat R.contextItems. */
+  R.contextItems = [];
+  R.contextMenu = (tab, at, e) => {
+    const extra = R.contextItems.flatMap((fn) => fn(tab, at, e) || []);
+    menu({ x: e.clientX, y: e.clientY }, [
+      ...extra,
+      extra.length ? '-' : null,
+      { label: 'Alat Pilih', checked: R.tool === 'select', action: () => R.setTool('select') },
+      { label: 'Alat Tangan', checked: R.tool === 'hand', action: () => R.setTool('hand') },
+      '-',
+      { label: 'Muat Lebar', icon: 'fitWidth', action: () => R.setZoomMode('width') },
+      { label: 'Muat Satu Halaman', icon: 'fitPage', action: () => R.setZoomMode('page') },
+      { label: 'Putar Tampilan', icon: 'rotateCw', action: () => R.rotateView(90) },
+      '-',
+      { label: 'Cetak', icon: 'print', shortcut: 'Ctrl+P', action: R.print },
+      { label: 'Properti Dokumen', icon: 'info', shortcut: 'Ctrl+D', action: () => S.showProperties?.() },
+    ]);
+  };
 
-  async function printActiveReaderTab() {
-    const tab = getActiveTab();
-    if (!tab || tab.docInfo?.needsPassword) {
-      showToast('Buka file PDF terlebih dahulu di Pembaca PDF untuk mencetak.', 'warning');
+  /** Petunjuk kecil di kiri bawah, mis. alamat tautan. */
+  R.hint = (text) => {
+    dom.hint.hidden = !text;
+    dom.hint.textContent = text || '';
+  };
+
+  // ---------------------------------------------------------------------------
+  // Perintah tampilan
+  // ---------------------------------------------------------------------------
+  R.setZoomMode = (mode) => {
+    const tab = current();
+    if (!tab) return;
+    R.setPref({ zoomMode: mode });
+    tab.view.setZoomMode(mode);
+  };
+  R.setLayout = (patch) => {
+    R.setPref(patch);
+    current()?.view.setLayout(patch);
+  };
+  R.rotateView = (delta) => {
+    const tab = current();
+    if (tab) tab.view.setRotation(tab.view.rotation + delta);
+  };
+  R.toggleNight = () => {
+    R.setPref({ night: !R.prefs.night });
+    document.documentElement.classList.toggle('rd-night', R.prefs.night);
+    syncBar();
+  };
+  R.toggleCommentBar = (on = !R.prefs.commentBar) => {
+    R.setPref({ commentBar: on });
+    if (!on && !['select', 'hand'].includes(R.tool)) R.setTool('select');
+    syncBar();
+  };
+  R.print = async ({ pageRange = '' } = {}) => {
+    const tab = current();
+    if (!tab) {
+      showToast('Buka dokumen yang ingin dicetak.', 'warning');
       return;
     }
-    await openPrintDialog({
-      source: 'reader',
+    await R.settle(tab);
+    S.openPrintDialog({
+      sessionId: tab.sessionId,
+      dirty: tab.info.dirty,
       filePath: tab.filePath,
       fileName: tab.fileName,
       password: tab.password,
-      pageCount: tab.docInfo?.pageCount || 1,
-      currentPage: tab.pageIndex + 1,
-      edits: [],
+      pageCount: tab.info.pageCount,
+      currentPage: tab.view.current + 1,
+      pageRange,
+      permissions: tab.info.permissions,
     });
-  }
+  };
 
-  // ==================== DEFAULT PDF APP WINDOWS INTEGRATION ====================
-  async function refreshDefaultPdfBanner() {
-    const status = await window.pdfApi.getDefaultPdfStatus();
-    const banner = $('default-app-banner');
-    const title = $('default-app-title');
-    const desc = $('default-app-desc');
-    const btn = $('btn-set-default-pdf');
-
-    if (status.isDefault) {
-      banner.classList.add('is-default');
-      title.textContent = 'PDF Studio Pro sudah menjadi Aplikasi PDF Default Windows';
-      desc.textContent = 'Setiap file .pdf yang Anda klik dua kali di Explorer akan langsung terbuka di Pembaca Multi-Tab PDF Studio Pro.';
-      btn.textContent = 'Kelola Default Apps';
-    } else {
-      banner.classList.remove('is-default');
-      title.textContent = 'Jadikan PDF Studio Pro sebagai Aplikasi PDF Default Windows';
-      desc.textContent = 'Klik dua kali file .pdf mana saja di Windows Explorer untuk membukanya langsung seperti Adobe Acrobat / Foxit / Nitro.';
-      btn.textContent = 'Atur sebagai Default .PDF';
-    }
-    return status;
-  }
-
-  async function openDefaultPdfGuideModal() {
-    const status = await refreshDefaultPdfBanner();
-    const msg = $('default-modal-status-msg');
-    if (status.isDefault) {
-      msg.innerHTML = `<strong style="color:var(--success);">&#10003; Aktif:</strong> PDF Studio Pro saat ini sudah menjadi aplikasi default untuk ekstensi <code>.pdf</code> di Windows.`;
-    } else if (!status.isPackaged) {
-      msg.innerHTML = `Saat ini Anda sedang menjalankan versi pengembangan. Jalankan installer <strong>PDF Studio Pro Setup.exe</strong> di folder <code>dist\\</code> agar aplikasi terdaftar penuh di Windows Default Apps, lalu pilih <strong>PDF Studio Pro</strong> untuk ekstensi <code>.pdf</code>.`;
-    } else {
-      msg.innerHTML = `Windows 10/11 mewajibkan pemilihan aplikasi default dilakukan di halaman <strong>Default Apps</strong> Windows. Klik tombol di bawah untuk langsung membuka pengaturannya.`;
-    }
-    $('default-app-modal').classList.add('open');
-  }
-
-  // ==================== WIRE READER & OS EVENTS ====================
-  $('btn-home-open-reader')?.addEventListener('click', pickAndOpenInReader);
-  $('btn-reader-new-tab')?.addEventListener('click', pickAndOpenInReader);
-  $('btn-rd-empty-open')?.addEventListener('click', pickAndOpenInReader);
-
-  $('reader-tabbar').addEventListener('click', async (e) => {
-    const closeBtn = e.target.closest('[data-rd-close]');
-    if (closeBtn) {
-      e.stopPropagation();
-      closeTab(closeBtn.dataset.rdClose);
-      return;
-    }
-    const tabEl = e.target.closest('[data-rd-tab]');
-    if (tabEl) {
-      reader.activeTabId = tabEl.dataset.rdTab;
-      renderTabs();
-      await renderActivePage();
-    }
-  });
-
-  $('btn-rd-toggle-side').addEventListener('click', () => {
-    reader.sideCollapsed = !reader.sideCollapsed;
-    $('rd-sidepane').classList.toggle('collapsed', reader.sideCollapsed);
-  });
-
-  document.querySelectorAll('[data-rd-side]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      reader.sideMode = btn.dataset.rdSide;
-      document.querySelectorAll('[data-rd-side]').forEach((b) => b.classList.toggle('active', b === btn));
-      $('rd-thumbs-list').classList.toggle('hidden', reader.sideMode !== 'thumbs');
-      $('rd-outline-list').classList.toggle('hidden', reader.sideMode !== 'outline');
-    });
-  });
-
-  $('rd-sidepane').addEventListener('click', async (e) => {
-    const target = e.target.closest('[data-rd-goto]');
-    if (!target) return;
-    const tab = getActiveTab();
-    if (!tab) return;
-    tab.pageIndex = Math.max(0, Math.min(Number(target.dataset.rdGoto) || 0, (tab.docInfo?.pageCount || 1) - 1));
-    await renderActivePage();
-  });
-
-  $('btn-rd-prev').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    if (tab && tab.pageIndex > 0) {
-      tab.pageIndex--;
-      await renderActivePage();
-    }
-  });
-  $('btn-rd-next').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    if (tab && tab.pageIndex < (tab.docInfo?.pageCount || 1) - 1) {
-      tab.pageIndex++;
-      await renderActivePage();
-    }
-  });
-  $('rd-page-input').addEventListener('change', async () => {
-    const tab = getActiveTab();
-    if (!tab) return;
-    const p = Math.max(1, Math.min(Number($('rd-page-input').value) || 1, tab.docInfo?.pageCount || 1));
-    tab.pageIndex = p - 1;
-    await renderActivePage();
-  });
-
-  $('btn-rd-zoom-in').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    if (tab) {
-      tab.zoom = Math.min(2.5, +(tab.zoom + 0.15).toFixed(2));
-      await renderActivePage();
-    }
-  });
-  $('btn-rd-zoom-out').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    if (tab) {
-      tab.zoom = Math.max(0.5, +(tab.zoom - 0.15).toFixed(2));
-      await renderActivePage();
-    }
-  });
-  $('btn-rd-rotate').addEventListener('click', async () => {
-    const tab = getActiveTab();
-    if (tab) {
-      tab.rotation = (tab.rotation + 90) % 360;
-      await renderActivePage();
-    }
-  });
-
-  // Ctrl+Wheel zoom inside Reader viewport
-  $('rd-viewport').addEventListener(
-    'wheel',
-    async (e) => {
-      if (!e.ctrlKey) return;
-      e.preventDefault();
-      const tab = getActiveTab();
-      if (!tab || tab.docInfo?.needsPassword) return;
-      tab.zoom = e.deltaY < 0 ? Math.min(2.5, +(tab.zoom + 0.12).toFixed(2)) : Math.max(0.5, +(tab.zoom - 0.12).toFixed(2));
-      await renderActivePage();
+  // ---------------------------------------------------------------------------
+  // Toolbar
+  // ---------------------------------------------------------------------------
+  const pageInput = el('input.rd-page', {
+    type: 'text',
+    'aria-label': 'Halaman',
+    title: 'Nomor atau label halaman (Ctrl+G)',
+    onfocus: () => pageInput.select(),
+    onkeydown: (e) => {
+      if (e.key === 'Enter') {
+        R.goToLabel(current(), pageInput.value);
+        current()?.view.root.focus({ preventScroll: true });
+      }
     },
-    { passive: false }
+    onblur: () => syncBar(),
+  });
+  R.focusPageInput = () => pageInput.focus();
+  const pageTotal = el('span.rd-total');
+  const zoomButton = el('button.tb.rd-zoom', { type: 'button', title: 'Ukuran tampilan', onclick: () => zoomMenu() });
+  const b = {
+    back: iconButton('left', 'Kembali ke posisi sebelumnya (Alt+Kiri)', R.back),
+    save: iconButton('save', 'Simpan (Ctrl+S)', () => R.save()),
+    print: iconButton('print', 'Cetak (Ctrl+P)', () => R.print()),
+    undo: iconButton('undo', 'Urungkan (Ctrl+Z)', R.undo),
+    redo: iconButton('redo', 'Ulangi (Ctrl+Y)', R.redo),
+    prev: iconButton('up', 'Halaman sebelumnya', () => current()?.view.step(-1)),
+    next: iconButton('down', 'Halaman berikutnya', () => current()?.view.step(1)),
+    out: iconButton('minus', 'Perkecil (Ctrl+-)', () => current()?.view.zoomStep(-1)),
+    in: iconButton('plus', 'Perbesar (Ctrl+=)', () => current()?.view.zoomStep(1)),
+    fit: iconButton('fitPage', 'Muat satu halaman / muat lebar', () => R.setZoomMode(current()?.view.zoomMode === 'page' ? 'width' : 'page')),
+    layout: iconButton('continuous', 'Tata letak halaman', () => layoutMenu()),
+    select: iconButton('cursor', 'Pilih teks dan objek', () => R.setTool('select')),
+    hand: iconButton('hand', 'Tangan: geser halaman (tahan Spasi)', () => R.setTool('hand')),
+    snap: iconButton('camera', 'Salin area sebagai gambar', () => R.setTool('snapshot')),
+    find: iconButton('search', 'Cari (Ctrl+F)', () => R.openFind()),
+    comment: iconButton('comment', 'Alat komentar', () => R.toggleCommentBar(), { text: 'Komentar' }),
+    edit: iconButton('edit', 'Edit teks & gambar (Ctrl+E)', () => S.run('send-to-editor'), { text: 'Edit' }),
+    sign: iconButton('sign', 'Isi & tanda tangan', () => signMenu(), { text: 'Tanda Tangan' }),
+    more: iconButton('more', 'Lainnya', () => moreMenu()),
+  };
+  const group = (...nodes) => el('div.rd-group', {}, nodes);
+  const sep = () => el('span.rd-sep');
+  dom.bar.append(
+    group(b.save, b.print, b.find, sep(), b.undo, b.redo),
+    group(b.back, b.prev, b.next, pageInput, pageTotal, sep(), b.out, zoomButton, b.in, b.fit, b.layout),
+    group(b.select, b.hand, b.snap, sep(), b.comment, b.edit, b.sign, b.more)
   );
 
-  // Search controls
-  $('btn-rd-find').addEventListener('click', () => {
-    $('rd-find-bar').classList.toggle('hidden');
-    if (!$('rd-find-bar').classList.contains('hidden')) $('rd-find-input').focus();
-  });
-  $('btn-rd-find-close').addEventListener('click', () => {
-    $('rd-find-bar').classList.add('hidden');
-    $('rd-find-input').value = '';
-    runReaderSearch();
-  });
-  $('btn-rd-find-go').addEventListener('click', runReaderSearch);
-  $('rd-find-input').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      if (e.shiftKey) stepReaderMatch(-1);
-      else if (getActiveTab()?.searchQuery === $('rd-find-input').value.trim() && getActiveTab()?.matches?.length) {
-        stepReaderMatch(1);
-      } else {
-        runReaderSearch();
-      }
-    } else if (e.key === 'Escape') {
-      $('btn-rd-find-close').click();
-    }
-  });
-  $('btn-rd-find-prev').addEventListener('click', () => stepReaderMatch(-1));
-  $('btn-rd-find-next').addEventListener('click', () => stepReaderMatch(1));
-
-  // Print, Save Copy & Quick-Send Actions
-  async function saveActiveReaderCopy() {
-    const tab = getActiveTab();
-    if (!tab) {
-      showToast('Buka file PDF terlebih dahulu untuk disimpan.', 'warning');
-      return;
-    }
-    const base = tab.fileName.replace(/\.pdf$/i, '');
-    const savePath = await window.pdfApi.pickSavePdfPath(`${base}_salinan.pdf`);
-    if (!savePath) return;
-    const res = await window.pdfApi.savePdfCopy({ sourcePath: tab.filePath, outputPath: savePath });
-    if (res.ok) {
-      pushHistory({
-        kind: 'pdf',
-        badgeText: 'Simpan Salinan',
-        fileName: res.outputFileName,
-        outputPath: res.outputPath,
-        outputSize: res.outputSize,
-      });
-      showToast(`Salinan PDF berhasil disimpan ke "${res.outputFileName}"!`, 'success');
-    } else {
-      showToast(res.error || 'Gagal menyimpan salinan PDF.', 'error');
-    }
+  function zoomMenu() {
+    const v = current()?.view;
+    if (!v) return;
+    menu(zoomButton, [
+      { label: 'Muat Satu Halaman', shortcut: 'Ctrl+0', checked: v.zoomMode === 'page', action: () => R.setZoomMode('page') },
+      { label: 'Muat Lebar', shortcut: 'Ctrl+2', checked: v.zoomMode === 'width', action: () => R.setZoomMode('width') },
+      { label: 'Ukuran Sebenarnya', shortcut: 'Ctrl+1', checked: v.zoomMode === 'custom' && v.zoom === 1, action: () => v.setZoom(1) },
+      '-',
+      ...[0.5, 0.75, 1.25, 1.5, 2, 4, 8].map((z) => ({ label: `${z * 100}%`, checked: v.zoomMode === 'custom' && Math.abs(v.zoom - z) < 0.001, action: () => v.setZoom(z) })),
+      '-',
+      {
+        label: 'Persen lain',
+        action: async () => {
+          const value = await S.ui.prompt('Ukuran tampilan', { label: 'Persen (10–1600)', value: String(Math.round(v.shownZoom * 100)), validate: (t) => (Number(t) >= 10 && Number(t) <= 1600 ? '' : 'Isi angka 10 sampai 1600.') });
+          if (value) v.setZoom(Number(value) / 100);
+        },
+      },
+    ]);
   }
 
-  async function refreshReaderIfOpen(filePath) {
-    if (!filePath) return;
-    const tab = reader.tabs.find((t) => t.filePath.toLowerCase() === filePath.toLowerCase());
-    if (!tab) return;
-    const reloaded = await window.pdfApi.readerLoad({ filePath: tab.filePath, password: tab.password });
-    if (reloaded?.ok) {
-      tab.docInfo = reloaded;
-      tab.thumbs = null;
-      tab.matches = [];
-      tab.matchCursor = -1;
-      if (tab.pageIndex >= reloaded.pageCount) tab.pageIndex = Math.max(0, reloaded.pageCount - 1);
-      if (getActiveTab()?.id === tab.id) {
-        await renderActivePage();
-        loadThumbsForTab(tab);
-      }
-    }
+  function layoutMenu() {
+    const v = current()?.view;
+    if (!v) return;
+    const is = (columns, scrolling) => v.columns === columns && v.scrolling === scrolling;
+    menu(b.layout, [
+      { label: 'Satu Halaman', checked: is(1, false), action: () => R.setLayout({ columns: 1, scrolling: false }) },
+      { label: 'Gulir Menerus', checked: is(1, true), action: () => R.setLayout({ columns: 1, scrolling: true }) },
+      { label: 'Dua Halaman', checked: is(2, false), action: () => R.setLayout({ columns: 2, scrolling: false }) },
+      { label: 'Dua Halaman Menerus', checked: is(2, true), action: () => R.setLayout({ columns: 2, scrolling: true }) },
+      { label: 'Sampul Terpisah', checked: v.cover, disabled: v.columns !== 2, action: () => R.setLayout({ cover: !v.cover }) },
+      '-',
+      { label: 'Putar Searah Jarum Jam', icon: 'rotateCw', action: () => R.rotateView(90) },
+      { label: 'Putar Berlawanan', icon: 'rotateCcw', action: () => R.rotateView(-90) },
+      '-',
+      { label: 'Halaman Gelap', checked: R.prefs.night, action: R.toggleNight },
+      { label: 'Tampilkan Komentar', checked: v.annotations, action: () => { v.annotations = !v.annotations; v.refresh('all'); R.emit('annotations-visible', current()); } },
+      { label: 'Mode Presentasi', icon: 'present', shortcut: 'F5', action: () => R.present?.() },
+    ]);
   }
-  window.pdfStudio.refreshReaderIfOpen = refreshReaderIfOpen;
 
-  $('btn-rd-save-as')?.addEventListener('click', saveActiveReaderCopy);
-  $('btn-rd-print').addEventListener('click', printActiveReaderTab);
-  $('btn-rd-to-edit').addEventListener('click', () => {
-    const tab = getActiveTab();
-    if (tab && window.pdfStudio.openInEditor) window.pdfStudio.openInEditor(tab.filePath, tab.password);
-  });
-  $('btn-rd-to-sign').addEventListener('click', () => {
-    const tab = getActiveTab();
-    if (tab && window.pdfStudio.openInSign) window.pdfStudio.openInSign(tab.filePath, tab.password);
-  });
-  $('btn-rd-to-unlock').addEventListener('click', async () => {
-    const tab = getActiveTab();
+  function signMenu() {
+    menu(b.sign, [
+      { label: 'Tanda Tangan Gambar atau Paraf', icon: 'sign', action: () => S.run('send-to-sign') },
+      { label: 'Tanda Tangan Digital (Sertifikat)', icon: 'shield', action: () => S.openTool('digisign') },
+      { label: 'Periksa Tanda Tangan Digital', icon: 'check', disabled: !current()?.info.hasSignatures, action: () => R.openPanel('signatures') },
+    ]);
+  }
+
+  function moreMenu() {
+    const tab = current();
+    const tool = (label, name, view) => ({ label, icon: name, disabled: !tab, action: () => S.openTool(view) });
+    menu(b.more, [
+      { label: 'Simpan Sebagai', icon: 'save', shortcut: 'Ctrl+Shift+S', disabled: !tab, action: () => R.save(tab, { as: true }) },
+      { label: 'Properti Dokumen', icon: 'info', shortcut: 'Ctrl+D', disabled: !tab, action: () => S.showProperties?.() },
+      { label: 'Tampilkan di Folder', icon: 'folder', disabled: !tab, action: () => api.showInFolder(tab.filePath) },
+      { label: 'Bacakan Teks', icon: 'speaker', disabled: !tab, action: () => R.readAloud?.() },
+      { label: 'Jadikan Alamat Web sebagai Tautan', icon: 'link', disabled: !tab?.info.permissions?.modify, action: () => R.linkAddresses(tab) },
+      '-',
+      { heading: 'Buka dokumen ini di alat lain' },
+      tool('Atur Halaman', 'grid', 'organize'),
+      tool('Kenali Teks (OCR)', 'scanner', 'ocr'),
+      tool('Kompres', 'fitPage', 'compress'),
+      tool('Ekspor ke Word, Excel, Gambar', 'refresh', 'convert'),
+      tool('Proteksi Password', 'lock', 'protect'),
+      tool('Sensor Permanen', 'eyeOff', 'redact'),
+      tool('Watermark & Nomor Halaman', 'stamp', 'watermark'),
+      tool('Bandingkan', 'two', 'compare'),
+    ]);
+  }
+
+  function syncBar() {
+    const tab = current();
+    const v = tab?.view;
+    for (const button of Object.values(b)) button.disabled = !tab;
+    b.more.disabled = false;
+    pageInput.disabled = zoomButton.disabled = !tab;
+    if (document.activeElement !== pageInput) pageInput.value = tab ? tab.info.pages[v.current]?.label ?? '' : '';
+    const plain = !tab || tab.info.pages[v.current]?.label === String(v.current + 1);
+    pageTotal.textContent = tab ? (plain ? `/ ${tab.info.pageCount}` : `(${v.current + 1} / ${tab.info.pageCount})`) : '';
+    zoomButton.textContent = tab ? `${Math.round(v.shownZoom * 100)}%` : '';
     if (tab) {
-      switchView('unlock');
-      await addPdfPaths([tab.filePath]);
+      b.save.disabled = !tab.info.dirty && !tab.info.repaired;
+      b.undo.disabled = !tab.info.canUndo;
+      b.redo.disabled = !tab.info.canRedo;
+      b.undo.title = tab.info.undoLabel ? `Urungkan: ${tab.info.undoLabel} (Ctrl+Z)` : 'Urungkan (Ctrl+Z)';
+      b.redo.title = tab.info.redoLabel ? `Ulangi: ${tab.info.redoLabel} (Ctrl+Y)` : 'Ulangi (Ctrl+Y)';
+      b.back.disabled = tab.trailAt < 0;
+      b.prev.disabled = v.current <= 0;
+      b.next.disabled = v.rowOf ? v.rowOf[v.current] >= v.rows.length - 1 : true;
+      b.fit.replaceChildren(icon(v.zoomMode === 'page' ? 'fitWidth' : 'fitPage'));
+      b.fit.title = v.zoomMode === 'page' ? 'Muat lebar (Ctrl+2)' : 'Muat satu halaman (Ctrl+0)';
+      b.layout.replaceChildren(icon(v.columns === 2 ? 'two' : v.scrolling ? 'continuous' : 'single'));
     }
-  });
-  $('btn-rd-props').addEventListener('click', () => {
-    const tab = getActiveTab();
-    if (tab) runVerification(tab.filePath, tab.password);
-  });
-
-  // Drag & Drop directly onto Reader view
-  const rdView = $('view-reader');
-  ['dragenter', 'dragover'].forEach((ev) => rdView.addEventListener(ev, (e) => e.preventDefault()));
-  rdView.addEventListener('drop', async (e) => {
-    e.preventDefault();
-    const paths = Array.from(e.dataTransfer?.files || [])
-      .map((f) => window.pdfApi.getPathForFile(f))
-      .filter(Boolean);
-    const pdfs = await window.pdfApi.collectPdfsFromPaths(paths);
-    for (const p of pdfs) await openPdfInReader(p);
-  });
-
-  // Default PDF App controls
-  $('btn-set-default-pdf')?.addEventListener('click', openDefaultPdfGuideModal);
-  $('btn-close-default-modal')?.addEventListener('click', () => $('default-app-modal').classList.remove('open'));
-  $('btn-default-modal-cancel')?.addEventListener('click', () => $('default-app-modal').classList.remove('open'));
-  $('btn-default-modal-open-win')?.addEventListener('click', async () => {
-    await window.pdfApi.openDefaultAppsSettings();
-    showToast('Pengaturan Default Apps Windows dibuka. Pilih "PDF Studio Pro" untuk ekstensi .pdf.', 'info');
-  });
-
-  function isViewActive(viewId) {
-    return Boolean($(`view-${viewId}`)?.classList.contains('active'));
+    b.select.classList.toggle('on', R.tool === 'select');
+    b.hand.classList.toggle('on', R.tool === 'hand');
+    b.snap.classList.toggle('on', R.tool === 'snapshot');
+    b.comment.classList.toggle('on', R.prefs.commentBar);
+    dom.bar2.hidden = !R.prefs.commentBar || !tab;
   }
+  R.syncBar = syncBar;
 
-  function openShortcutsModal() {
-    $('shortcuts-modal')?.classList.add('open');
+  // ---------------------------------------------------------------------------
+  // Pemberitahuan tentang dokumen
+  // ---------------------------------------------------------------------------
+  R.noticeItems = [];
+  function renderNotices() {
+    const tab = current();
+    const items = [];
+    if (tab) {
+      tab.dismissed ||= new Set();
+      const p = tab.info.permissions;
+      const lost = unrecovered.find((r) => samePath(r.filePath, tab.filePath));
+      if (lost) {
+        items.push({
+          id: 'lost',
+          text: `${lost.changes} perubahan dari ${formatDate(lost.savedAt)} belum dipulihkan.`,
+          actions: [['Pulihkan', () => recoverInto(tab, lost)], ['Buang', () => forget(lost, true)]],
+        });
+      }
+      if (tab.diskNotice) items.push({ id: 'disk', text: 'File ini berubah di disk. Simpan dengan nama lain supaya perubahan Anda tidak hilang.', actions: [['Simpan Sebagai', () => R.save(tab, { as: true })]] });
+      if (tab.info.hasSignatures) items.push({ id: 'sig', icon: 'shield', text: 'Dokumen ini ditandatangani secara digital.', actions: [['Periksa Tanda Tangan', () => R.openPanel('signatures')]] });
+      if (p && (!p.copy || !p.modify || !p.print)) {
+        const limits = [!p.print && 'mencetak', !p.copy && 'menyalin', !p.modify && 'mengubah'].filter(Boolean).join(', ');
+        items.push({ id: 'perm', icon: 'lock', text: `Pembuat dokumen ini membatasi: ${limits}.`, actions: [['Detail', () => S.showProperties?.('security')]] });
+      }
+      for (const fn of R.noticeItems) items.push(...[fn(tab) || []].flat());
+    }
+    dom.notices.replaceChildren(
+      ...items
+        .filter((n) => !tab.dismissed.has(n.id))
+        .map((n) =>
+          el(
+            'div.rd-notice',
+            {},
+            icon(n.icon || 'info', 15),
+            el('span', {}, n.text),
+            (n.actions || []).map(([label, run]) => el('button.btn.btn-sm', { type: 'button', onclick: run }, label)),
+            iconButton('close', 'Tutup pemberitahuan', () => {
+              tab.dismissed.add(n.id);
+              renderNotices();
+            })
+          )
+        )
+    );
   }
-  $('btn-close-shortcuts-modal')?.addEventListener('click', () => $('shortcuts-modal')?.classList.remove('open'));
-  $('shortcuts-modal')?.addEventListener('click', (e) => {
-    if (e.target === $('shortcuts-modal')) $('shortcuts-modal').classList.remove('open');
-  });
+  R.renderNotices = renderNotices;
 
-  async function handleGlobalSave(isSaveAs = false) {
-    const edActions = window.pdfStudio.editorActions;
-    if (isViewActive('editor')) {
-      if (edActions) await (isSaveAs ? edActions.saveAs() : edActions.save());
-      return;
-    }
-    if (isViewActive('reader')) {
-      await saveActiveReaderCopy();
-      return;
-    }
-    if (!isSaveAs) {
-      // Trigger primary Save / Run button in active Pro tool view
-      const activeActionButtons = {
-        protect: 'btn-protect-run',
-        merge: 'btn-merge-run',
-        split: 'btn-split-run',
-        organize: 'btn-org-save',
-        compress: 'btn-compress-run',
-        sign: 'btn-sign-save',
-        watermark: 'btn-wm-save',
-        metadata: 'btn-meta-save',
-        redact: 'btn-redact-apply',
-        ocr: 'btn-ocr-run',
-        forms: 'btn-form-save',
-        compare: 'btn-cmp-export',
-      };
-      for (const [viewId, btnId] of Object.entries(activeActionButtons)) {
-        if (isViewActive(viewId)) {
-          const btn = $(btnId);
-          if (btn && !btn.disabled) {
-            btn.click();
-            return;
-          }
-          showToast('Pilih file PDF terlebih dahulu sebelum menyimpan.', 'warning');
-          return;
-        }
-      }
-    }
-    if (edActions?.hasFile?.()) {
-      await (isSaveAs ? edActions.saveAs() : edActions.save());
-    } else if (getActiveTab()) {
-      await saveActiveReaderCopy();
-    } else {
-      showToast('Buka file PDF di Pembaca PDF atau Edit PDF terlebih dahulu.', 'info');
-    }
-  }
+  // ---------------------------------------------------------------------------
+  // Papan ketik
+  // ---------------------------------------------------------------------------
+  const typing = () => document.activeElement?.matches?.('input, textarea, select, [contenteditable="true"]');
+  R.isTyping = typing;
+  /** Kontrol yang dicapai dengan papan ketik menerima Spasi sendiri. Tombol yang baru diklik tidak: sesudahnya Spasi tetap menggeser halaman. */
+  const pressing = () => {
+    const node = document.activeElement;
+    return node?.matches('button, a[href], summary, [role="button"], [role="tab"]') && (node.closest('.dv-widgets') || node.matches(':focus-visible'));
+  };
 
-  async function handleGlobalPrint() {
-    const edActions = window.pdfStudio.editorActions;
-    if (isViewActive('editor') && edActions?.hasFile?.()) {
-      await edActions.print();
-      return;
-    }
-    if (getActiveTab()) {
-      await printActiveReaderTab();
-      return;
-    }
-    if (edActions?.hasFile?.()) {
-      await edActions.print();
-      return;
-    }
-    showToast('Buka file PDF terlebih dahulu untuk mencetak.', 'warning');
-  }
-
-  // Native Windows Menu Bar Actions (Context-Aware across Reader, Editor, and All Pro Views)
-  window.pdfApi.onMenuAction(async ({ action, payload }) => {
-    const edActions = window.pdfStudio.editorActions;
-    if (action === 'open-pdf') {
-      if (isViewActive('editor') && edActions) edActions.openFile();
-      else await pickAndOpenInReader();
-    } else if (action === 'save-pdf') {
-      await handleGlobalSave(false);
-    } else if (action === 'save-pdf-as') {
-      await handleGlobalSave(true);
-    } else if (action === 'close-tab') {
-      const tab = getActiveTab();
-      if (tab) closeTab(tab.id);
-    } else if (action === 'print-pdf') {
-      await handleGlobalPrint();
-    } else if (action === 'find-text') {
-      if (isViewActive('editor') && edActions) {
-        edActions.openFindReplace();
-      } else {
-        switchView('reader');
-        $('rd-find-bar').classList.remove('hidden');
-        $('rd-find-input').focus();
-      }
-    } else if (action === 'find-replace') {
-      switchView('editor');
-      edActions?.openFindReplace();
-    } else if (action === 'zoom-in') {
-      if (isViewActive('editor') && edActions) edActions.zoomIn();
-      else $('btn-rd-zoom-in').click();
-    } else if (action === 'zoom-out') {
-      if (isViewActive('editor') && edActions) edActions.zoomOut();
-      else $('btn-rd-zoom-out').click();
-    } else if (action === 'zoom-reset') {
-      if (isViewActive('editor') && edActions) {
-        edActions.zoomReset();
-      } else {
-        const tab = getActiveTab();
-        if (tab) {
-          tab.zoom = 1.0;
-          await renderActivePage();
-        }
-      }
-    } else if (action === 'rotate-cw') $('btn-rd-rotate').click();
-    else if (action === 'toggle-theme') $('btn-theme-toggle').click();
-    else if (action === 'switch-view' && payload) switchView(payload);
-    else if (action === 'send-to-editor') {
-      const tab = getActiveTab();
-      if (tab && window.pdfStudio.openInEditor) window.pdfStudio.openInEditor(tab.filePath, tab.password);
-      else switchView('editor');
-    } else if (action === 'send-to-sign') {
-      const tab = getActiveTab();
-      if (tab && window.pdfStudio.openInSign) window.pdfStudio.openInSign(tab.filePath, tab.password);
-      else switchView('sign');
-    } else if (action === 'inspect-active') {
-      if (isViewActive('editor') && edActions?.hasFile?.()) {
-        runVerification(edActions.getFilePath(), edActions.getPassword());
-      } else {
-        const tab = getActiveTab();
-        if (tab) runVerification(tab.filePath, tab.password);
-        else switchView('verify');
-      }
-    } else if (action === 'set-default-pdf') {
-      await openDefaultPdfGuideModal();
-    } else if (action === 'open-updater') {
-      await openUpdaterModal();
-    } else if (action === 'show-shortcuts') {
-      openShortcutsModal();
-    }
-  });
-
-  // ==================== AUTO-UPDATER MODAL CONTROLLER (ZERO MANUAL CONFIG) ====================
-  function renderUpdaterStatus(st) {
-    if (!st) return;
-    $('upd-current-version').textContent = `v${st.currentVersion || '2.0.1'}`;
-    const msgEl = $('upd-status-msg');
-    msgEl.textContent = st.message || '';
-    msgEl.style.color =
-      st.state === 'error'
-        ? 'var(--danger)'
-        : st.state === 'available' || st.state === 'downloaded' || st.state === 'not-available'
-        ? 'var(--success)'
-        : 'var(--text-secondary)';
-
-    $('btn-upd-check').disabled = st.state === 'checking' || st.state === 'downloading';
-    $('btn-upd-download').classList.toggle('hidden', st.state !== 'available');
-    $('btn-upd-install').classList.toggle('hidden', st.state !== 'downloaded');
-
-    const showProg = st.state === 'downloading';
-    $('upd-progress-wrap').classList.toggle('hidden', !showProg);
-    if (showProg) {
-      $('upd-progress-fill').style.width = `${st.percent || 0}%`;
-      $('upd-progress-detail').textContent = `${st.percent || 0}% (${formatBytes(st.transferred || 0)} / ${formatBytes(st.total || 0)})`;
-      $('upd-progress-speed').textContent = st.bytesPerSecond ? `${formatBytes(st.bytesPerSecond)}/s` : '';
-    }
-
-    const updateBtn = $('btn-open-updater');
-    const updateLabel = $('label-update-btn');
-    const banner = $('global-update-banner');
-    const bannerText = $('banner-upd-text');
-    const bannerProg = $('banner-upd-prog');
-    const bannerFill = $('banner-upd-fill');
-    const btnBannerDl = $('btn-banner-download');
-    const btnBannerInst = $('btn-banner-install');
-
-    if (st.state === 'available' || st.state === 'downloading' || st.state === 'downloaded') {
-      updateBtn.style.borderColor = 'var(--success)';
-      updateBtn.style.color = 'var(--success)';
-      updateLabel.textContent = st.latestVersion ? `v${st.latestVersion}!` : 'Update!';
-
-      if (!reader.updateBannerDismissed || st.state === 'downloaded') {
-        banner.classList.remove('hidden');
-      }
-      banner.classList.toggle('ready', st.state === 'downloaded');
-      btnBannerDl.classList.toggle('hidden', st.state !== 'available');
-      btnBannerInst.classList.toggle('hidden', st.state !== 'downloaded');
-      bannerProg.classList.toggle('hidden', st.state !== 'downloading');
-
-      if (st.state === 'available') {
-        bannerText.textContent = `Pembaruan tersedia: PDF Studio Pro v${st.latestVersion} siap diunduh!`;
-      } else if (st.state === 'downloading') {
-        bannerText.textContent = `Mengunduh pembaruan v${st.latestVersion || ''} (${st.percent || 0}%${st.bytesPerSecond ? ` • ${formatBytes(st.bytesPerSecond)}/s` : ''})...`;
-        bannerFill.style.width = `${st.percent || 0}%`;
-      } else if (st.state === 'downloaded') {
-        bannerText.textContent = `Pembaruan v${st.latestVersion || ''} selesai diunduh dan siap dipasang!`;
-      }
-    } else {
-      updateBtn.style.borderColor = '';
-      updateBtn.style.color = '';
-      updateLabel.textContent = 'Update';
-      banner.classList.add('hidden');
-    }
-  }
-
-  $('btn-banner-download')?.addEventListener('click', () => window.pdfApi.updaterDownload());
-  $('btn-banner-install')?.addEventListener('click', () => window.pdfApi.updaterInstall());
-  $('btn-banner-detail')?.addEventListener('click', openUpdaterModal);
-  $('btn-banner-dismiss')?.addEventListener('click', () => {
-    reader.updateBannerDismissed = true;
-    $('global-update-banner').classList.add('hidden');
-  });
-
-  async function openUpdaterModal() {
-    const st = await window.pdfApi.updaterGetState();
-    const cfg = st.config || {};
-    $('upd-auto-startup').checked = cfg.autoCheckOnStartup !== false;
-    renderUpdaterStatus(st);
-    $('updater-modal').classList.add('open');
-  }
-
-  $('btn-open-updater')?.addEventListener('click', openUpdaterModal);
-  $('btn-close-updater-modal')?.addEventListener('click', () => $('updater-modal').classList.remove('open'));
-  $('updater-modal')?.addEventListener('click', (e) => {
-    if (e.target === $('updater-modal')) $('updater-modal').classList.remove('open');
-  });
-
-  $('upd-auto-startup')?.addEventListener('change', async (e) => {
-    await window.pdfApi.updaterSaveConfig({ autoCheckOnStartup: e.target.checked });
-    showToast(e.target.checked ? 'Cek pembaruan otomatis diaktifkan.' : 'Cek pembaruan otomatis dimatikan.', 'info');
-  });
-
-  $('btn-upd-check')?.addEventListener('click', async () => {
-    reader.updateBannerDismissed = false;
-    await window.pdfApi.updaterCheck();
-  });
-
-  $('btn-upd-download')?.addEventListener('click', async () => {
-    await window.pdfApi.updaterDownload();
-  });
-
-  $('btn-upd-install')?.addEventListener('click', async () => {
-    const res = await window.pdfApi.updaterInstall();
-    if (!res.ok) showToast(res.error || 'Gagal menjalankan pemasangan pembaruan.', 'error');
-  });
-
-  window.pdfApi.onUpdaterStatus((st) => {
-    renderUpdaterStatus(st);
-    if (st.state === 'available' && !$('updater-modal').classList.contains('open')) {
-      showToast(`Pembaruan baru v${st.latestVersion} tersedia! Klik tombol Update untuk memasang.`, 'success');
-    }
-  });
-
-  // Global & Reader keyboard shortcuts
   window.addEventListener('keydown', (e) => {
-    const ctrl = e.ctrlKey || e.metaKey;
-    const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
-
-    if (e.key === 'Escape') {
-      $('default-app-modal')?.classList.remove('open');
-      $('updater-modal')?.classList.remove('open');
-      $('shortcuts-modal')?.classList.remove('open');
-      if (!printCtx.printing) $('print-modal')?.classList.remove('open');
+    const tab = current();
+    if (!R.isVisible() || S.ui.isDialogOpen()) return;
+    if (e.ctrlKey && e.key === 'Tab' && R.tabs.length > 1) {
+      e.preventDefault();
+      const i = R.tabs.indexOf(R.active) + (e.shiftKey ? -1 : 1);
+      R.activate(R.tabs[(i + R.tabs.length) % R.tabs.length]);
       return;
     }
-
-    // F12 -> Save As (Office / Adobe standard)
-    if (e.key === 'F12') {
+    if (!tab || typing()) return;
+    if (R.tools[R.tool]?.key?.(tab, e)) {
       e.preventDefault();
-      handleGlobalSave(true);
       return;
     }
-
-    // Ctrl+/ -> Keyboard Shortcuts modal
-    if (ctrl && e.key === '/') {
-      e.preventDefault();
-      openShortcutsModal();
-      return;
-    }
-
-    // Numpad & Shift+Plus Zoom shortcuts (Ctrl++ / NumpadAdd / NumpadSubtract / Numpad0)
-    if (ctrl && (e.key === '+' || e.code === 'NumpadAdd')) {
-      e.preventDefault();
-      if (isViewActive('editor')) window.pdfStudio.editorActions?.zoomIn();
-      else $('btn-rd-zoom-in')?.click();
-      return;
-    }
-    if (ctrl && e.code === 'NumpadSubtract') {
-      e.preventDefault();
-      if (isViewActive('editor')) window.pdfStudio.editorActions?.zoomOut();
-      else $('btn-rd-zoom-out')?.click();
-      return;
-    }
-    if (ctrl && e.code === 'Numpad0') {
-      e.preventDefault();
-      if (isViewActive('editor')) window.pdfStudio.editorActions?.zoomReset();
-      else {
-        const tab = getActiveTab();
-        if (tab) {
-          tab.zoom = 1.0;
-          renderActivePage();
-        }
+    const v = tab.view;
+    if (e.altKey && e.key === 'ArrowLeft') R.back();
+    else if (e.altKey && e.key === 'ArrowRight') R.forward();
+    else if (e.ctrlKey || e.altKey || e.metaKey) return;
+    else if (e.key === 'PageDown') v.scrollScreen(1);
+    else if (e.key === 'PageUp') v.scrollScreen(-1);
+    else if (e.key === 'Home') v.goTo(0);
+    else if (e.key === 'End') v.goTo(tab.info.pageCount - 1);
+    else if (e.key === 'ArrowRight') v.step(1);
+    else if (e.key === 'ArrowLeft') v.step(-1);
+    else if (e.key === 'ArrowDown') v.root.scrollTop += 60;
+    else if (e.key === 'ArrowUp') v.root.scrollTop -= 60;
+    else if (e.key === 'Escape') R.setTool('select');
+    else if (e.key === ' ') {
+      if (pressing()) return;
+      if (!R.space) {
+        R.space = true;
+        R.spaceAt = performance.now();
+        syncCursor();
       }
-      return;
-    }
-
-    // Ctrl+Tab / Ctrl+Shift+Tab -> switch open Reader tabs
-    if (ctrl && e.key === 'Tab' && reader.tabs.length > 1) {
-      e.preventDefault();
-      const idx = reader.tabs.findIndex((t) => t.id === reader.activeTabId);
-      const nextIdx = e.shiftKey
-        ? (idx - 1 + reader.tabs.length) % reader.tabs.length
-        : (idx + 1) % reader.tabs.length;
-      reader.activeTabId = reader.tabs[nextIdx].id;
-      switchView('reader');
-      renderTabs();
-      renderActivePage();
-      return;
-    }
-
-    if (!$('view-reader').classList.contains('active')) return;
-    if (inInput) return;
-
-    const tab = getActiveTab();
-    if (e.key === 'ArrowRight' || e.key === 'PageDown') {
-      if (!$('btn-rd-next').disabled) $('btn-rd-next').click();
-    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-      if (!$('btn-rd-prev').disabled) $('btn-rd-prev').click();
-    } else if (e.key === 'Home' && tab && tab.pageIndex > 0) {
-      e.preventDefault();
-      tab.pageIndex = 0;
-      renderActivePage();
-    } else if (e.key === 'End' && tab && tab.docInfo?.pageCount && tab.pageIndex < tab.docInfo.pageCount - 1) {
-      e.preventDefault();
-      tab.pageIndex = tab.docInfo.pageCount - 1;
-      renderActivePage();
-    }
+    } else return;
+    e.preventDefault();
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key !== ' ' || !R.space) return;
+    R.space = false;
+    syncCursor();
+    // Ketukan singkat berarti "satu layar berikutnya", tahan berarti alat tangan.
+    if (performance.now() - R.spaceAt < 250) current()?.view.scrollScreen(e.shiftKey ? -1 : 1);
   });
 
-  // Open files passed from Windows Explorer double-click (cold start & second-instance!)
-  window.pdfApi.onOpenPdfFile((filePath) => openPdfInReader(filePath));
-  window.pdfStudio.openInReader = openPdfInReader;
+  // Jatuhkan file ke mana saja. Layar yang punya urusan sendiri dengan file itu sudah menandainya selesai.
+  R.openDropped = async (e) => {
+    const paths = [...(e.dataTransfer?.files || [])].map((f) => api.getPathForFile(f)).filter(Boolean);
+    if (!paths.length) return;
+    e.preventDefault();
+    const pdfs = await api.collectPdfsFromPaths(paths);
+    const others = paths.filter((p) => ['office', 'image'].includes(S.kindOf(p)));
+    if (pdfs.length) {
+      await openMany(pdfs);
+      if (others.length) showToast(`${others.length} file lain bukan PDF. Jadikan PDF dulu lewat Buat PDF.`, 'info');
+      return;
+    }
+    // Word, Excel, dan gambar langsung disiapkan untuk dijadikan PDF.
+    if (!others.length) {
+      showToast('Tidak ada file di situ yang bisa dibuka atau dijadikan PDF.', 'warning');
+      return;
+    }
+    S.switchView('create');
+    await S.tools.create.tool.take(others);
+  };
+  const unhandled = (e) => !e.defaultPrevented && e.dataTransfer?.types.includes('Files') && !S.ui.isDialogOpen();
+  document.addEventListener('dragover', (e) => unhandled(e) && e.preventDefault());
+  document.addEventListener('drop', (e) => unhandled(e) && R.openDropped(e));
 
-  // Initialize on boot
-  (async () => {
-    await refreshDefaultPdfBanner();
-    const pending = await window.pdfApi.consumePendingFiles();
-    if (pending && pending.length > 0) {
-      for (const p of pending) {
-        await openPdfInReader(p);
+  // ---------------------------------------------------------------------------
+  // Mulai: pengaturan, pemulihan, tab terakhir
+  // ---------------------------------------------------------------------------
+  // Perubahan dari pemakaian sebelumnya yang belum dipulihkan. Tetap ditawarkan di atas dokumennya.
+  let unrecovered = [];
+  const samePath = (a, b) => a.toLowerCase() === b.toLowerCase();
+  function forget(item, discard = false) {
+    unrecovered = unrecovered.filter((r) => r !== item);
+    if (discard) api.sessionRecoveryDiscard({ id: item.id });
+    renderNotices();
+  }
+  async function recoverInto(tab, item) {
+    if (tab.info.dirty && !(await R.save(tab))) return;
+    forget(item);
+    tab.recoverId = item.id;
+    await loadTab(tab);
+    R.emit('tab', tab);
+    reportUnsaved();
+  }
+
+  R.start = async (pending = []) => {
+    const settings = await api.getSettings();
+    Object.assign(R.prefs, settings.reader || {});
+    R.author = settings.authorName || '';
+    renderTabs();
+    showHost(null);
+    R.emit('ready', settings);
+
+    const { items = [] } = await api.sessionRecoveryList();
+    if (items.length) {
+      const picks = items.map((item, i) => {
+        // Dua catatan untuk file yang sama berasal dari pemakaian berbeda; yang terbaru yang dipilihkan.
+        const newest = items.findIndex((other) => samePath(other.filePath, item.filePath)) === i;
+        return { item, box: S.ui.checkbox(`${item.fileName} — ${item.changes} perubahan, ${formatDate(item.savedAt)}`, newest) };
+      });
+      const choice = await dialog({
+        title: 'Pulihkan perubahan yang belum disimpan?',
+        width: 520,
+        body: [el('p.dlg-text', {}, 'Aplikasi berhenti sebelum perubahan berikut disimpan.'), el('div.stack', {}, picks.map((p) => p.box))],
+        actions: [
+          { label: 'Buang Semua', value: 'discard' },
+          { label: 'Nanti', value: null },
+          { label: 'Pulihkan', value: 'recover', primary: true },
+        ],
+      });
+      const opened = new Set();
+      for (const { item, box } of picks) {
+        const key = item.filePath.toLowerCase();
+        if (choice === 'discard') await api.sessionRecoveryDiscard({ id: item.id });
+        else if (choice === 'recover' && box.input.checked && !opened.has(key)) {
+          opened.add(key);
+          await R.open(item.filePath, { recoverId: item.id });
+        } else unrecovered.push(item);
       }
     }
-  })();
+    if (settings.reopenTabs !== false) {
+      for (const t of settings.openTabs || []) {
+        if (!findTab(t.path) && (await api.statFile(t.path)).ok) Object.assign(createTab(t.path), { startPage: t.page });
+      }
+      resumeTab = findTab(settings.activeTab || '') || R.tabs[0] || null;
+      renderTabs();
+      if (R.isVisible() && !pending.length) resume();
+    }
+    restored = true;
+    await openMany(pending);
+  };
+
+  // Tab dari pemakaian terakhir baru dimuat ketika pembaca dibuka, supaya aplikasi tetap cepat menyala.
+  let resumeTab = null;
+  function resume() {
+    if (!R.active && R.tabs.length) R.activate(R.tabs.includes(resumeTab) ? resumeTab : R.tabs[0]);
+  }
+  document.addEventListener('app:view', ({ detail }) => {
+    if (detail === 'reader') resume();
+    else R.commitPending?.(R.active);
+  });
+
+  Object.assign(R, { findTab, renderTabs, rememberTabs, dirName, stem, confirm });
 })();

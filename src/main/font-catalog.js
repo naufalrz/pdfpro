@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -306,7 +307,91 @@ function parseFontFile(filePath) {
   }
 }
 
+// ----------------------------------------------------------------------------
+// Cache katalog di disk. Mengurai ratusan file font makan waktu sekian ratus milidetik setiap kali aplikasi dibuka,
+// padahal isi folder font hampir tidak pernah berubah.
+// ----------------------------------------------------------------------------
+const CACHE_VERSION = 2;
+
+function cacheFilePath() {
+  return path.join(process.env.PDFPRO_CACHE_DIR || os.tmpdir(), 'pdfpro-font-catalog.json');
+}
+
+function listFontFiles(searchDirs) {
+  const files = [];
+  const walk = (dir, depth) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // folder tidak ada atau tidak boleh dibaca
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (process.platform !== 'win32' && depth < 4) walk(full, depth + 1);
+      } else if (/\.(ttf|otf|ttc)$/i.test(e.name)) files.push(full);
+    }
+  };
+  for (const dir of searchDirs) if (dir) walk(dir, 0);
+  return files;
+}
+
+/** Berubah bila ada font yang dipasang, dihapus, atau diganti (nama, ukuran, atau waktu ubah berbeda). */
+function fingerprintFonts(files) {
+  const hash = crypto.createHash('sha1').update(`v${CACHE_VERSION}`);
+  for (const file of files) {
+    let mark = '-';
+    try {
+      const st = fs.statSync(file);
+      mark = `${st.size}:${Math.round(st.mtimeMs)}`;
+    } catch {
+      // file terkunci atau baru saja dihapus
+    }
+    hash.update(`|${file}|${mark}`);
+  }
+  return hash.digest('hex');
+}
+
+function readCachedFaces(key) {
+  try {
+    const data = JSON.parse(fs.readFileSync(cacheFilePath(), 'utf8'));
+    const valid = (f) => f && typeof f.family === 'string' && typeof f.subfamily === 'string' && typeof f.filePath === 'string' && Number.isInteger(f.subfontIndex);
+    if (data?.key === key && Array.isArray(data.faces) && data.faces.length && data.faces.every(valid)) return data.faces;
+  } catch {
+    // belum ada cache, atau isinya rusak: katalog dibangun ulang
+  }
+  return null;
+}
+
+function writeCachedFaces(key, faces) {
+  const target = cacheFilePath();
+  const tmp = `${target}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify({ key, faces }));
+    fs.renameSync(tmp, target);
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // cache hanya mempercepat; gagal menulisnya tidak memengaruhi hasil
+    }
+  }
+}
+
+function loadFontFaces(searchDirs) {
+  const files = listFontFiles(searchDirs);
+  const key = fingerprintFonts(files);
+  const cached = readCachedFaces(key);
+  if (cached) return cached;
+  const faces = files.flatMap(parseFontFile);
+  if (faces.length) writeCachedFaces(key, faces);
+  return faces;
+}
+
 let cachedCatalog = null;
+const matchCache = new Map();
 
 function buildSystemFontCatalog() {
   if (cachedCatalog) return cachedCatalog;
@@ -328,7 +413,7 @@ function buildSystemFontCatalog() {
   const psLookup = new Map(); // normalizedPostScript -> face
 
   const registerFace = (face, keyName) => {
-    if (!keyName || EXCLUDED_FAMILY_RE.test(keyName)) return;
+    if (!keyName) return;
     // Skip vertical CJK "@..." variants
     if (keyName.startsWith('@')) return;
 
@@ -338,6 +423,8 @@ function buildSystemFontCatalog() {
       familiesMap.set(norm, {
         family: keyName,
         norm,
+        // Font simbol tidak ditawarkan di daftar, tetapi tetap bisa diminta dengan namanya (cadangan untuk lambang & emoji).
+        hidden: EXCLUDED_FAMILY_RE.test(keyName),
         isSerif: face.isSerif,
         isMono: face.isMono,
         faces: [],
@@ -363,29 +450,12 @@ function buildSystemFontCatalog() {
     }
   };
 
-  for (const dir of searchDirs) {
-    if (!dir || !fs.existsSync(dir)) continue;
-    let files;
-    try {
-      files = fs.readdirSync(dir);
-    } catch {
-      continue;
-    }
-    for (const fname of files) {
-      const ext = path.extname(fname).toLowerCase();
-      if (!['.ttf', '.otf', '.ttc'].includes(ext)) continue;
-      const fullPath = path.join(dir, fname);
-      const faces = parseFontFile(fullPath);
-      for (const face of faces) {
-        if (face.postScript) {
-          psLookup.set(normalizeKey(face.postScript), face);
-        }
-        registerFace(face, face.family);
-        // Also register distinct Windows family names (e.g. "Arial Narrow", "Arial Black", "Franklin Gothic Medium")
-        if (face.winFamily && normalizeKey(face.winFamily) !== normalizeKey(face.family)) {
-          registerFace(face, face.winFamily);
-        }
-      }
+  for (const face of loadFontFaces(searchDirs)) {
+    if (face.postScript) psLookup.set(normalizeKey(face.postScript), face);
+    registerFace(face, face.family);
+    // Also register distinct Windows family names (e.g. "Arial Narrow", "Arial Black", "Franklin Gothic Medium")
+    if (face.winFamily && normalizeKey(face.winFamily) !== normalizeKey(face.family)) {
+      registerFace(face, face.winFamily);
     }
   }
 
@@ -395,6 +465,7 @@ function buildSystemFontCatalog() {
   const otherList = [];
 
   for (const entry of familiesMap.values()) {
+    if (entry.hidden) continue;
     const info = {
       name: entry.family,
       category: entry.isMono ? 'monospace' : entry.isSerif ? 'serif' : 'sans-serif',
@@ -437,15 +508,26 @@ function buildSystemFontCatalog() {
  * to the closest installed Windows TrueType font (or PDF Base-14 fallback).
  */
 function matchPdfFontToCatalog(rawPdfFontName = '', hints = {}) {
+  const key = `${rawPdfFontName}|${hints.serif ? 1 : 0}${hints.mono ? 1 : 0}`;
+  let found = matchCache.get(key);
+  if (!found) {
+    found = findCatalogMatch(rawPdfFontName, hints);
+    if (matchCache.size > 2000) matchCache.clear();
+    matchCache.set(key, found);
+  }
+  return { ...found };
+}
+
+function findCatalogMatch(rawPdfFontName, hints) {
   const catalog = buildSystemFontCatalog();
   const cleaned = stripPdfSubsetPrefix(rawPdfFontName);
   const normFull = normalizeKey(cleaned);
 
   // 1. Exact PostScript name match against installed Windows fonts!
-  if (normFull && catalog.psLookup.has(normFull)) {
+  if (normFull && catalog.psLookup.has(normFull) && !EXCLUDED_FAMILY_RE.test(catalog.psLookup.get(normFull).family)) {
     const face = catalog.psLookup.get(normFull);
     const chosenFamily =
-      face.winFamily && catalog.familiesMap.has(normalizeKey(face.winFamily)) && /narrow|black|medium|semibold/i.test(face.winFamily)
+      face.winFamily && catalog.familiesMap.has(normalizeKey(face.winFamily)) && /narrow|black|medium|semibold|light|thin|demi|condensed/i.test(face.winFamily)
         ? face.winFamily
         : face.family;
     return {
@@ -461,10 +543,13 @@ function matchPdfFontToCatalog(rawPdfFontName = '', hints = {}) {
     .trim();
   const normBase = normalizeKey(baseStr || cleaned);
 
-  if (normBase && catalog.familiesMap.has(normBase)) {
+  // "Calibri-Light" memang keluarga Calibri, tetapi ketebalannya lain: jangan mengaku persis.
+  const otherWeight = /light|thin|medium|semi|demi|black|heavy|condensed|narrow/i.test(cleaned.slice(baseStr.length));
+
+  if (normBase && catalog.familiesMap.has(normBase) && !catalog.familiesMap.get(normBase).hidden) {
     return {
       fontFamily: catalog.familiesMap.get(normBase).family,
-      matchedExact: true,
+      matchedExact: !otherWeight,
       originalPdfFont: cleaned,
     };
   }
@@ -473,6 +558,7 @@ function matchPdfFontToCatalog(rawPdfFontName = '', hints = {}) {
   if (normBase && normBase.length >= 4) {
     let bestMatch = null;
     for (const [k, entry] of catalog.familiesMap.entries()) {
+      if (entry.hidden) continue;
       if (k === normBase || normFull.startsWith(k) || k.startsWith(normBase)) {
         if (!bestMatch || k.length > bestMatch.norm.length) {
           bestMatch = entry;
@@ -482,7 +568,7 @@ function matchPdfFontToCatalog(rawPdfFontName = '', hints = {}) {
     if (bestMatch) {
       return {
         fontFamily: bestMatch.family,
-        matchedExact: true,
+        matchedExact: false, // hanya awal namanya yang sama, mis. "Century" dan "Century Gothic"
         originalPdfFont: cleaned,
       };
     }

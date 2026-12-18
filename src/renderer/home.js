@@ -1,0 +1,237 @@
+// ============================================================================
+// Beranda: file yang terakhir dibuka dan daftar semua alat.
+// ============================================================================
+(() => {
+  'use strict';
+  const S = window.pdfStudio;
+  const R = S.reader;
+  const api = window.pdfApi;
+  const { formatBytes } = S;
+  const { el, icon, iconButton, menu, confirm, formatWhen } = S.ui;
+  const $ = (id) => document.getElementById(id);
+
+  // ---------------------------------------------------------------------------
+  // File terakhir
+  // ---------------------------------------------------------------------------
+  const lists = new Set();
+  const refreshRecent = () => lists.forEach((list) => (list.isConnected ? list.refresh() : lists.delete(list)));
+
+  async function openRecent(item) {
+    if ((await api.statFile(item.path)).ok) {
+      R.open(item.path);
+      return;
+    }
+    if (await confirm('File tidak ditemukan', `"${item.fileName}" sudah dipindah atau dihapus dari ${item.folder}.`, { ok: 'Hapus dari Daftar', cancel: 'Tutup' })) {
+      await api.removeRecent(item.path);
+      refreshRecent();
+    }
+  }
+
+  function recentRow(item) {
+    const change = async (promise) => {
+      await promise;
+      refreshRecent();
+    };
+    return el(
+      `div.recent${item.exists ? '' : '.gone'}`,
+      {},
+      el(
+        'button.recent-open',
+        { type: 'button', title: item.path, onclick: () => openRecent(item) },
+        icon(item.encrypted ? 'lock' : 'file', 18),
+        el('span.recent-name', {}, item.fileName),
+        el('span.recent-folder', {}, item.folder),
+        el('span.recent-when', {}, formatWhen(item.openedAt)),
+        el('span.recent-size', {}, item.exists ? formatBytes(item.size) : 'Tidak ada')
+      ),
+      iconButton('pin', item.pinned ? 'Lepas dari atas' : 'Sematkan di atas', () => change(api.updateRecent(item.path, { pinned: !item.pinned })), { className: `tb recent-pin${item.pinned ? ' on' : ''}` }),
+      iconButton('more', 'Lainnya', (e) =>
+        menu(e.currentTarget, [
+          { label: 'Tampilkan di Folder', icon: 'folder', disabled: !item.exists, action: () => api.showInFolder(item.path) },
+          { label: 'Salin Lokasi File', icon: 'copy', action: () => api.copyText(item.path) },
+          '-',
+          { label: 'Hapus dari Daftar', icon: 'trash', action: () => change(api.removeRecent(item.path)) },
+        ])
+      )
+    );
+  }
+
+  /** Daftar file terakhir yang memperbarui dirinya. Kosong sama sekali bila belum ada file. */
+  function recentList(limit) {
+    const list = el('div.recent-list');
+    let all = false;
+    list.refresh = async () => {
+      const items = (await api.listRecent()).sort((a, b) => Number(b.pinned) - Number(a.pinned));
+      list.replaceChildren(
+        ...(items.length
+          ? [
+              el(
+                'div.home-head',
+                {},
+                el('h2', {}, 'Terakhir dibuka'),
+                el('button.btn.btn-ghost.btn-sm', {
+                  type: 'button',
+                  onclick: async () => {
+                    if (!(await confirm('Bersihkan daftar file terakhir?', 'File aslinya tidak dihapus. File yang disematkan tetap ada di daftar.', { ok: 'Bersihkan' }))) return;
+                    await api.removeRecent(null);
+                    refreshRecent();
+                  },
+                }, 'Bersihkan')
+              ),
+              ...items.slice(0, all ? undefined : limit).map(recentRow),
+              items.length > limit
+                ? el('button.btn.btn-ghost.btn-sm.recent-more', {
+                    type: 'button',
+                    onclick: () => {
+                      all = !all;
+                      list.refresh();
+                    },
+                  }, all ? 'Tampilkan lebih sedikit' : `Tampilkan semua (${items.length})`)
+                : null,
+            ].filter(Boolean)
+          : [])
+      );
+    };
+    lists.add(list);
+    list.refresh();
+    return list;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Beranda
+  // ---------------------------------------------------------------------------
+  const search = el('input.input.home-search', { type: 'search', placeholder: 'Cari alat', 'aria-label': 'Cari alat', spellcheck: false });
+  const tools = el('div.home-tools');
+  const none = el('p.home-none', { hidden: true });
+  const cards = [];
+  for (const [groupName, entries] of S.TOOLS) {
+    const grid = el('div.hub-grid');
+    const section = el('section.hub-section', {}, el('h3.hub-section-title', {}, groupName), grid);
+    for (const [view, iconName, name, description, words] of entries.filter(([view]) => $(`view-${view}`))) {
+      const node = el(
+        'button.hub-card',
+        { type: 'button', onclick: () => S.switchView(view) },
+        el('span.hub-icon', {}, icon(iconName, 18)),
+        el('span.hub-text', {}, el('span.hub-card-title', {}, name), el('span.hub-card-desc', {}, description))
+      );
+      cards.push({ node, section, text: `${name} ${description} ${words}`.toLowerCase() });
+      grid.append(node);
+    }
+    if (grid.childElementCount) tools.append(section);
+  }
+  search.addEventListener('input', () => {
+    const wanted = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    for (const card of cards) card.node.hidden = !wanted.every((w) => card.text.includes(w));
+    for (const section of tools.children) section.hidden = !section.querySelector('.hub-card:not([hidden])');
+    none.hidden = cards.some((card) => !card.node.hidden);
+    none.textContent = `Tidak ada alat bernama "${search.value.trim()}".`;
+  });
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') cards.find((card) => !card.node.hidden)?.node.click();
+    if (e.key === 'Escape') {
+      search.value = '';
+      search.dispatchEvent(new Event('input'));
+    }
+  });
+
+  const home = $('view-home');
+  const defaultCard = el('div.home-default', { hidden: true });
+  home.replaceChildren(
+    el(
+      'header.view-header',
+      {},
+      el('div', {}, el('h1.view-title', {}, 'PDF Studio Pro'), el('p.view-subtitle', {}, 'Baca, edit, dan amankan PDF. Semua diproses di komputer ini.')),
+      el(
+        'div.header-actions',
+        {},
+        el('button.btn', { type: 'button', onclick: () => S.run('create-pdf') }, 'Buat PDF'),
+        el('button.btn.btn-primary', { type: 'button', onclick: R.pickAndOpen }, 'Buka PDF')
+      )
+    ),
+    el('div.view-body', {}, defaultCard, recentList(6), el('div.home-head', {}, el('h2', {}, 'Semua alat'), search), tools, none)
+  );
+
+  // Seret PDF ke beranda langsung membukanya di pembaca.
+  home.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    home.classList.add('dropping');
+  });
+  home.addEventListener('dragleave', (e) => !home.contains(e.relatedTarget) && home.classList.remove('dropping'));
+  home.addEventListener('drop', (e) => {
+    home.classList.remove('dropping');
+    R.openDropped(e);
+  });
+
+  document.addEventListener('app:view', (e) => e.detail === 'home' && refreshRecent());
+
+  /** Kartu "jadikan default": hanya tampil di aplikasi terpasang yang belum menjadi default dan belum ditutup. */
+  S.syncDefaultCard = async () => {
+    const [status, settings] = await Promise.all([api.getDefaultPdfStatus(), api.getSettings()]);
+    defaultCard.hidden = status.isDefault || !status.isPackaged || Boolean(settings.hideDefaultCard);
+    if (defaultCard.hidden) return;
+    defaultCard.replaceChildren(
+      icon('file', 18),
+      el('div', {}, el('strong', {}, 'Buka semua PDF dengan PDF Studio Pro'), el('span', {}, 'Klik dua kali file PDF di Windows akan membukanya di sini.')),
+      el('button.btn.btn-sm', { type: 'button', onclick: () => S.showDefaultApp() }, 'Jadikan Default'),
+      iconButton('close', 'Jangan tampilkan lagi', () => {
+        api.setSettings({ hideDefaultCard: true });
+        defaultCard.hidden = true;
+      })
+    );
+  };
+
+  // ---------------------------------------------------------------------------
+  // Layar awal pembaca
+  // ---------------------------------------------------------------------------
+  R.emptyState = () =>
+    el(
+      'div.rd-card-wrap',
+      {},
+      el(
+        'div.rd-start',
+        {},
+        el('div.rd-drop', {}, icon('file', 26), el('h2', {}, 'Buka PDF untuk mulai membaca'), el('p', {}, 'Pilih file, atau seret PDF ke jendela ini.'), el('button.btn.btn-primary', { type: 'button', onclick: R.pickAndOpen }, 'Buka PDF')),
+        recentList(5)
+      )
+    );
+
+  // ---------------------------------------------------------------------------
+  // Bilah kiri bisa diciutkan menjadi ikon saja. Membaca butuh ruang, jadi di pembaca bilah ini
+  // mulai dalam keadaan ringkas; pilihan pengguna diingat terpisah untuk pembaca dan alat lain.
+  // Di jendela sempit alat lain juga mulai ringkas; membukanya di sana tidak mengubah pilihan itu.
+  // ---------------------------------------------------------------------------
+  const shell = document.querySelector('.app-shell');
+  for (const button of shell.querySelectorAll('.nav-item')) button.title = button.querySelector('span').textContent;
+  const slim = { reader: true, tools: false };
+  const place = () => (R.isVisible() ? 'reader' : 'tools');
+  const narrow = matchMedia('(max-width: 1100px)');
+  let widened = false;
+  const squeezed = () => narrow.matches && !R.isVisible() && !document.querySelector('#view-home.active');
+  const isSlim = () => slim[place()] || (squeezed() && !widened);
+  const slimButton = iconButton('panel', 'Ciutkan bilah alat', () => {
+    const widen = isSlim();
+    widened = widen;
+    if (slim[place()] || !squeezed()) {
+      slim[place()] = !widen;
+      api.setSettings({ navSlim: slim });
+    }
+    syncSlim();
+  }, { className: 'tb nav-slim-btn' });
+  shell.querySelector('.brand').append(slimButton);
+  narrow.addEventListener('change', syncSlim);
+  function syncSlim() {
+    const on = isSlim();
+    shell.classList.toggle('nav-slim', on);
+    slimButton.title = on ? 'Lebarkan bilah alat' : 'Ciutkan bilah alat';
+    slimButton.setAttribute('aria-label', slimButton.title);
+    // Tinggi butir menu berubah, jadi yang aktif bisa tergeser keluar dari daftar.
+    document.querySelector('.nav-item.active')?.scrollIntoView({ block: 'nearest' });
+  }
+  document.addEventListener('app:view', syncSlim);
+  R.on('ready', (settings) => {
+    Object.assign(slim, settings.navSlim);
+    syncSlim();
+    refreshRecent();
+  });
+})();

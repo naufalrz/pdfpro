@@ -4,7 +4,10 @@ const os = require('node:os');
 const path = require('node:path');
 const JSZip = require('jszip');
 const baseEngine = require('../src/main/pdf-engine');
-const proEngine = require('../src/main/pdf-pro-engine');
+const optimize = require('../src/main/pdf-optimize-engine');
+const pages = require('../src/main/pdf-pages-engine');
+const security = require('../src/main/pdf-security-engine');
+const stamp = require('../src/main/pdf-stamp-engine');
 
 async function makePdf(mupdf, pagesText, meta = {}) {
   const doc = new mupdf.PDFDocument();
@@ -85,7 +88,7 @@ async function runProTests() {
     // 1. Protect / Encrypt PDF
     await test('1. Proteksi & Enkripsi PDF (AES-256 + izin print saja, blokir copy/edit)', async () => {
       const outPath = path.join(tmpDir, 'terkunci.pdf');
-      const res = await proEngine.protectPdf({
+      const res = await security.protectPdf({
         filePath: docAPath,
         userPassword: 'buka123',
         ownerPassword: 'owner123',
@@ -108,7 +111,7 @@ async function runProTests() {
     // 2. Merge PDF with custom page ranges
     await test('2. Gabung PDF (Merge) dengan urutan & rentang halaman parsial', async () => {
       const mergedPath = path.join(tmpDir, 'gabungan.pdf');
-      const res = await proEngine.mergePdfs({
+      const res = await pages.mergePdfs({
         items: [
           { filePath: docAPath, pageRange: '1, 3' },
           { filePath: docBPath, pageRange: '1-2' },
@@ -124,7 +127,7 @@ async function runProTests() {
     // 3. Split PDF (every N -> folder, ranges -> ZIP, extract -> single PDF)
     await test('3. Pisah & Ekstrak Halaman (Every N, Rentang ke ZIP, dan Ekstrak)', async () => {
       const splitDir = path.join(tmpDir, 'split-out');
-      const rEvery = await proEngine.splitPdf({
+      const rEvery = await pages.splitPdf({
         filePath: docAPath,
         mode: 'every',
         everyN: 1,
@@ -135,7 +138,7 @@ async function runProTests() {
       assert.equal(rEvery.fileCount, 3);
 
       const zipOut = path.join(tmpDir, 'split-ranges.zip');
-      const rRanges = await proEngine.splitPdf({
+      const rRanges = await pages.splitPdf({
         filePath: docAPath,
         mode: 'ranges',
         rangeText: '1-2; 3',
@@ -148,7 +151,7 @@ async function runProTests() {
       assert.equal(Object.keys(loadedZip.files).length, 2);
 
       const extDir = path.join(tmpDir, 'extract-out');
-      const rExt = await proEngine.splitPdf({
+      const rExt = await pages.splitPdf({
         filePath: docAPath,
         mode: 'extract',
         rangeText: '2-3',
@@ -161,13 +164,13 @@ async function runProTests() {
 
     // 4. Organize Pages (Thumbnails + Reorder + Rotate + Duplicate + Delete)
     await test('4. Atur Halaman Visual (Thumbnail, Urutkan Ulang, Putar 90°, Duplikat, Hapus)', async () => {
-      const thumbs = await proEngine.getPageThumbnails({ filePath: docAPath });
+      const thumbs = await pages.getPageThumbnails({ filePath: docAPath });
       assert.equal(thumbs.ok, true);
       assert.equal(thumbs.pages.length, 3);
       assert.ok(thumbs.pages[0].dataUrl.startsWith('data:image/png;base64,'));
 
       const orgOut = path.join(tmpDir, 'organized.pdf');
-      const res = await proEngine.organizePages({
+      const res = await pages.organizePages({
         filePath: docAPath,
         operations: [
           { sourceIndex: 2, extraRotation: 90 },
@@ -187,7 +190,7 @@ async function runProTests() {
 
     // 5. Compress PDF (Lossless & Balanced)
     await test('5. Kompres & Optimasi PDF (Mode Lossless dan Seimbang)', async () => {
-      const c1 = await proEngine.compressPdf({
+      const c1 = await optimize.compressPdf({
         filePath: docAPath,
         level: 'lossless',
         outputPath: path.join(tmpDir, 'comp-lossless.pdf'),
@@ -196,7 +199,7 @@ async function runProTests() {
       assert.equal(c1.pageCount, 3);
       assert.ok(fs.existsSync(c1.outputPath));
 
-      const c2 = await proEngine.compressPdf({
+      const c2 = await optimize.compressPdf({
         filePath: docAPath,
         level: 'balanced',
         outputPath: path.join(tmpDir, 'comp-balanced.pdf'),
@@ -208,7 +211,7 @@ async function runProTests() {
     // 6. PDF -> Images (PNG to folder & JPEG to ZIP)
     await test('6. Konversi PDF ke Gambar (PNG ke Folder & JPEG ke ZIP)', async () => {
       const imgDir = path.join(tmpDir, 'imgs');
-      const rPng = await proEngine.pdfToImages({
+      const rPng = await optimize.pdfToImages({
         filePath: docAPath,
         format: 'png',
         dpi: 100,
@@ -221,7 +224,7 @@ async function runProTests() {
       assert.equal(fs.existsSync(rPng.files[0].outputPath), true);
 
       const imgZip = path.join(tmpDir, 'imgs.zip');
-      const rJpg = await proEngine.pdfToImages({
+      const rJpg = await optimize.pdfToImages({
         filePath: docAPath,
         format: 'jpeg',
         dpi: 120,
@@ -237,7 +240,7 @@ async function runProTests() {
     await test('7. Konversi Gambar ke PDF (A4 Potret + Margin)', async () => {
       const iconPng = path.join(__dirname, '..', 'assets', 'icon.png');
       const outPdf = path.join(tmpDir, 'from-images.pdf');
-      const res = await proEngine.imagesToPdf({
+      const res = await optimize.imagesToPdf({
         imagePaths: [iconPng, iconPng],
         pageSize: 'a4',
         orientation: 'portrait',
@@ -253,7 +256,7 @@ async function runProTests() {
     // 8. Extract Text
     await test('8. Ekstrak Teks PDF & Simpan ke .TXT', async () => {
       const txtOut = path.join(tmpDir, 'extracted.txt');
-      const res = await proEngine.extractText({
+      const res = await optimize.extractText({
         filePath: docAPath,
         includePageHeaders: true,
         saveTxtPath: txtOut,
@@ -267,7 +270,7 @@ async function runProTests() {
 
     // 9. Watermark & Page Numbers (Preview + Full Save)
     await test('9. Watermark (Pola Tile/Tengah) & Nomor Halaman + Pratinjau Langsung', async () => {
-      const prev = await proEngine.applyWatermarkAndPageNumbers({
+      const prev = await stamp.applyWatermarkAndPageNumbers({
         filePath: docAPath,
         previewOnly: true,
         watermark: { enabled: true, text: 'RAHASIA', position: 'tile', opacity: 0.2, angle: 45, fontSize: 42 },
@@ -277,7 +280,7 @@ async function runProTests() {
       assert.ok(prev.previewDataUrl.startsWith('data:image/png;base64,'));
 
       const stampedPath = path.join(tmpDir, 'stamped.pdf');
-      const saved = await proEngine.applyWatermarkAndPageNumbers({
+      const saved = await stamp.applyWatermarkAndPageNumbers({
         filePath: docAPath,
         previewOnly: false,
         watermark: { enabled: true, text: 'SALINAN RESMI', position: 'center', opacity: 0.25, angle: 30, fontSize: 48 },
@@ -285,7 +288,7 @@ async function runProTests() {
         outputPath: stampedPath,
       });
       assert.equal(saved.ok, true);
-      const ext = await proEngine.extractText({ filePath: saved.outputPath, includePageHeaders: false });
+      const ext = await optimize.extractText({ filePath: saved.outputPath, includePageHeaders: false });
       assert.match(ext.text, /SALINAN RESMI/);
       assert.match(ext.text, /Hal 1 \/ 3/);
       assert.match(ext.text, /Hal 3 \/ 3/);
@@ -294,7 +297,7 @@ async function runProTests() {
     // 10. Edit & Sanitize Metadata
     await test('10. Edit Metadata & Sanitasi Total Metadata/XMP', async () => {
       const updatedPath = path.join(tmpDir, 'meta-updated.pdf');
-      const u = await proEngine.editMetadata({
+      const u = await security.editMetadata({
         filePath: docAPath,
         mode: 'update',
         metadata: { title: 'Judul Baru Pro', author: 'Editor Baru', keywords: 'pro, pdf' },
@@ -306,7 +309,7 @@ async function runProTests() {
       assert.equal(u.metadata.keywords, 'pro, pdf');
 
       const sanitizedPath = path.join(tmpDir, 'meta-sanitized.pdf');
-      const s = await proEngine.editMetadata({
+      const s = await security.editMetadata({
         filePath: updatedPath,
         mode: 'sanitize',
         outputPath: sanitizedPath,
@@ -320,7 +323,7 @@ async function runProTests() {
     // 11. Permanent Redaction (Regex: NIK + Email + Phone)
     await test('11. Sensor / Redaksi Permanen (Regex NIK, Email, & No. HP terhapus permanen dari teks PDF)', async () => {
       const patterns = ['\\b\\d{16}\\b', '[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}', '(?:\\+62|62|0)8[1-9][0-9\\s-]{6,12}'];
-      const scan = await proEngine.searchRedactMatches({
+      const scan = await security.searchRedactMatches({
         filePath: sensitivePath,
         patterns,
         useRegex: true,
@@ -329,7 +332,7 @@ async function runProTests() {
       assert.equal(scan.totalMatches, 3);
 
       const redactedPath = path.join(tmpDir, 'redacted.pdf');
-      const res = await proEngine.applyPermanentRedaction({
+      const res = await security.applyPermanentRedaction({
         filePath: sensitivePath,
         patterns,
         useRegex: true,
@@ -340,7 +343,7 @@ async function runProTests() {
       assert.ok(res.previewDataUrl.startsWith('data:image/png;base64,'));
 
       // Verify sensitive strings are PERMANENTLY GONE from PDF text stream!
-      const afterText = await proEngine.extractText({ filePath: res.outputPath, includePageHeaders: false });
+      const afterText = await optimize.extractText({ filePath: res.outputPath, includePageHeaders: false });
       assert.doesNotMatch(afterText.text, /3174012345678901/);
       assert.doesNotMatch(afterText.text, /budi\.rahasia@contoh\.co\.id/);
       assert.doesNotMatch(afterText.text, /081234567890/);
@@ -352,7 +355,7 @@ async function runProTests() {
       const iconPng = fs.readFileSync(path.join(__dirname, '..', 'assets', 'icon.png'));
       const sigDataUrl = `data:image/png;base64,${iconPng.toString('base64')}`;
       const signedPath = path.join(tmpDir, 'signed.pdf');
-      const res = await proEngine.signPdf({
+      const res = await stamp.signPdf({
         filePath: docAPath,
         placements: [
           {
@@ -370,7 +373,7 @@ async function runProTests() {
       assert.equal(res.ok, true);
       assert.equal(res.placementCount, 1);
       assert.ok(res.previewDataUrl.startsWith('data:image/png;base64,'));
-      const afterText = await proEngine.extractText({ filePath: res.outputPath, includePageHeaders: false });
+      const afterText = await optimize.extractText({ filePath: res.outputPath, includePageHeaders: false });
       assert.match(afterText.text, /Ditandatangani 16\/12\/2026/);
     });
 

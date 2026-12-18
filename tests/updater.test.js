@@ -80,7 +80,35 @@ releaseDate: '2026-12-20T08:00:00.000Z'
       assert.match(resBad.message, /SHA512/i);
     });
 
-    console.log(`\nHasil: ${passed}/4 pengujian Auto-Updater lulus!\n`);
+    await test('5. Pasang dari file: ditolak bila hilang, bukan installer, atau rusak; jalan hanya sesudah diminta', async () => {
+      const dir = fs.mkdtempSync(path.join(tmpDir, 'manual-'));
+      let quits = 0;
+      const app = { isPackaged: false, getVersion: () => '3.0.0', getPath: () => dir, quit: () => quits++ };
+      const controller = updater.createUpdaterController(app, () => null);
+      const exe = path.join(dir, 'PDF-Studio-Pro-Setup.exe');
+      assert.match(controller.prepareInstall(exe).error, /tidak ditemukan/);
+      fs.writeFileSync(exe, '<html>halaman masuk jaringan hotel</html>');
+      assert.match(controller.prepareInstall(exe).error, /bukan installer Windows/);
+      fs.writeFileSync(exe, 'MZ isi installer');
+      const plan = controller.prepareInstall(exe);
+      assert.equal(plan.ok, true);
+      assert.equal(quits, 0, 'memeriksa saja tidak boleh menutup aplikasi');
+      fs.writeFileSync(path.join(dir, 'latest.yml'), `version: 3.1.0\npath: PDF-Studio-Pro-Setup.exe\nsha512: ${updater.computeFileSha512Base64(exe)}\n`);
+      assert.equal(controller.prepareInstall(exe).ok, true);
+      fs.appendFileSync(exe, 'x');
+      assert.match(controller.prepareInstall(exe).error, /tidak cocok dengan latest\.yml/);
+      assert.match(controller.prepareInstall().error, /Belum ada paket pembaruan/);
+    });
+
+    await test('6. Kesalahan jaringan dan unduhan dijelaskan dalam bahasa yang bisa ditindaklanjuti', async () => {
+      assert.match(updater.explainError('net::ERR_INTERNET_DISCONNECTED'), /koneksi internet/);
+      assert.match(updater.explainError('getaddrinfo ENOTFOUND github.com'), /koneksi internet/);
+      assert.match(updater.explainError('sha512 checksum mismatch, expected abc'), /rusak saat diunduh/);
+      assert.match(updater.explainError('ENOSPC: no space left on device'), /Ruang penyimpanan/);
+      assert.doesNotMatch(updater.explainError('Something odd happened'), /odd/);
+    });
+
+    console.log(`\nHasil: ${passed}/6 pengujian Auto-Updater lulus!\n`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -1,76 +1,94 @@
 # PDF Studio Pro
 
-**Aplikasi PDF Desktop Windows Lengkap, Cepat, & 100% Offline**
+Aplikasi PDF untuk Windows: membaca, mengedit, menandatangani, mengisi formulir, mengenali tulisan hasil scan, dan mengubah PDF dari atau ke Word, Excel, dan PowerPoint. Semua pekerjaan dilakukan di komputer Anda; dokumen tidak dikirim ke mana pun.
 
 [![Unduh PDF Studio Pro untuk Windows](https://img.shields.io/badge/Unduh_untuk_Windows-PDF_Studio_Pro_Setup.exe-2563EB?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/naufalrz/pdfpro/releases/latest/download/PDF-Studio-Pro-Setup.exe)
 
-PDF Studio Pro adalah suite pengolah dokumen PDF profesional untuk Windows — mencakup pembaca PDF multi-tab, editor visual interaktif dengan seluruh font Windows, OCR offline (Indonesia + Inggris), formulir AcroForm, pembanding 2 PDF, tanda tangan digital sertifikat (`.pfx`/`.p12`), konverter Office (Word, Excel, PowerPoint, HTML, Gambar), penghapus password & proteksi, redaksi permanen, Bates Numbering, Preflight/CMYK, serta arsip PDF/A — semuanya berjalan 100% lokal di komputer Anda tanpa mengunggah file ke internet.
+## Memasang
 
----
+Butuh Windows 10 atau 11, 64-bit.
 
-## Fitur Utama
+1. Unduh [PDF-Studio-Pro-Setup.exe](https://github.com/naufalrz/pdfpro/releases/latest/download/PDF-Studio-Pro-Setup.exe), atau pilih versi lain di halaman [Releases](https://github.com/naufalrz/pdfpro/releases).
+2. Jalankan file itu. Bila Windows menampilkan "Windows protected your PC", klik **More info**, lalu **Run anyway**. Peringatan ini muncul karena installer belum ditandatangani penerbit resmi.
+3. Supaya klik dua kali pada file PDF membuka aplikasi ini, buka menu **File → Jadikan Aplikasi PDF Default**.
 
-### Pembaca PDF Multi-Tab
-- **Buka Banyak PDF dalam Tab**: Buka beberapa dokumen sekaligus dalam satu jendela, termasuk saat klik dua kali file `.pdf` dari Windows Explorer.
-- **Panel Thumbnail & Daftar Isi (Bookmarks)**: Navigasi cepat antar halaman dan bab dokumen.
-- **Pencarian Teks (`Ctrl+F`)**: Cari kata lintas halaman dengan sorotan otomatis pada posisi kecocokan.
-- **Dialog Pratinjau Cetak (`Ctrl+P`) & Simpan Salinan (`Ctrl+Shift+S`)**: Pilih printer Windows (dengan deteksi status offline otomatis), atur halaman/rentang, jumlah salinan, ukuran kertas (A4, Letter, Legal, F4, Otomatis), orientasi, dan mode Warna/Hitam Putih dengan pratinjau langsung — bekerja dari Pembaca maupun Editor PDF.
-- **Kontrol Tampilan & Pintasan Keyboard Lengkap (`F1`)**: Zoom (`Ctrl+Scroll`, `Ctrl++/-`, `Ctrl+0`), putar halaman (`Ctrl+R`), ganti tab (`Ctrl+Tab`), navigasi halaman (`←`/`→`, `Home`/`End`), layar penuh (`F11`), serta integrasi **Aplikasi Default `.pdf` Windows**.
+## Yang bisa dilakukan
 
-### Keamanan & Privasi Dokumen
-- **Buka Kunci PDF (Tunggal & Batch)**: Hapus password buka (*User Password*) dan hilangkan batasan izin (*Owner Password*: cetak, salin, edit) secara otomatis tanpa perlu password buka. Mendukung proses banyak file sekaligus ke folder tujuan maupun arsip `.zip`.
-- **Proteksi & Enkripsi PDF**: Kunci dokumen dengan standar keamanan tinggi (`AES-256`, `AES-128`, `RC4-128`), lengkapi dengan password buka, password izin, serta kontrol izin granular.
-- **Sensor / Redaksi Permanen**: Cari teks sensitif atau gunakan pola otomatis (Email, Nomor HP, NIK 16 Digit, Nomor Kartu/Rekening) lalu hitamkan dan hapus permanen teks aslinya dari dokumen agar tidak dapat disalin kembali.
-- **Cek & Verifikasi Keamanan 6-Poin**: Periksa status enkripsi, keutuhan struktur, matriks izin, serta pratinjau dokumen PDF.
+### Membaca dan mencetak
 
-### Edit PDF & Penandatanganan
-- **Edit PDF Visual Interaktif**:
-  - **Edit Teks Asli PDF Langsung (Tanpa Keciri)**: Klik langsung tulisan bawaan di halaman PDF untuk mengubah atau menghapus teks di tempat. Otomatis mendeteksi dan mencocokkan **seluruh font TrueType/OpenType Windows (Calibri, Arial, Times New Roman, Cambria, Segoe UI, Tahoma, Verdana, Georgia, Garamond, Consolas, dan ratusan font terpasang lainnya)** beserta ukuran presisi (`0.1pt`), warna, tebal/miring, serta mempertahankan warna latar belakang/tabel asli.
-  - Tambah teks baru di mana saja dengan akses penuh ke seluruh katalog font Windows + subsetting otomatis agar ukuran PDF tetap ringan.
-  - **Cari & Ganti Teks Otomatis** lintas halaman dengan pencocokan otomatis jenis font TrueType, ukuran, warna, dan ketebalan aslinya.
-  - **Whiteout** (menutup bagian lama), **Stabilo / Highlight** transparan, **Bentuk** (kotak, lingkaran, panah, garis), **Pena Bebas**, **Sisip Gambar / Logo**, serta **Stempel Cepat** (`DISETUJUI`, `LUNAS`, `RAHASIA`, `DRAFT`, `DITOLAK`, `SELESAI`).
-  - Mendukung **Simpan langsung (`Ctrl+S`)**, **Simpan Sebagai / Save As (`Ctrl+Shift+S` / `F12`)**, **Cetak langsung (`Ctrl+P`)**, geser & ubah ukuran objek, Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), serta penyimpanan vektor tajam.
-- **Tanda Tangan PDF (Fill & Sign)**: Gambar tanda tangan langsung di pad (tinta Hitam, Biru, Merah) atau unggah file PNG tanda tangan, tambahkan keterangan/tanggal, lalu tempatkan langsung di halaman PDF.
-- **Watermark & Nomor Halaman**: Tambahkan cap transparan (tengah, atas, bawah, atau pola berulang) dan penomoran halaman 6 posisi dengan pratinjau langsung.
-- **Edit & Sanitasi Metadata**: Ubah properti dokumen (Judul, Penulis, Subjek, Kata Kunci) atau bersihkan seluruh metadata & data tersembunyi dalam satu klik.
+- Membuka banyak dokumen dalam tab, dengan tampilan satu atau dua halaman, gulir menerus, presentasi, dan halaman gelap.
+- Mencari kata di seluruh dokumen, dan berpindah lewat daftar isi, gambar mini halaman, layer, atau lampiran.
+- **Cari di Banyak File** mencari kata di semua PDF dalam folder sekaligus. Hasilnya bisa diklik untuk membuka dokumen tepat di kata itu, atau disimpan sebagai daftar Excel.
+- Menyusun ulang, memutar, menyisipkan, mengganti, dan mengekstrak halaman langsung dari panel samping.
+- Mencetak dengan pratinjau: beberapa halaman per lembar, buklet, poster, halaman ganjil atau genap, dan dua sisi.
+- Mendengarkan isi dokumen. Windows perlu punya suara bahasa Indonesia supaya pelafalannya benar.
+- Memulihkan perubahan yang belum disimpan bila aplikasi atau komputer mati mendadak.
 
-### Konversi Dokumen Lengkap
-- **PDF → Microsoft Word (`.docx`)**: Pilihan mode teks/format yang dapat diedit atau mode tata letak presisi untuk dokumen hasil scan.
-- **PDF → Microsoft Excel (`.xlsx`)**: Ekstraksi tabel ke sheet per halaman dengan deteksi kolom dan angka otomatis.
-- **PDF → Microsoft PowerPoint (`.pptx`)**: Konversi setiap halaman PDF menjadi slide PowerPoint — pilihan mode teks dapat diedit maupun mode tata letak presisi.
-- **PDF → HTML (`.html`)**: Konversi ke halaman web mandiri siap buka atau cetak.
-- **Word (`.docx`), Excel (`.xlsx`, `.csv`), HTML, & Teks → PDF**: Buat dokumen PDF vektor rapi dari file Office maupun teks.
-- **PDF ↔ Gambar & Teks**: Ekspor halaman PDF ke PNG/JPEG hingga `300 DPI` (folder atau `.zip`), gabungkan banyak gambar menjadi satu PDF, serta ekstrak seluruh teks ke `.txt`.
+### Mengedit
 
-### Organisasi & Optimasi Halaman
-- **Gabung PDF (Merge)**: Satukan banyak file PDF dengan urutan bebas dan pilihan rentang halaman per file.
-- **Pisah & Ekstrak Halaman (Split)**: Pecah dokumen setiap `N` halaman, pisahkan per rentang, atau ekstrak halaman tertentu ke folder maupun `.zip`.
-- **Atur Halaman Visual**: Putar (`±90°`), geser urutan, duplikat, balik urutan, atau hapus halaman lewat tampilan grid thumbnail.
-- **Kompres & Optimasi PDF**: Perkecil ukuran file dengan 3 tingkat kompresi (*Lossless*, *Seimbang*, dan *Maksimal*) lengkap dengan perbandingan ukuran sebelum dan sesudah.
-- **Potong Halaman (Crop) Visual**: Seret kotak atau atur margin kiri/kanan/atas/bawah untuk memotong halaman (Semua, Halaman Ini, Ganjil, Genap, atau Rentang).
-- **Header & Footer 6-Zona Lengkap**: Tambahkan teks di 6 zona atas & bawah dengan token otomatis (`{page}`, `{total}`, `{date}`, `{filename}`), katalog font Windows lengkap, serta pratinjau langsung.
-- **Flatten PDF Permanen**: Ratakan seluruh komentar, anotasi, dan kolom formulir menjadi halaman statis agar tampilan identik di semua printer.
+- **Edit PDF** mengubah teks dan gambar asli di halaman: ketik, ganti huruf, geser, putar, potong, atau hapus. Anda juga bisa menambah teks, gambar, bentuk, stempel, dan coretan, serta mencari dan mengganti kata di seluruh dokumen. Tulisan di halaman hasil scan juga bisa diubah setelah dikenali lewat **Kenali Teks (OCR)**: jenis, ukuran, dan warna hurufnya dicocokkan dengan aslinya.
+- **Sensor Permanen** menghapus NIK, NPWP, nomor telepon, rekening, atau kata pilihan Anda dari file, bukan sekadar menutupinya.
+- **Metadata & Data Tersembunyi** menunjukkan apa saja yang ikut terkirim bersama file, seperti nama penulis, lampiran, revisi lama, teks yang terlalu kecil untuk dibaca, dan tulisan lama di balik suntingan hasil scan, lalu menghapusnya.
+- **Watermark, Header & Nomor** memasang cap, latar, kepala dan kaki halaman, serta nomor halaman, dan bisa menghapusnya lagi.
+- **Potong & Ukuran Halaman** memotong margin, mengganti ukuran kertas, menyusun lembar cetak, dan meratakan komentar serta formulir.
 
-### Fitur Lanjutan ala Adobe Acrobat Pro
-- **OCR PDF Scan (100% Offline — Indonesia & Inggris)**: Ubah PDF hasil scan/foto menjadi dokumen yang dapat dicari (`Ctrl+F`), disalin, dan diedit teksnya langsung menggunakan model bahasa bawaan tanpa internet.
-- **Formulir PDF Interaktif (AcroForm)**: Baca dan isi kolom teks, checkbox, radio button, serta dropdown pada PDF — atau buat kolom formulir interaktif baru langsung di atas halaman lengkap dengan opsi *Flatten*.
-- **Bandingkan 2 PDF (Compare Documents)**: Bandingkan dua versi kontrak/laporan berdampingan (Dokumen Lama | Dokumen Baru | Sorotan Visual Merah) lengkap dengan daftar perubahan baris teks (`+`/`-`) dan ekspor laporan HTML mandiri.
-- **Komentar (Sticky Notes), Daftar Isi (Bookmarks), & Hyperlink**: Tempel catatan komentar di halaman, ekspor ringkasan komentar (`.txt`/`.html`), bangun struktur Daftar Isi (*Outlines*), serta sisipkan tautan klik URL maupun lompatan antar halaman.
-- **Alat Ukur (Measure Tool)**: Ukur **Jarak**, **Keliling**, dan **Luas Bidang** pada denah atau dokumen teknis dengan pilihan skala (`1:1`, `1:50`, `1:100`, `1:200`) & satuan (`mm`, `cm`, `m`, `in`), lalu tanamkan hasilnya ke PDF.
-- **Tanda Tangan Digital Sertifikat (`.pfx` / `.p12`)**: Tandatangani PDF secara kriptografi PKCS#7 lengkap dengan stempel digital, buat sertifikat identitas digital lokal RSA 2048-bit (`.p12`), dan verifikasi keutuhan dokumen untuk mendeteksi perubahan 1 byte sekalipun.
-- **Bates Numbering (Dokumen Hukum), Preflight, CMYK, & Arsip PDF/A**: Penomoran Bates berurutan lintas banyak file + indeks `bates_index.csv`, audit Preflight 6-poin, konversi ruang warna **Grayscale** & **CMYK Print-Ready**, serta konversi standar arsip jangka panjang **PDF/A-2b** / **PDF/A-1b**.
+### Mengubah dari dan ke PDF
 
----
+- **Buat PDF** menerima Word, Excel, PowerPoint, OpenDocument, file HTML, teks, CSV, gambar, dan halaman langsung dari scanner. Tombol **Halaman Web** mengambil halaman dari alamatnya, misalnya `www.contoh.co.id/berita`. Bila Microsoft Office atau LibreOffice terpasang, hasilnya sama seperti mencetak dari sana. Tanpa keduanya dipakai mesin bawaan, dan tata letak yang rumit bisa bergeser.
+- **Ekspor PDF** menghasilkan Word, Excel, PowerPoint, HTML, teks, PNG, JPG, atau TIFF. Untuk Excel, pilih cara penulisan angka di dokumen (1.234,56 atau 1,234.56) bila aplikasi tidak bisa memastikannya. Angka yang meragukan dibiarkan sebagai teks dan diberitahukan, jadi tidak ada angka yang diam-diam berubah nilainya.
+- **Kenali Teks (OCR)** menjadikan hasil scan berbahasa Indonesia atau Inggris bisa dicari dan disalin. Kata yang meragukan ditandai supaya bisa Anda periksa.
+- **Gabungkan File**, **Pisah & Ekstrak**, dan **Kompres PDF** mempertahankan teks, tautan, daftar isi, dan formulir.
 
-## Keunggulan
-- **100% Offline & Privat**: Dokumen sensitif Anda tidak pernah meninggalkan komputer.
-- **Kualitas Lossless**: Teks vektor, font, dan ketajaman dokumen tetap terjaga.
-- **Mode Terang & Mode Gelap**: Antarmuka modern yang nyaman digunakan seharian.
-- **Pembaruan Otomatis**: Notifikasi otomatis di aplikasi ketika versi baru tersedia.
+### Komentar, formulir, dan tanda tangan
 
----
+- Stabilo, garis bawah, coret, catatan, bentuk, stempel, lampiran, dan ukuran jarak atau luas dengan skala. Komentar bisa dibalas, diekspor, dan diimpor (XFDF atau FDF), jadi bisa dipertukarkan dengan Acrobat dan Foxit.
+- Mengisi formulir, membuat kolomnya sendiri atau lewat deteksi otomatis, dan mengisi banyak formulir sekaligus dari tabel Excel.
+- **Tanda Tangan Gambar** untuk paraf dan tanda tangan biasa.
+- **Tanda Tangan Digital** memakai sertifikat `.p12`, `.pfx`, atau sertifikat di Windows, dan memeriksa apakah dokumen berubah sesudah ditandatangani.
 
-## Unduh & Instalasi (Windows)
-1. Klik link berikut untuk langsung mengunduh installer versi terbaru: **[Unduh PDF-Studio-Pro-Setup.exe](https://github.com/naufalrz/pdfpro/releases/latest/download/PDF-Studio-Pro-Setup.exe)** *(atau lihat semua versi di halaman [Releases](https://github.com/naufalrz/pdfpro/releases))*.
-2. Jalankan file installer dan ikuti panduan pemasangan hingga selesai *(jika Windows SmartScreen muncul saat instalasi pertama, klik **More info → Run anyway**)*.
-3. Untuk menjadikan aplikasi default saat membuka file PDF, klik **"Atur sebagai Default .PDF"** di layar Beranda aplikasi lalu pilih **PDF Studio Pro** pada pengaturan *Default Apps* Windows.
+### Arsip, percetakan, dan banyak file
+
+- **Bandingkan Dokumen** menandai perbedaan teks, tampilan, dan komentar dua versi.
+- **Proteksi Password** dan **Buka Kunci PDF** untuk satu atau banyak file sekaligus.
+- **Nomor Bates**, **Preflight**, arsip **PDF/A**, dan konversi warna ke CMYK atau abu-abu.
+- **Aksesibilitas** memeriksa apakah dokumen bisa dipakai lewat pembaca layar, lalu memperbaikinya di tempat: tag dibuat otomatis, judul dan bahasa diisi, dan gambar diberi teks pengganti.
+- **Proses Banyak File** menjalankan rangkaian pekerjaan yang sama ke satu folder dokumen, dan susunannya bisa disimpan.
+
+Semua pintasan papan ketik ada di aplikasi: tekan `Ctrl+/`.
+
+## Kapan aplikasi memakai internet
+
+Dokumen Anda tidak pernah diunggah. Aplikasi hanya tersambung ke internet untuk:
+
+- memeriksa dan mengunduh versi baru dari GitHub (pemeriksaan saat aplikasi dibuka bisa dimatikan di **File → Preferensi**);
+- mengambil halaman web yang alamatnya Anda ketik di **Buat PDF → Halaman Web**;
+- meminta stempel waktu tanda tangan digital, bila Anda mengisi alamat servernya;
+- membuka tautan di dalam dokumen, setelah Anda menyetujuinya.
+
+Komputer tanpa internet bisa diperbarui lewat **Pembaruan → Pasang dari File**.
+
+## Mengembangkan
+
+Butuh Node.js 22 atau lebih baru.
+
+```
+npm install
+npm start                  menjalankan aplikasi
+npm test                   menjalankan semua uji mesin PDF
+npm run test:ui            membuka aplikasi dan setiap alatnya, mencoba alur yang umum, memastikan pekerjaan tidak hilang,
+                           dan mengubah halaman web menjadi PDF lewat server di komputer sendiri (tanpa internet)
+npm run build:installer    membuat installer di folder dist
+```
+
+| Folder | Isi |
+|---|---|
+| `src/main` | Proses utama Electron dan mesin PDF. Setiap mesin berjalan di proses terpisah, jadi dokumen yang rusak tidak ikut mematikan jendela. |
+| `src/renderer` | Tampilan: pembaca, dan satu file per alat di `src/renderer/tools`. |
+| `tests` | Uji mesin (`tests/run.js` menjalankan semuanya) dan uji layar di `tests/ui`. |
+| `assets/tessdata` | Data bahasa untuk OCR. |
+
+Tag `v*` yang didorong ke GitHub membuat installer dan menerbitkannya di halaman Releases.
+
+## Lisensi
+
+PDF Studio Pro berlisensi [GNU AGPL versi 3 atau yang lebih baru](LICENSE), sama dengan MuPDF, mesin PDF yang dipakainya. Anda bebas memakai, menyalin, dan mengubah aplikasi ini. Siapa pun yang menyebarkan aplikasi ini atau versi ubahannya wajib menyediakan kode sumbernya dengan lisensi yang sama.

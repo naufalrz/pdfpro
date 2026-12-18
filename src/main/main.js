@@ -1,723 +1,650 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, nativeImage, safeStorage, screen, session, utilityProcess } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { execFile } = require('node:child_process');
-const pdfEngine = require('./pdf-engine');
-const proEngine = require('./pdf-pro-engine');
-const editorEngine = require('./pdf-editor-engine');
-const convertEngine = require('./pdf-convert-engine');
-const readerEngine = require('./pdf-reader-engine');
-const acrobatEngine = require('./pdf-acrobat-engine');
-const reviewEngine = require('./pdf-review-engine');
-const digitalSignEngine = require('./pdf-digital-sign-engine');
+const { CALLS } = require('./engine-registry');
+const { createEngineClient } = require('./engine-client');
+const { createSettingsStore, createVault } = require('./settings-store');
+const { buildMenuTemplate } = require('./app-menu');
 const { createUpdaterController } = require('./updater');
+const printService = require('./print-service');
+const { createPdfBuilder, OFFICE_EXTENSIONS, IMAGE_EXTENSIONS } = require('./create-service');
+const { windowBounds, smallestSize } = require('./window-bounds');
+
+const APP_VERSION = require('../../package.json').version;
+// Alamat kode sumber dari kolom `repository`; bagian `build` tidak ikut terbawa ke package.json di dalam paket aplikasi.
+const SOURCE_URL = String(require('../../package.json').repository?.url || '').replace(/^git\+/, '').replace(/\.git$/, '');
 
 let mainWindow = null;
 let updaterController = null;
+let settings = null;
+let engines = null;
+let closeApproved = false;
+let closing = null; // pertanyaan sebelum menutup yang sedang berjalan
+let onBeforeCloseStep = null;
+let unsavedDocuments = [];
+let pickedInstallerPath = null;
+let afterClose = null; // pemasang pembaruan: baru dijalankan setelah jendela benar-benar tertutup
+const runningJobs = new Map(); // jobId → nama pekerjaan
 const pendingOpenPdfFiles = [];
 
-function extractPdfPathsFromArgv(argv) {
+const send = (channel, payload) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+};
+
+// ==================== ARGUMEN BARIS PERINTAH & INSTANCE TUNGGAL ====================
+function extractPdfPathsFromArgv(argv, workingDirectory = process.cwd()) {
   const found = [];
   for (const rawArg of argv || []) {
     if (!rawArg || rawArg.startsWith('-')) continue;
     const cleaned = rawArg.replace(/^"+|"+$/g, '');
-    if (cleaned.toLowerCase().endsWith('.pdf')) {
-      try {
-        const resolved = path.resolve(cleaned);
-        if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-          found.push(resolved);
-        }
-      } catch {
-        // ignore invalid path args
-      }
+    if (!cleaned.toLowerCase().endsWith('.pdf')) continue;
+    try {
+      const resolved = path.resolve(workingDirectory, cleaned);
+      if (fs.statSync(resolved).isFile()) found.push(resolved);
+    } catch {
+      // argumen bukan file yang ada
     }
   }
   return found;
 }
 
-// Capture any PDFs passed on cold launch (e.g., double-clicked in Windows Explorer!)
 pendingOpenPdfFiles.push(...extractPdfPathsFromArgv(process.argv.slice(1)));
 
-// Enforce single instance (just like Adobe Acrobat / Foxit / Nitro: double-clicking another PDF opens a new tab in the active window!)
+// Klik ganda PDF lain di Explorer membuka tab baru di jendela yang sudah ada.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', (_event, commandLine) => {
-    const incomingPdfs = extractPdfPathsFromArgv(commandLine.slice(1));
+  app.on('second-instance', (_event, commandLine, workingDirectory) => {
+    const incoming = extractPdfPathsFromArgv(commandLine.slice(1), workingDirectory);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-      for (const pdfPath of incomingPdfs) {
-        mainWindow.webContents.send('app:open-pdf-file', pdfPath);
-      }
+      incoming.forEach((p) => send('app:open-pdf-file', p));
     } else {
-      pendingOpenPdfFiles.push(...incomingPdfs);
+      pendingOpenPdfFiles.push(...incoming);
     }
   });
 }
 
-function sendMenuAction(action, payload = null) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('menu:action', { action, payload });
-  }
+// ==================== JENDELA ====================
+/** Bidang kerja semua layar, layar utama paling depan. */
+function workAreas() {
+  const primary = screen.getPrimaryDisplay();
+  return [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)].map((d) => d.workArea);
 }
 
-function buildAppMenu() {
-  const template = [
-    {
-      label: '&File',
-      submenu: [
-        {
-          label: 'Buka PDF...',
-          accelerator: 'CmdOrCtrl+O',
-          click: () => sendMenuAction('open-pdf'),
-        },
-        {
-          label: 'Simpan',
-          accelerator: 'CmdOrCtrl+S',
-          click: () => sendMenuAction('save-pdf'),
-        },
-        {
-          label: 'Simpan Sebagai... (Save As)',
-          accelerator: 'CmdOrCtrl+Shift+S',
-          click: () => sendMenuAction('save-pdf-as'),
-        },
-        {
-          label: 'Tutup Tab Aktif',
-          accelerator: 'CmdOrCtrl+W',
-          click: () => sendMenuAction('close-tab'),
-        },
-        { type: 'separator' },
-        {
-          label: 'Cetak PDF...',
-          accelerator: 'CmdOrCtrl+P',
-          click: () => sendMenuAction('print-pdf'),
-        },
-        {
-          label: 'Properti & Keamanan Dokumen',
-          accelerator: 'CmdOrCtrl+D',
-          click: () => sendMenuAction('inspect-active'),
-        },
-        { type: 'separator' },
-        {
-          label: 'Jadikan Aplikasi PDF Default Windows...',
-          click: () => sendMenuAction('set-default-pdf'),
-        },
-        { type: 'separator' },
-        {
-          label: 'Keluar',
-          accelerator: 'Alt+F4',
-          role: 'quit',
-        },
-      ],
-    },
-    {
-      label: '&Edit',
-      submenu: [
-        { label: 'Potong', role: 'cut' },
-        { label: 'Salin', role: 'copy' },
-        { label: 'Tempel', role: 'paste' },
-        { label: 'Pilih Semua', role: 'selectAll' },
-        { type: 'separator' },
-        {
-          label: 'Cari Teks di PDF...',
-          accelerator: 'CmdOrCtrl+F',
-          click: () => sendMenuAction('find-text'),
-        },
-        {
-          label: 'Cari & Ganti Teks (Edit PDF)...',
-          accelerator: 'CmdOrCtrl+H',
-          click: () => sendMenuAction('find-replace'),
-        },
-        { type: 'separator' },
-        {
-          label: 'Edit PDF Ini (Editor Visual)',
-          accelerator: 'CmdOrCtrl+E',
-          click: () => sendMenuAction('send-to-editor'),
-        },
-        {
-          label: 'Tanda Tangan PDF',
-          click: () => sendMenuAction('send-to-sign'),
-        },
-        {
-          label: 'Sensor / Redaksi Permanen',
-          click: () => sendMenuAction('switch-view', 'redact'),
-        },
-      ],
-    },
-    {
-      label: '&Tampilan',
-      submenu: [
-        {
-          label: 'Perbesar (Zoom In)',
-          accelerator: 'CmdOrCtrl+=',
-          click: () => sendMenuAction('zoom-in'),
-        },
-        {
-          label: 'Perkecil (Zoom Out)',
-          accelerator: 'CmdOrCtrl+-',
-          click: () => sendMenuAction('zoom-out'),
-        },
-        {
-          label: 'Ukuran Asli (100%)',
-          accelerator: 'CmdOrCtrl+0',
-          click: () => sendMenuAction('zoom-reset'),
-        },
-        {
-          label: 'Putar Tampilan +90°',
-          accelerator: 'CmdOrCtrl+R',
-          click: () => sendMenuAction('rotate-cw'),
-        },
-        { type: 'separator' },
-        {
-          label: 'Ganti Mode Terang / Gelap',
-          accelerator: 'CmdOrCtrl+Shift+D',
-          click: () => sendMenuAction('toggle-theme'),
-        },
-        {
-          label: 'Layar Penuh',
-          accelerator: 'F11',
-          role: 'togglefullscreen',
-        },
-      ],
-    },
-    {
-      label: '&Alat Pro',
-      submenu: [
-        { label: 'Beranda (Semua Alat)', click: () => sendMenuAction('switch-view', 'home') },
-        { label: 'Pembaca PDF (Multi-Tab)', click: () => sendMenuAction('switch-view', 'reader') },
-        { type: 'separator' },
-        { label: 'Buka Kunci PDF (Batch & ZIP)', click: () => sendMenuAction('switch-view', 'unlock') },
-        { label: 'Proteksi & Enkripsi PDF', click: () => sendMenuAction('switch-view', 'protect') },
-        { label: 'Cek & Verifikasi 6-Poin', click: () => sendMenuAction('switch-view', 'verify') },
-        { type: 'separator' },
-        { label: 'Gabung PDF (Merge)', click: () => sendMenuAction('switch-view', 'merge') },
-        { label: 'Pisah & Ekstrak Halaman', click: () => sendMenuAction('switch-view', 'split') },
-        { label: 'Atur Halaman Visual', click: () => sendMenuAction('switch-view', 'organize') },
-        { type: 'separator' },
-        { label: 'Kompres & Optimasi PDF', click: () => sendMenuAction('switch-view', 'compress') },
-        { label: 'Konversi Dokumen (Word/Excel/PPTX/HTML/Gambar)', click: () => sendMenuAction('switch-view', 'convert') },
-        { label: 'OCR PDF Scan (Cari & Edit Teks Scan)', click: () => sendMenuAction('switch-view', 'ocr') },
-        { label: 'Formulir PDF Interaktif (AcroForm)', click: () => sendMenuAction('switch-view', 'forms') },
-        { label: 'Bandingkan 2 PDF (Compare)', click: () => sendMenuAction('switch-view', 'compare') },
-        { type: 'separator' },
-        { label: 'Potong Halaman, Header/Footer & Flatten', click: () => sendMenuAction('switch-view', 'page-tools') },
-        { label: 'Komentar, Daftar Isi (Bookmarks) & Ukur', click: () => sendMenuAction('switch-view', 'review') },
-        { label: 'Tanda Tangan Digital Sertifikat (.pfx/.p12)', click: () => sendMenuAction('switch-view', 'digisign') },
-        { label: 'Bates Numbering, Preflight, CMYK & PDF/A', click: () => sendMenuAction('switch-view', 'production') },
-        { type: 'separator' },
-        { label: 'Watermark & Nomor Halaman', click: () => sendMenuAction('switch-view', 'watermark') },
-        { label: 'Edit & Sanitasi Metadata', click: () => sendMenuAction('switch-view', 'metadata') },
-      ],
-    },
-    {
-      label: '&Bantuan',
-      submenu: [
-        {
-          label: 'Pintasan Keyboard...',
-          accelerator: 'F1',
-          click: () => sendMenuAction('show-shortcuts'),
-        },
-        {
-          label: 'Periksa Pembaruan...',
-          click: () => sendMenuAction('open-updater'),
-        },
-        {
-          label: 'Panduan Jadikan PDF Default Windows',
-          click: () => sendMenuAction('set-default-pdf'),
-        },
-        { type: 'separator' },
-        {
-          label: 'Tentang PDF Studio Pro',
-          click: () => {
-            dialog.showMessageBox(mainWindow, {
-              type: 'info',
-              title: 'Tentang PDF Studio Pro',
-              message: `PDF Studio Pro v${(() => { try { return require('../../package.json').version; } catch { return app.getVersion(); } })()}`,
-              detail:
-                'Suite PDF Desktop Windows Lengkap & 100% Offline ala Adobe Acrobat Pro.\n\nPembaca Multi-Tab, Edit PDF Interaktif (Font Windows Lengkap), OCR Offline (ID+EN), Formulir AcroForm, Bandingkan 2 PDF, Konversi Word/Excel/PowerPoint/HTML/Gambar, Potong Halaman, Header & Footer, Flatten, Komentar & Sticky Notes, Bookmarks & Hyperlink, Alat Ukur, Tanda Tangan Digital Sertifikat (.p12/.pfx), Bates Numbering, Preflight, CMYK/Grayscale & Arsip PDF/A.',
-              buttons: ['OK'],
-            });
-          },
-        },
-      ],
-    },
-  ];
-
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-}
-
-function collectPdfFilesFromPaths(inputPaths) {
-  const results = [];
-  const seen = new Set();
-
-  function walk(targetPath) {
-    if (!targetPath || !fs.existsSync(targetPath)) return;
-    let stat;
-    try {
-      stat = fs.statSync(targetPath);
-    } catch {
-      return;
-    }
-
-    if (stat.isDirectory()) {
-      let entries = [];
-      try {
-        entries = fs.readdirSync(targetPath, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        const full = path.join(targetPath, entry.name);
-        if (entry.isDirectory()) {
-          walk(full);
-        } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.pdf')) {
-          const normalized = path.resolve(full);
-          if (!seen.has(normalized.toLowerCase())) {
-            seen.add(normalized.toLowerCase());
-            results.push(normalized);
-          }
-        }
-      }
-    } else if (stat.isFile() && targetPath.toLowerCase().endsWith('.pdf')) {
-      const normalized = path.resolve(targetPath);
-      if (!seen.has(normalized.toLowerCase())) {
-        seen.add(normalized.toLowerCase());
-        results.push(normalized);
-      }
-    }
-  }
-
-  for (const p of inputPaths || []) {
-    walk(p);
-  }
-  return results;
-}
-
-function queryDefaultPdfStatus() {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') {
-      return resolve({ isPackaged: app.isPackaged, isDefault: false, currentProgId: null });
-    }
-    execFile(
-      'reg.exe',
-      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pdf\\UserChoice', '/v', 'ProgId'],
-      { windowsHide: true },
-      (err, stdout) => {
-        if (err || !stdout) {
-          return resolve({ isPackaged: app.isPackaged, isDefault: false, currentProgId: null });
-        }
-        const match = stdout.match(/ProgId\s+REG_SZ\s+(.+)/i);
-        const progId = match ? match[1].trim() : null;
-        const isDefault = Boolean(progId && /pdfstudiopro|pdf\.studio\.pro/i.test(progId));
-        resolve({ isPackaged: app.isPackaged, isDefault, currentProgId: progId });
-      }
-    );
-  });
+/** Layar dipasang, dicabut, atau skalanya diubah selagi aplikasi terbuka. */
+function followDisplays() {
+  const { minWidth, minHeight } = smallestSize(workAreas());
+  mainWindow?.setMinimumSize(minWidth, minHeight);
 }
 
 function createWindow() {
-  const iconIco = path.join(__dirname, '..', '..', 'assets', 'icon.ico');
-  const iconPng = path.join(__dirname, '..', '..', 'assets', 'icon.png');
-  const iconPath = fs.existsSync(iconIco) ? iconIco : fs.existsSync(iconPng) ? iconPng : undefined;
-
+  const iconPath = ['icon.ico', 'icon.png'].map((f) => path.join(__dirname, '..', '..', 'assets', f)).find((f) => fs.existsSync(f));
+  closeApproved = false;
+  const { maximized, ...bounds } = windowBounds(settings.get().window, workAreas());
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 860,
-    minWidth: 960,
-    minHeight: 660,
+    ...bounds,
     title: 'PDF Studio Pro',
     backgroundColor: '#f4f6fb',
-    autoHideMenuBar: false,
     icon: iconPath,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: false, // preload memuat engine-registry.js; isi jendela hanya file lokal ber-CSP ketat
+      spellcheck: false,
     },
   });
+  if (maximized) mainWindow.maximize();
 
-  buildAppMenu();
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate({ sendMenuAction, showAbout })));
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
-
-  mainWindow.webContents.on('will-navigate', (event) => {
-    event.preventDefault();
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit' || !mainWindow) return;
+    dialog.showMessageBoxSync(mainWindow, {
+      type: 'error',
+      title: 'PDF Studio Pro',
+      message: 'Tampilan aplikasi berhenti bekerja dan akan dimuat ulang.',
+      detail: 'Perubahan yang belum disimpan bisa dipulihkan setelah aplikasi terbuka lagi.',
+    });
+    mainWindow.reload();
   });
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-
+  mainWindow.on('close', (event) => {
+    const maximized = mainWindow.isMaximized();
+    settings.set({ window: { ...mainWindow.getNormalBounds(), maximized } });
+    if (closeApproved) return;
+    event.preventDefault();
+    closing ||= decideClose().finally(() => (closing = null));
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
+    afterClose?.();
+    afterClose = null;
+  });
+}
+
+/**
+ * Minta jendela menyelesaikan ketikan yang masih terbuka, supaya ikut dihitung sebagai perubahan yang belum disimpan.
+ * Jendela yang menjawab ditunggu sampai selesai; yang macet tidak.
+ */
+function finishTyping() {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1500);
+    onBeforeCloseStep = ({ done }) => {
+      clearTimeout(timer);
+      if (done) resolve();
+    };
+    send('app:before-close');
+  });
+}
+
+async function decideClose() {
+  await finishTyping();
+  if (!mainWindow) return;
+  if (runningJobs.size && !confirmStopJobs()) {
+    afterClose = null;
+    return;
+  }
+  if (unsavedDocuments.length) {
+    const names = unsavedDocuments.slice(0, 5).map((n) => `• ${n}`).join('\n');
+    const rest = unsavedDocuments.length > 5 ? `\n…dan ${unsavedDocuments.length - 5} lainnya` : '';
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      title: 'Perubahan belum disimpan',
+      message: `Simpan perubahan sebelum keluar?`,
+      detail: `${names}${rest}`,
+      buttons: ['Simpan', 'Jangan Simpan', 'Batal'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (choice === 2) afterClose = null;
+    if (choice === 0) send('app:save-all-and-close');
+    if (choice !== 1) return;
+    // Jendela membuang berkas pemulihannya dulu, lalu meminta tutup. Batas waktunya menjaga bila mesin sedang macet.
+    closeApproved = true;
+    send('app:discard-and-close');
+    const window = mainWindow;
+    setTimeout(() => !window.isDestroyed() && window.close(), 3000);
+    return;
+  }
+  closeApproved = true;
+  mainWindow.close();
+}
+
+/** Menutup aplikasi menghentikan pekerjaan yang sedang berjalan, jadi tanyakan dulu. */
+function confirmStopJobs() {
+  const labels = [...new Set(runningJobs.values())];
+  return (
+    dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      title: 'Pekerjaan masih berjalan',
+      message: 'Hentikan pekerjaan dan keluar?',
+      detail: `${labels.map((label) => `• ${label}`).join('\n')}\n\nHasil yang belum selesai tidak akan disimpan.`,
+      buttons: ['Hentikan & Keluar', 'Batal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    }) === 0
+  );
+}
+
+function sendMenuAction(action, payload = null) {
+  send('menu:action', { action, payload });
+}
+
+/** Salinan lisensi yang ikut terpasang di samping aplikasi (lihat build.extraFiles). */
+function licenseFile() {
+  return app.isPackaged ? path.join(path.dirname(process.execPath), 'LICENSE.txt') : path.join(__dirname, '..', '..', 'LICENSE');
+}
+
+function showAbout() {
+  dialog
+    .showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Tentang PDF Studio Pro',
+      message: `PDF Studio Pro v${APP_VERSION}`,
+      detail:
+        'Baca, komentari, edit, susun, amankan, tanda tangani, dan konversi PDF sepenuhnya di komputer Anda. Dokumen tidak pernah dikirim ke internet.\n\n' +
+        'PDF Studio Pro adalah perangkat lunak bebas berlisensi GNU Affero General Public License versi 3 atau yang lebih baru, dan diberikan tanpa jaminan apa pun. ' +
+        'Anda boleh memakai, menyalin, dan mengubahnya. Siapa pun yang menyebarkannya wajib ikut menyediakan kode sumbernya.\n\n' +
+        'Mesin PDF: MuPDF (Artifex Software, AGPL-3.0).\nOCR: Tesseract (Apache-2.0).',
+      buttons: ['OK', 'Baca Lisensi', 'Kode Sumber'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    .then(({ response }) => {
+      if (response === 1) shell.openPath(licenseFile());
+      else if (response === 2 && SOURCE_URL) shell.openExternal(SOURCE_URL);
+    });
+}
+
+/** Folder kerja sementara dari proses yang dulu berhenti mendadak. */
+function cleanOldTempFiles() {
+  fs.readdir(os.tmpdir(), (err, names) => {
+    if (err) return;
+    for (const name of names.filter((n) => /^(pdfpro-|pdf-studio-print-)/.test(n))) {
+      const full = path.join(os.tmpdir(), name);
+      fs.stat(full, (e, st) => {
+        if (!e && Date.now() - st.mtimeMs > 24 * 3600 * 1000) fs.rm(full, { recursive: true, force: true }, () => {});
+      });
+    }
   });
 }
 
 if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
+    const userData = app.getPath('userData');
+    settings = createSettingsStore(path.join(userData, 'settings.json'));
+    const dirs = { PDFPRO_CACHE_DIR: path.join(userData, 'engine-cache'), PDFPRO_RECOVERY_DIR: path.join(userData, 'recovery') };
+    Object.values(dirs).forEach((dir) => fs.mkdirSync(dir, { recursive: true }));
+    Object.assign(process.env, dirs);
+    engines = createEngineClient({
+      fork: (...args) => utilityProcess.fork(...args),
+      env: dirs,
+      log: (line) => console.error(line),
+    });
+    // Aplikasi ini tidak memakai kamera, mikrofon, lokasi, atau notifikasi web.
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(['fullscreen', 'clipboard-sanitized-write'].includes(permission)));
+
     updaterController = createUpdaterController(app, () => mainWindow);
     createWindow();
+    for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, followDisplays);
     updaterController.scheduleStartupCheck();
-
+    cleanOldTempFiles();
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow();
-      }
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
   });
-
-  app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-      app.quit();
-    }
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => {
+    settings?.flush();
+    engines?.dispose();
+    for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
   });
 }
 
-// ==================== APP & OS DEFAULT INTEGRATION ====================
-ipcMain.handle('app:consume-pending-files', async () => {
-  const copy = [...pendingOpenPdfFiles];
-  pendingOpenPdfFiles.length = 0;
-  return copy;
+// ==================== PANGGILAN ENGINE ====================
+let nextJob = 1;
+
+/** Kabari UI tentang pekerjaan yang berjalan (bilah progres global + tombol Batal). */
+function trackJob(entry, jobId) {
+  const base = { jobId, api: entry.api, label: entry.label };
+  if (entry.label) runningJobs.set(jobId, entry.label);
+  send('engine:job', { ...base, type: 'start' });
+  return {
+    onProgress(progress) {
+      send('engine:job', { ...base, type: 'progress', ...progress });
+    },
+    end(result) {
+      runningJobs.delete(jobId);
+      send('engine:job', { ...base, type: 'end', ok: Boolean(result?.ok), cancelled: Boolean(result?.cancelled) });
+      return result;
+    },
+  };
+}
+
+const MERGE = { api: 'mergePdfs', module: 'pdf-pages-engine', fn: 'mergePdfs', label: 'Menggabungkan PDF' };
+const entryFor = (api) => (api === MERGE.api ? MERGE : CALLS.find((c) => c.api === api));
+
+async function runJob(api, payload, requestedId) {
+  const entry = entryFor(api);
+  const jobId = requestedId || `main-${nextJob++}`;
+  const job = trackJob(entry, jobId);
+  return job.end(await engines.callJob(entry, [payload], { jobId, onProgress: job.onProgress }));
+}
+
+/** Folder untuk gambar dari scanner dan papan klip; isinya sering rahasia, jadi dihapus saat aplikasi ditutup. */
+const tempDirs = [];
+function makeTempDir(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pdfpro-${name}-`));
+  tempDirs.push(dir);
+  return dir;
+}
+
+const mainModuleContext = () => ({ getMainWindow: () => mainWindow, BrowserWindow, makeTempDir });
+
+/** Pekerjaan yang memakai jendela atau Microsoft Office berjalan di proses ini; membatalkannya lewat AbortSignal. */
+const mainJobs = new Map(); // jobId → AbortController
+async function runMainJob(entry, jobId, task) {
+  const job = entry.label ? trackJob(entry, jobId) : null;
+  const controller = new AbortController();
+  mainJobs.set(jobId, controller);
+  let result;
+  try {
+    result = await task({ onProgress: job?.onProgress, signal: controller.signal });
+  } catch (err) {
+    console.error(err);
+    result = { ok: false, error: 'Proses gagal dijalankan.', detail: err?.message };
+  } finally {
+    mainJobs.delete(jobId);
+  }
+  return job ? job.end(result) : result;
+}
+
+for (const entry of CALLS.filter((c) => !c.internal)) {
+  ipcMain.handle(entry.channel, async (_event, payload, requestedId) => {
+    const args = entry.positional ? entry.positional.map((key) => payload?.[key] ?? '') : [payload];
+    if (entry.host === 'view') return engines.callView(entry, args);
+    const jobId = requestedId || `main-${nextJob++}`;
+    if (entry.host === 'main') {
+      const callJob = (api, request) => engines.callJob(entryFor(api), [request], { jobId });
+      return runMainJob(entry, jobId, ({ onProgress, signal }) => require(`./${entry.module}`)[entry.fn](...args, onProgress, { ...mainModuleContext(), callJob, signal }));
+    }
+    // Pratinjau datang bertubi-tubi saat pilihan diubah; tidak perlu muncul di bilah pekerjaan.
+    const job = trackJob(payload?.previewOnly ? { ...entry, label: null } : entry, jobId);
+    return job.end(await engines.callJob(entry, args, { jobId, onProgress: job.onProgress }));
+  });
+}
+
+ipcMain.handle('engine:cancel-job', (_event, jobId) => {
+  const task = mainJobs.get(jobId);
+  task?.abort();
+  // Pekerjaan di proses ini bisa sedang menunggu mesin yang memakai id yang sama.
+  return engines.cancelJob(jobId) || Boolean(task);
 });
 
-ipcMain.handle('os:get-default-pdf-status', async () => queryDefaultPdfStatus());
+// Dokumen Office diubah di proses ini, sisanya di proses mesin; keduanya berbagi satu id pekerjaan.
+for (const [channel, task, label] of [
+  ['pro:merge', 'merge', MERGE.label],
+  ['create:pdf', 'create', 'Membuat PDF'],
+]) {
+  ipcMain.handle(channel, (_event, payload, requestedId) => {
+    const jobId = requestedId || `main-${nextJob++}`;
+    const builder = createPdfBuilder({
+      convertOffice: (request, { onProgress, signal }) => require('./office-to-pdf-engine').batchOfficeToPdf(request, onProgress, { ...mainModuleContext(), signal }),
+      callJob: (api, request, onProgress) => engines.callJob(entryFor(api), [request], { jobId, onProgress }),
+    });
+    return runMainJob({ api: channel, label }, jobId, (context) => builder[task](payload, context));
+  });
+}
 
+// ==================== CETAK ====================
+/** Dokumen dengan perubahan belum disimpan hanya ada di proses pembaca; sisanya memakai proses kerja. */
+async function print(payload, requestedId) {
+  const entry = { api: 'readerPrint', module: 'pdf-print-engine', fn: 'renderPrintSheets', label: 'Mencetak' };
+  const jobId = requestedId || `main-${nextJob++}`;
+  const job = trackJob(entry, jobId);
+  const renderSheets = (p, onProgress) =>
+    p.sessionId && p.dirty ? engines.callView(entry, [p], onProgress) : engines.callJob(entry, [{ ...p, sessionId: null }], { jobId, onProgress });
+  let result;
+  try {
+    result = await printService.printDocument(payload, { renderSheets, onProgress: job.onProgress });
+  } catch (err) {
+    console.error(err);
+    result = { ok: false, error: 'Cetakan gagal disiapkan.', detail: err?.message };
+  }
+  return job.end(result);
+}
+
+ipcMain.handle('reader:list-printers', async () => printService.listSystemPrinters(mainWindow));
+ipcMain.handle('reader:print', async (_event, payload, requestedId) => print(payload || {}, requestedId));
+
+// Hasil edit yang belum disimpan dijadikan PDF sementara, supaya pratinjau dan cetakannya sama persis.
+const editorPrintDirs = new Map(); // filePath sementara → folder kerjanya
+ipcMain.handle('editor:prepare-print', async (_event, { filePath, password = '', edits = [] } = {}) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-editor-'));
+  const built = await runJob('applyCanvasEdits', { filePath, password, edits, outputPath: path.join(workDir, 'cetak.pdf') });
+  if (!built.ok) {
+    fs.rm(workDir, { recursive: true, force: true }, () => {});
+    return { ok: false, error: built.error || 'Gagal menyiapkan PDF untuk dicetak.' };
+  }
+  editorPrintDirs.set(built.outputPath, workDir);
+  return { ok: true, filePath: built.outputPath };
+});
+ipcMain.handle('editor:release-print', (_event, filePath) => {
+  const workDir = editorPrintDirs.get(filePath);
+  editorPrintDirs.delete(filePath);
+  if (workDir) fs.rm(workDir, { recursive: true, force: true }, () => {});
+});
+
+// ==================== APLIKASI, PENGATURAN, FILE TERAKHIR ====================
+/** Nama akun Windows; hanya dipakai di komputer ini sebagai isian awal penulis komentar. */
+function readUserName() {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return '';
+  }
+}
+
+ipcMain.handle('app:consume-pending-files', () => pendingOpenPdfFiles.splice(0));
+ipcMain.handle('app:info', () => ({ version: APP_VERSION, isPackaged: app.isPackaged, documents: app.getPath('documents'), userName: readUserName(), officeExtensions: OFFICE_EXTENSIONS, imageExtensions: IMAGE_EXTENSIONS }));
+ipcMain.handle('app:set-unsaved', (_event, names) => {
+  unsavedDocuments = Array.isArray(names) ? names.map(String) : [];
+  mainWindow?.setDocumentEdited?.(unsavedDocuments.length > 0);
+});
+ipcMain.handle('app:set-title', (_event, title) => mainWindow?.setTitle(title ? `${title} — PDF Studio Pro` : 'PDF Studio Pro'));
+ipcMain.handle('app:before-close-step', (_event, step) => onBeforeCloseStep?.(step));
+ipcMain.handle('app:close-cancelled', () => {
+  afterClose = null;
+});
+ipcMain.handle('app:close-now', () => {
+  closeApproved = true;
+  mainWindow?.close();
+});
+ipcMain.handle('app:set-fullscreen', (_event, on) => mainWindow?.setFullScreen(Boolean(on)));
+ipcMain.handle('settings:get', () => {
+  const { recent, window: bounds, ...rest } = settings.get();
+  return rest;
+});
+ipcMain.handle('settings:set', (_event, patch) => {
+  settings.set(patch);
+});
+const signatureVault = () => createVault(path.join(app.getPath('userData'), 'tanda-tangan.dat'), safeStorage);
+ipcMain.handle('signatures:get', () => signatureVault().read());
+ipcMain.handle('signatures:set', (_event, items) => signatureVault().write(Array.isArray(items) ? items : []));
+ipcMain.handle('recent:list', () => settings.listRecent());
+ipcMain.handle('recent:add', (_event, filePath, extra) => {
+  settings.addRecent(filePath, extra);
+  if (filePath) app.addRecentDocument(path.resolve(filePath));
+});
+ipcMain.handle('recent:update', (_event, filePath, patch) => settings.updateRecent(filePath, patch));
+ipcMain.handle('recent:remove', (_event, filePath) => settings.removeRecent(filePath || null));
+
+ipcMain.handle('os:get-default-pdf-status', () => queryDefaultPdfStatus());
 ipcMain.handle('os:open-default-apps', async () => {
   try {
     await shell.openExternal('ms-settings:defaultapps');
     return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err?.message || 'Gagal membuka Pengaturan Windows.' };
+  } catch {
+    return { ok: false, error: 'Pengaturan Windows tidak bisa dibuka. Buka manual: Pengaturan > Aplikasi > Aplikasi default.' };
   }
 });
 
-// ==================== AUTO-UPDATER IPC ====================
-ipcMain.handle('updater:get-state', async () => updaterController.getState());
-ipcMain.handle('updater:save-config', async (_event, cfg) => updaterController.saveConfig(cfg));
-ipcMain.handle('updater:check', async () => updaterController.checkForUpdates({ silent: false }));
-ipcMain.handle('updater:download', async () => updaterController.downloadUpdate());
-ipcMain.handle('updater:install', async (_event, manualExePath) => updaterController.installUpdate(manualExePath || null));
+function queryDefaultPdfStatus() {
+  return new Promise((resolve) => {
+    const none = { isPackaged: app.isPackaged, isDefault: false, currentProgId: null };
+    if (process.platform !== 'win32') return resolve(none);
+    execFile(
+      'reg.exe',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pdf\\UserChoice', '/v', 'ProgId'],
+      { windowsHide: true },
+      (err, stdout) => {
+        const progId = !err && stdout ? stdout.match(/ProgId\s+REG_SZ\s+(.+)/i)?.[1].trim() || null : null;
+        resolve({ ...none, currentProgId: progId, isDefault: Boolean(progId && /pdfstudiopro|pdf\.studio\.pro/i.test(progId)) });
+      }
+    );
+  });
+}
+
+// ==================== PEMBARUAN ====================
+ipcMain.handle('updater:get-state', () => updaterController.getState());
+ipcMain.handle('updater:save-config', (_event, cfg) => updaterController.saveConfig(cfg));
+ipcMain.handle('updater:check', () => updaterController.checkForUpdates({ silent: false }));
+ipcMain.handle('updater:download', () => updaterController.downloadUpdate());
+ipcMain.handle('updater:install', async (_event, manualExePath) => {
+  // Hanya installer yang baru saja dipilih pengguna lewat dialog yang boleh dijalankan.
+  if (manualExePath && manualExePath !== pickedInstallerPath) return { ok: false, error: 'Pilih file installer lewat tombol "Pasang dari File" terlebih dahulu.' };
+  const plan = updaterController.prepareInstall(manualExePath || null);
+  if (!plan.ok) return plan;
+  // Tutup lewat jalur biasa supaya dokumen yang belum disimpan ditanyakan sebelum pemasang berjalan.
+  afterClose = plan.run;
+  mainWindow?.close();
+  return { ok: true };
+});
 ipcMain.handle('dialog:pick-installer-exe', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih File Installer PDF Studio Pro (.exe)',
-    properties: ['openFile'],
-    filters: [{ name: 'Windows Installer (.exe)', extensions: ['exe'] }],
-  });
-  return canceled || filePaths.length === 0 ? null : filePaths[0];
+  pickedInstallerPath = (await pickFiles({ title: 'Pilih File Installer PDF Studio Pro (.exe)', filters: [{ name: 'Windows Installer', extensions: ['exe'] }] }))[0] || null;
+  return pickedInstallerPath;
 });
 
-// ==================== FILE & SAVE DIALOGS ====================
-ipcMain.handle('dialog:pick-pdf-files', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih File PDF',
-    properties: ['openFile', 'multiSelections'],
-    filters: [{ name: 'Dokumen PDF', extensions: ['pdf'] }],
-  });
+// ==================== DIALOG FILE ====================
+async function pickFiles({ title, filters = [], multi = false, folder = false, defaultPath }) {
+  const properties = folder ? ['openDirectory', 'createDirectory'] : ['openFile', ...(multi ? ['multiSelections'] : [])];
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, { title, properties, filters, defaultPath });
   return canceled ? [] : filePaths;
+}
+
+async function pickSave({ title, defaultName, filters }) {
+  // Gambar dari scanner dan papan klip ada di folder sementara; hasilnya jangan ikut disimpan, lalu terhapus, di sana.
+  const inTemp = defaultName && tempDirs.some((dir) => defaultName.toLowerCase().startsWith(dir.toLowerCase()));
+  const defaultPath = inTemp ? path.join(app.getPath('documents'), path.basename(defaultName)) : defaultName;
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, { title, defaultPath, filters });
+  return canceled || !filePath ? null : filePath;
+}
+
+const PDF_FILTER = [{ name: 'Dokumen PDF', extensions: ['pdf'] }];
+
+const first = async (promise) => (await promise)[0] || null;
+ipcMain.handle('dialog:pick-pdf-files', () => pickFiles({ title: 'Pilih File PDF', filters: PDF_FILTER, multi: true }));
+ipcMain.handle('dialog:pick-single-pdf', () => first(pickFiles({ title: 'Pilih File PDF', filters: PDF_FILTER })));
+ipcMain.handle('dialog:pick-pdf-folder', async () => collectPdfFilesFromPaths(await pickFiles({ title: 'Pilih Folder Berisi PDF', folder: true })));
+ipcMain.handle('dialog:pick-output-folder', () => first(pickFiles({ title: 'Pilih Folder Tujuan', folder: true })));
+ipcMain.handle('dialog:pick-single-image', () => first(pickFiles({ title: 'Pilih Gambar', filters: [{ name: 'Gambar (PNG, JPG)', extensions: ['png', 'jpg', 'jpeg'] }] })));
+ipcMain.handle('dialog:pick-files', (_event, options) => pickFiles({ title: 'Pilih File', ...options }));
+ipcMain.handle('dialog:pick-save', (_event, options) => pickSave({ title: 'Simpan', ...options }));
+
+ipcMain.handle('dialog:pick-save-zip', (_event, defaultName) => pickSave({ title: 'Simpan Arsip ZIP', defaultName: defaultName || 'hasil-pdf.zip', filters: [{ name: 'Arsip ZIP', extensions: ['zip'] }] }));
+ipcMain.handle('dialog:pick-save-pdf', (_event, defaultName) => pickSave({ title: 'Simpan File PDF', defaultName: defaultName || 'dokumen-hasil.pdf', filters: PDF_FILTER }));
+ipcMain.handle('dialog:confirm', async (_event, { title = 'PDF Studio Pro', message, detail = '', buttons = ['OK', 'Batal'], type = 'question', defaultId = 0 }) => {
+  const { response } = await dialog.showMessageBox(mainWindow, { type, title, message, detail, buttons, defaultId, cancelId: buttons.length - 1, noLink: true });
+  return response;
 });
 
-ipcMain.handle('dialog:pick-single-pdf', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih File PDF',
-    properties: ['openFile'],
-    filters: [{ name: 'Dokumen PDF', extensions: ['pdf'] }],
-  });
-  return canceled || filePaths.length === 0 ? null : filePaths[0];
-});
-
-ipcMain.handle('dialog:pick-pdf-folder', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih Folder Berisi PDF',
-    properties: ['openDirectory'],
-  });
-  if (canceled || filePaths.length === 0) return [];
-  return collectPdfFilesFromPaths(filePaths);
-});
-
-ipcMain.handle('dialog:pick-output-folder', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih Folder Tujuan Penyimpanan',
-    properties: ['openDirectory', 'createDirectory'],
-  });
-  return canceled || filePaths.length === 0 ? null : filePaths[0];
-});
-
-ipcMain.handle('dialog:pick-save-zip', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan Arsip ZIP',
-    defaultPath: defaultName || 'hasil-pdf.zip',
-    filters: [{ name: 'Arsip ZIP', extensions: ['zip'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-save-pdf', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan File PDF',
-    defaultPath: defaultName || 'dokumen-hasil.pdf',
-    filters: [{ name: 'Dokumen PDF', extensions: ['pdf'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-save-txt', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan File Teks',
-    defaultPath: defaultName || 'ekstrak-teks.txt',
-    filters: [{ name: 'File Teks', extensions: ['txt'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-office-file', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih Dokumen Word, Excel, HTML, atau Teks',
-    properties: ['openFile'],
-    filters: [
-      { name: 'Dokumen Office & Web (DOCX, XLSX, CSV, HTML, TXT)', extensions: ['docx', 'xlsx', 'csv', 'html', 'htm', 'txt', 'md'] },
-      { name: 'Word (.docx)', extensions: ['docx'] },
-      { name: 'Excel / CSV (.xlsx, .csv)', extensions: ['xlsx', 'csv'] },
-      { name: 'HTML / Teks (.html, .txt)', extensions: ['html', 'htm', 'txt', 'md'] },
-    ],
-  });
-  return canceled || filePaths.length === 0 ? null : filePaths[0];
-});
-
-ipcMain.handle('dialog:pick-save-docx', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan Dokumen Word (.docx)',
-    defaultPath: defaultName || 'dokumen.docx',
-    filters: [{ name: 'Microsoft Word', extensions: ['docx'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-save-xlsx', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan Workbook Excel (.xlsx)',
-    defaultPath: defaultName || 'tabel.xlsx',
-    filters: [{ name: 'Microsoft Excel', extensions: ['xlsx'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-save-html', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan Halaman Web (.html)',
-    defaultPath: defaultName || 'dokumen.html',
-    filters: [{ name: 'Dokumen HTML', extensions: ['html'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-save-pptx', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan Presentasi PowerPoint (.pptx)',
-    defaultPath: defaultName || 'presentasi.pptx',
-    filters: [{ name: 'Microsoft PowerPoint', extensions: ['pptx'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-cert-file', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih Sertifikat Digital (.pfx / .p12)',
-    properties: ['openFile'],
-    filters: [{ name: 'Sertifikat Digital PKCS#12 (.pfx, .p12)', extensions: ['pfx', 'p12'] }],
-  });
-  return canceled || filePaths.length === 0 ? null : filePaths[0];
-});
-
-ipcMain.handle('dialog:pick-save-p12', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan Sertifikat Digital (.p12)',
-    defaultPath: defaultName || 'sertifikat-digital.p12',
-    filters: [{ name: 'Sertifikat PKCS#12 (.p12)', extensions: ['p12', 'pfx'] }],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-save-report', async (_event, defaultName) => {
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Simpan Laporan',
-    defaultPath: defaultName || 'laporan.html',
-    filters: [
-      { name: 'Laporan Web (.html)', extensions: ['html'] },
-      { name: 'File Teks (.txt)', extensions: ['txt'] },
-    ],
-  });
-  return canceled ? null : filePath;
-});
-
-ipcMain.handle('dialog:pick-image-files', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih File Gambar',
-    properties: ['openFile', 'multiSelections'],
-    filters: [{ name: 'Gambar (PNG, JPG, BMP, GIF)', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff'] }],
-  });
-  return canceled ? [] : filePaths;
-});
-
-ipcMain.handle('dialog:pick-single-image', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Pilih Gambar Tanda Tangan / Logo (PNG / JPG)',
-    properties: ['openFile'],
-    filters: [{ name: 'Gambar (PNG, JPG)', extensions: ['png', 'jpg', 'jpeg'] }],
-  });
-  return canceled || filePaths.length === 0 ? null : filePaths[0];
-});
-
-ipcMain.handle('fs:read-image-dataurl', async (_event, filePath) => {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  const ext = path.extname(filePath).toLowerCase();
-  const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
-  const bytes = fs.readFileSync(filePath);
-  return `data:${mime};base64,${bytes.toString('base64')}`;
-});
-
-ipcMain.handle('fs:collect-pdfs', async (_event, inputPaths) => collectPdfFilesFromPaths(inputPaths));
-
-ipcMain.handle('fs:save-copy', async (_event, { sourcePath, outputPath }) => {
-  try {
-    if (!sourcePath || !fs.existsSync(sourcePath)) {
-      return { ok: false, error: 'File sumber PDF tidak ditemukan.' };
-    }
-    if (!outputPath) {
-      return { ok: false, error: 'Lokasi simpan tidak valid.' };
-    }
-    const srcAbs = path.resolve(sourcePath);
-    const dstAbs = path.resolve(outputPath);
-    fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
-    if (srcAbs.toLowerCase() !== dstAbs.toLowerCase()) {
-      fs.copyFileSync(srcAbs, dstAbs);
-    }
-    const stat = fs.statSync(dstAbs);
-    return {
-      ok: true,
-      outputPath: dstAbs,
-      outputFileName: path.basename(dstAbs),
-      outputSize: stat.size,
-    };
-  } catch (err) {
-    return { ok: false, error: err?.message || 'Gagal menyimpan salinan PDF.' };
-  }
-});
-
-// ==================== READER IPC HANDLERS ====================
-ipcMain.handle('reader:load', async (_event, payload) => readerEngine.loadReaderDocument(payload));
-ipcMain.handle('reader:render-page', async (_event, payload) => readerEngine.renderReaderPage(payload));
-ipcMain.handle('reader:search', async (_event, payload) => readerEngine.searchReaderDocument(payload));
-ipcMain.handle('reader:list-printers', async () => readerEngine.listSystemPrinters(mainWindow));
-ipcMain.handle('reader:print', async (_event, payload) => readerEngine.printPdfNative(payload, mainWindow));
-
-// ==================== CORE UNLOCK & VERIFY ====================
-ipcMain.handle('pdf:inspect', async (_event, filePath) => pdfEngine.inspectPdf(filePath));
-ipcMain.handle('pdf:verify', async (_event, { filePath, testPassword }) =>
-  pdfEngine.verifyPdf(filePath, testPassword || '')
-);
-ipcMain.handle('pdf:render-page', async (_event, payload) => pdfEngine.renderPagePreview(payload));
-ipcMain.handle('pdf:unlock-single', async (_event, payload) => pdfEngine.unlockSinglePdf(payload));
-ipcMain.handle('pdf:unlock-batch', async (event, payload) =>
-  pdfEngine.unlockBatchPdfs(payload, (progress) => {
-    if (!event.sender.isDestroyed()) {
-      event.sender.send('batch:progress', progress);
-    }
-  })
-);
-
-// ==================== PRO ACROBAT SUITE HANDLERS ====================
-ipcMain.handle('pro:protect', async (_event, payload) => proEngine.protectPdf(payload));
-ipcMain.handle('pro:merge', async (_event, payload) => proEngine.mergePdfs(payload));
-ipcMain.handle('pro:split', async (_event, payload) => proEngine.splitPdf(payload));
-ipcMain.handle('pro:thumbnails', async (_event, payload) => proEngine.getPageThumbnails(payload));
-ipcMain.handle('pro:organize', async (_event, payload) => proEngine.organizePages(payload));
-ipcMain.handle('pro:compress', async (_event, payload) => proEngine.compressPdf(payload));
-ipcMain.handle('pro:pdf-to-images', async (_event, payload) => proEngine.pdfToImages(payload));
-ipcMain.handle('pro:images-to-pdf', async (_event, payload) => proEngine.imagesToPdf(payload));
-ipcMain.handle('pro:extract-text', async (_event, payload) => proEngine.extractText(payload));
-ipcMain.handle('pro:watermark', async (_event, payload) => proEngine.applyWatermarkAndPageNumbers(payload));
-ipcMain.handle('pro:metadata', async (_event, payload) => proEngine.editMetadata(payload));
-ipcMain.handle('pro:redact-search', async (_event, payload) => proEngine.searchRedactMatches(payload));
-ipcMain.handle('pro:redact-apply', async (_event, payload) => proEngine.applyPermanentRedaction(payload));
-ipcMain.handle('pro:sign', async (_event, payload) => proEngine.signPdf(payload));
-
-// ==================== EDITOR & OFFICE CONVERTER HANDLERS ====================
-ipcMain.handle('editor:get-fonts', async () => editorEngine.getAvailableFonts());
-ipcMain.handle('editor:extract-text-lines', async (_event, payload) => editorEngine.extractEditableTextLines(payload));
-ipcMain.handle('editor:apply-edits', async (_event, payload) => editorEngine.applyCanvasEdits(payload));
-ipcMain.handle('editor:find-replace', async (_event, payload) => editorEngine.findAndReplaceText(payload));
-ipcMain.handle('editor:print-current', async (_event, payload) => {
-  const { filePath, password = '', edits = [], ...printOptions } = payload || {};
-  if (!filePath || !fs.existsSync(filePath)) {
-    return { ok: false, error: 'File PDF tidak ditemukan.' };
-  }
-  if (!edits || edits.length === 0) {
-    return readerEngine.printPdfNative({ filePath, password, ...printOptions }, mainWindow);
-  }
-  const tmpPath = path.join(os.tmpdir(), `pdfpro-print-${process.pid}-${Date.now()}.pdf`);
-  try {
-    const built = await editorEngine.applyCanvasEdits({ filePath, password, edits, outputPath: tmpPath });
-    if (!built.ok) return { ok: false, error: built.error || 'Gagal menyiapkan PDF untuk dicetak.' };
-    return await readerEngine.printPdfNative({ filePath: tmpPath, password: '', ...printOptions }, mainWindow);
-  } finally {
+// ==================== BERKAS ====================
+function collectPdfFilesFromPaths(inputPaths) {
+  const results = [];
+  const seen = new Set();
+  const add = (filePath) => {
+    const key = path.resolve(filePath).toLowerCase();
+    if (!filePath.toLowerCase().endsWith('.pdf') || seen.has(key)) return;
+    seen.add(key);
+    results.push(path.resolve(filePath));
+  };
+  const walk = (target, depth) => {
+    let stat;
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      stat = fs.statSync(target);
     } catch {
-      // ignore
+      return;
     }
+    if (stat.isFile()) add(target);
+    if (!stat.isDirectory() || depth > 12) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(target, { withFileTypes: true });
+    } catch {
+      return; // folder tanpa izin baca
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name, 'id', { numeric: true }))) {
+      if (entry.isDirectory()) walk(path.join(target, entry.name), depth + 1);
+      else if (entry.isFile()) add(path.join(target, entry.name));
+    }
+  };
+  (inputPaths || []).filter(Boolean).forEach((p) => walk(p, 0));
+  return results;
+}
+
+function sniffImageMime(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+  if (bytes.subarray(0, 4).toString('latin1') === 'GIF8') return 'image/gif';
+  if (bytes.subarray(0, 2).toString('latin1') === 'BM') return 'image/bmp';
+  if (bytes.subarray(0, 4).toString('latin1') === 'RIFF') return 'image/webp';
+  return 'image/png';
+}
+
+ipcMain.handle('fs:read-image-dataurl', (_event, filePath) => {
+  try {
+    const bytes = fs.readFileSync(filePath);
+    return `data:${sniffImageMime(bytes)};base64,${bytes.toString('base64')}`;
+  } catch {
+    return null;
   }
 });
-ipcMain.handle('convert:pdf-to-word', async (_event, payload) => convertEngine.pdfToWord(payload));
-ipcMain.handle('convert:pdf-to-excel', async (_event, payload) => convertEngine.pdfToExcel(payload));
-ipcMain.handle('convert:pdf-to-html', async (_event, payload) => convertEngine.pdfToHtml(payload));
-ipcMain.handle('convert:pdf-to-pptx', async (_event, payload) => convertEngine.pdfToPptx(payload));
-ipcMain.handle('convert:office-to-pdf', async (_event, payload) => convertEngine.officeToPdf(payload));
-
-// ==================== ACROBAT PRO v3.0.0 HANDLERS ====================
-ipcMain.handle('acrobat:ocr', async (event, payload) =>
-  acrobatEngine.runOcrPdf(payload, (progress) => {
-    if (!event.sender.isDestroyed()) {
-      event.sender.send('ocr:progress', progress);
-    }
-  })
-);
-ipcMain.handle('acrobat:forms-inspect', async (_event, payload) => acrobatEngine.inspectFormFields(payload));
-ipcMain.handle('acrobat:forms-save', async (_event, payload) => acrobatEngine.fillAndCreateFormFields(payload));
-ipcMain.handle('acrobat:compare', async (_event, payload) => acrobatEngine.comparePdfs(payload));
-ipcMain.handle('acrobat:crop', async (_event, payload) => acrobatEngine.cropPdfPages(payload));
-ipcMain.handle('acrobat:header-footer', async (_event, payload) => acrobatEngine.applyHeaderFooter(payload));
-ipcMain.handle('acrobat:flatten', async (_event, payload) => acrobatEngine.flattenPdf(payload));
-ipcMain.handle('acrobat:preflight', async (_event, payload) => acrobatEngine.runPreflightAudit(payload));
-ipcMain.handle('acrobat:colorspace', async (_event, payload) => acrobatEngine.convertColorSpace(payload));
-ipcMain.handle('acrobat:pdfa', async (_event, payload) => acrobatEngine.convertToPdfA(payload));
-
-ipcMain.handle('review:comments-list', async (_event, payload) => reviewEngine.listComments(payload));
-ipcMain.handle('review:comments-save', async (_event, payload) => reviewEngine.saveComments(payload));
-ipcMain.handle('review:comments-export', async (_event, payload) => reviewEngine.exportCommentsSummary(payload));
-ipcMain.handle('review:bookmarks-get', async (_event, payload) => reviewEngine.getBookmarksAndLinks(payload));
-ipcMain.handle('review:bookmarks-save', async (_event, payload) => reviewEngine.saveBookmarksAndLinks(payload));
-ipcMain.handle('review:measure-stamp', async (_event, payload) => reviewEngine.stampMeasurements(payload));
-ipcMain.handle('review:bates', async (_event, payload) => reviewEngine.applyBatesNumbering(payload));
-
-ipcMain.handle('digisign:generate-p12', async (_event, payload) => digitalSignEngine.generateSelfSignedP12(payload));
-ipcMain.handle('digisign:inspect-cert', async (_event, payload) => digitalSignEngine.inspectCertificate(payload));
-ipcMain.handle('digisign:sign', async (_event, payload) => digitalSignEngine.signPdfWithCertificate(payload));
-ipcMain.handle('digisign:verify', async (_event, payload) => digitalSignEngine.verifyDigitalSignatures(payload));
-
-// ==================== SHELL ====================
-ipcMain.handle('shell:open-path', async (_event, targetPath) => {
-  if (!targetPath || !fs.existsSync(targetPath)) {
-    return { ok: false, error: 'File atau folder tidak ditemukan.' };
-  }
-  const err = await shell.openPath(targetPath);
-  return { ok: !err, error: err || null };
-});
-
-ipcMain.handle('shell:show-in-folder', async (_event, targetPath) => {
-  if (!targetPath || !fs.existsSync(targetPath)) {
+ipcMain.handle('fs:collect-pdfs', (_event, inputPaths) => collectPdfFilesFromPaths(inputPaths));
+ipcMain.handle('fs:stat', (_event, filePath) => {
+  try {
+    const st = fs.statSync(filePath);
+    return { ok: true, size: st.size, mtimeMs: st.mtimeMs, isDirectory: st.isDirectory() };
+  } catch {
     return { ok: false, error: 'File tidak ditemukan.' };
   }
+});
+// ==================== SHELL & PAPAN KLIP ====================
+ipcMain.handle('shell:open-path', async (_event, targetPath) => {
+  if (!targetPath || !fs.existsSync(targetPath)) return { ok: false, error: 'File atau folder tidak ditemukan.' };
+  const err = await shell.openPath(targetPath);
+  return err ? { ok: false, error: 'Windows tidak bisa membuka file ini. Pastikan ada aplikasi yang cocok.' } : { ok: true };
+});
+ipcMain.handle('shell:show-in-folder', (_event, targetPath) => {
+  if (!targetPath || !fs.existsSync(targetPath)) return { ok: false, error: 'File tidak ditemukan.' };
   shell.showItemInFolder(targetPath);
   return { ok: true };
+});
+/** Tautan di dalam PDF berasal dari pihak lain, jadi alamatnya selalu ditunjukkan dulu. */
+ipcMain.handle('shell:open-link', async (_event, uri) => {
+  let url;
+  try {
+    url = new URL(String(uri || ''));
+  } catch {
+    return { ok: false, error: 'Alamat tautan tidak valid.' };
+  }
+  if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) return { ok: false, error: `Tautan jenis "${url.protocol}" tidak dibuka demi keamanan.` };
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    title: 'Buka tautan dari dokumen',
+    message: url.protocol === 'mailto:' ? 'Kirim email ke alamat ini?' : 'Buka alamat ini di browser?',
+    detail: url.href.length > 400 ? `${url.href.slice(0, 400)}…` : url.href,
+    buttons: ['Buka', 'Batal'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response !== 0) return { ok: false, cancelled: true, error: 'Dibatalkan.' };
+  await shell.openExternal(url.href);
+  return { ok: true };
+});
+/** Gambar di papan klip (misalnya tangkapan layar) dijadikan file sementara supaya bisa diperlakukan seperti file lain. */
+ipcMain.handle('clipboard:image-file', () => {
+  const image = clipboard.readImage();
+  if (image.isEmpty()) return { ok: false, error: 'Tidak ada gambar di papan klip. Salin gambar atau tangkapan layar dulu.' };
+  const filePath = path.join(makeTempDir('klip'), 'Papan klip.png');
+  fs.writeFileSync(filePath, image.toPNG());
+  return { ok: true, filePath };
+});
+ipcMain.handle('clipboard:write-text', (_event, text) => clipboard.writeText(String(text ?? '')));
+ipcMain.handle('clipboard:write-image', (_event, { width, height, data }) => {
+  const bgra = Buffer.from(data);
+  for (let i = 0; i < bgra.length; i += 4) [bgra[i], bgra[i + 2]] = [bgra[i + 2], bgra[i]];
+  clipboard.writeImage(nativeImage.createFromBitmap(bgra, { width, height }));
+  return { ok: true };
+});
+ipcMain.handle('fs:save-image', (_event, { width, height, data, outputPath }) => {
+  try {
+    const bgra = Buffer.from(data);
+    for (let i = 0; i < bgra.length; i += 4) [bgra[i], bgra[i + 2]] = [bgra[i + 2], bgra[i]];
+    const image = nativeImage.createFromBitmap(bgra, { width, height });
+    fs.writeFileSync(outputPath, /\.jpe?g$/i.test(outputPath) ? image.toJPEG(92) : image.toPNG());
+    return { ok: true, outputPath, outputFileName: path.basename(outputPath) };
+  } catch {
+    return { ok: false, error: 'Gambar gagal disimpan.' };
+  }
 });

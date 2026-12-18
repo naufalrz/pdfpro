@@ -146,6 +146,34 @@ function normalizeReleaseNotes(raw) {
   return '';
 }
 
+/** Pesan kesalahan jaringan dan unduhan dalam bahasa yang bisa ditindaklanjuti. */
+function explainError(raw) {
+  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ETIMEDOUT|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|net::/i.test(raw)) return 'Server pembaruan tidak bisa dihubungi. Periksa koneksi internet lalu coba lagi.';
+  if (/sha512|checksum|signature/i.test(raw)) return 'File pembaruan rusak saat diunduh. Unduh sekali lagi.';
+  if (/ENOSPC/i.test(raw)) return 'Ruang penyimpanan tidak cukup untuk mengunduh pembaruan.';
+  return 'Pembaruan belum bisa diperiksa atau diunduh. Coba lagi beberapa saat lagi.';
+}
+
+/** Periksa file installer sebelum aplikasi ditutup. Mengembalikan pesan kesalahan, atau null bila layak dijalankan. */
+function checkInstaller(filePath) {
+  if (!fs.existsSync(filePath)) return 'File installer tidak ditemukan.';
+  const head = Buffer.alloc(2);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    fs.readSync(fd, head, 0, 2, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (head.toString('latin1') !== 'MZ') return 'File ini bukan installer Windows, atau rusak saat disalin.';
+  // latest.yml yang disalin bersama installer memuat sidik jarinya.
+  const sidecar = path.join(path.dirname(filePath), 'latest.yml');
+  if (fs.existsSync(sidecar)) {
+    const meta = parseLatestYml(fs.readFileSync(sidecar, 'utf8'));
+    if (meta?.sha512 && meta.installerFile === path.basename(filePath) && computeFileSha512Base64(filePath) !== meta.sha512) return 'File installer tidak cocok dengan latest.yml di folder yang sama. Salin ulang dari sumbernya.';
+  }
+  return null;
+}
+
 function createUpdaterController(electronApp, getMainWindow) {
   let pkgVersion = null;
   try {
@@ -234,6 +262,13 @@ function createUpdaterController(electronApp, getMainWindow) {
     }
   }
 
+  function reportError(err) {
+    const raw = String(err?.message || err || '');
+    // Belum ada rilis di server bukan kesalahan bagi pengguna.
+    if (/\b404\b|Cannot find latest\.yml|No published versions/i.test(raw)) emitStatus({ state: 'not-available', message: `Belum ada versi baru. Anda memakai v${currentVersion}.` });
+    else emitStatus({ state: 'error', message: explainError(raw) });
+  }
+
   function ensureElectronUpdater() {
     if (autoUpdater) return autoUpdater;
     const mod = require('electron-updater');
@@ -281,18 +316,11 @@ function createUpdaterController(electronApp, getMainWindow) {
           source: config.provider,
           latestVersion: info.version,
           percent: 100,
-          message: `Pembaruan v${info.version} selesai diunduh! Klik "Restart & Pasang" untuk memperbarui.`,
+          message: `Versi ${info.version} selesai diunduh dan siap dipasang.`,
         });
       });
       autoUpdater.on('error', (err) => {
-        const raw = String(err?.message || err || '');
-        let friendly = 'Gagal memeriksa pembaruan sementara waktu. Silakan coba beberapa saat lagi.';
-        if (/ENOTFOUND|ECONNREFUSED|ERR_INTERNET_DISCONNECTED|ETIMEDOUT|net::/i.test(raw)) {
-          friendly = 'Tidak dapat terhubung ke internet. Pastikan koneksi aktif lalu coba lagi.';
-        } else if (/404|Cannot find latest\.yml|No published versions/i.test(raw)) {
-          friendly = `Belum ada pembaruan baru yang siap diunduh (versi Anda saat ini v${currentVersion}).`;
-        }
-        emitStatus({ state: 'error', message: friendly });
+        reportError(err);
       });
     }
     return autoUpdater;
@@ -316,10 +344,8 @@ function createUpdaterController(electronApp, getMainWindow) {
       await updater.checkForUpdates();
       return { ok: true, state: state.state };
     } catch (err) {
-      if (!silent) {
-        emitStatus({ state: 'error', message: 'Tidak dapat memeriksa pembaruan saat ini. Pastikan koneksi internet aktif.' });
-      }
-      return { ok: false, state: 'error' };
+      if (!silent) reportError(err);
+      return { ok: false, state: state.state };
     }
   }
 
@@ -333,28 +359,31 @@ function createUpdaterController(electronApp, getMainWindow) {
       await updater.downloadUpdate();
       return { ok: true };
     } catch (err) {
-      emitStatus({ state: 'error', message: err?.message || 'Gagal mengunduh pembaruan.' });
-      return { ok: false, error: err?.message };
+      reportError(err);
+      return { ok: false, error: state.message };
     }
   }
 
-  async function installUpdate(manualExePath = null) {
+  /**
+   * Periksa apakah ada yang bisa dipasang, tanpa menjalankannya. Pemasang menutup aplikasi, jadi pemanggil harus
+   * membereskan dokumen yang belum disimpan dulu, baru memanggil `run`.
+   */
+  function prepareInstall(manualExePath = null) {
     const exeToRun = manualExePath || (state.source === 'local' ? state.localInstallerPath : null);
     if (exeToRun) {
-      if (!fs.existsSync(exeToRun)) {
-        return { ok: false, error: 'File installer pembaruan tidak ditemukan.' };
-      }
-      const child = spawn(exeToRun, [], { detached: true, stdio: 'ignore' });
-      child.unref();
-      electronApp.quit();
-      return { ok: true };
+      const problem = checkInstaller(exeToRun);
+      if (problem) return { ok: false, error: problem };
+      return {
+        ok: true,
+        run() {
+          const child = spawn(exeToRun, [], { detached: true, stdio: 'ignore' });
+          child.on('error', (err) => console.error('Installer gagal dijalankan:', err.message));
+          child.unref();
+          electronApp.quit();
+        },
+      };
     }
-
-    if (autoUpdater && state.state === 'downloaded') {
-      autoUpdater.quitAndInstall(false, true);
-      return { ok: true };
-    }
-
+    if (autoUpdater && state.state === 'downloaded') return { ok: true, run: () => autoUpdater.quitAndInstall(false, true) };
     return { ok: false, error: 'Belum ada paket pembaruan yang siap dipasang.' };
   }
 
@@ -377,7 +406,7 @@ function createUpdaterController(electronApp, getMainWindow) {
     saveConfig,
     checkForUpdates,
     downloadUpdate,
-    installUpdate,
+    prepareInstall,
     scheduleStartupCheck,
   };
 }
@@ -387,5 +416,7 @@ module.exports = {
   parseLatestYml,
   computeFileSha512Base64,
   checkLocalFolderUpdate,
+  checkInstaller,
+  explainError,
   createUpdaterController,
 };

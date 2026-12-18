@@ -1,18 +1,22 @@
+// Sisi baca pembaca: gambar halaman, teks, pencarian, gambar mini, potongan halaman, dan layer.
+// Perubahan dokumen (komentar, halaman, simpan, urungkan) diuji di pdf-session.test.js.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const readerEngine = require('../src/main/pdf-reader-engine');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-reader-test-'));
+process.env.PDFPRO_RECOVERY_DIR = path.join(tmp, 'pemulihan');
+const core = require('../src/main/pdf-core');
+const session = require('../src/main/pdf-session-engine');
 
 async function runTests() {
-  const mupdfMod = await import('mupdf');
-  const mupdf = mupdfMod.default || mupdfMod;
-  mupdf.setLog({ error() {}, warning() {} });
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-reader-test-'));
+  const mupdf = await core.getMuPDF();
+  const p = (name) => path.join(tmp, name);
   let passed = 0;
-
+  let total = 0;
   async function test(name, fn) {
+    total++;
     try {
       await fn();
       passed++;
@@ -23,77 +27,162 @@ async function runTests() {
       process.exitCode = 1;
     }
   }
-
-  console.log('\nMenjalankan pengujian Pembaca PDF Multi-Tab (Reader Engine)...\n');
-
-  try {
+  const ok = (res) => {
+    assert.equal(res.ok, true, res.error);
+    return res;
+  };
+  function makePdf(name, pages, options = 'compress', prepare = null) {
     const doc = new mupdf.PDFDocument();
-    const fObj = doc.addSimpleFont(new mupdf.Font('Helvetica'));
-    const res = doc.newDictionary();
-    const fd = doc.newDictionary();
-    fd.put('F1', fObj);
-    res.put('Font', fd);
-
-    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, res, 'BT /F1 16 Tf 56 760 Td (Bab 1: Pendahuluan Kontrak Resmi) Tj ET'));
-    doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, res, 'BT /F1 16 Tf 56 760 Td (Bab 2: Ketentuan Kontrak Kerja) Tj ET'));
-
-    const openPdf = path.join(tmpDir, 'baca-terbuka.pdf');
-    fs.writeFileSync(openPdf, Buffer.from(doc.saveToBuffer('compress').asUint8Array()));
-
-    const lockedPdf = path.join(tmpDir, 'baca-terkunci.pdf');
-    fs.writeFileSync(
-      lockedPdf,
-      Buffer.from(doc.saveToBuffer('encrypt=aes-256,user-password=baca123,owner-password=owner123,permissions=0').asUint8Array())
-    );
+    const font = doc.addSimpleFont(new mupdf.Font('Helvetica'));
+    for (const { box = [0, 0, 595, 842], rotate = 0, content } of pages) {
+      const fonts = doc.newDictionary();
+      fonts.put('F1', font);
+      const resources = doc.newDictionary();
+      resources.put('Font', fonts);
+      doc.insertPage(-1, doc.addPage(box, rotate, resources, Buffer.from(content, 'latin1')));
+    }
+    prepare?.(doc);
+    fs.writeFileSync(p(name), Buffer.from(doc.saveToBuffer(options).asUint8Array()));
     doc.destroy();
+    return p(name);
+  }
+  const line = (text, x, y, size = 16) => `BT /F1 ${size} Tf ${x} ${y} Td (${text}) Tj ET `;
+  async function open(filePath, extra = {}) {
+    const info = ok(await session.sessionOpen({ filePath, ...extra }));
+    const { sessionId } = info;
+    return { info, call: async (fn, payload = {}) => ok(await session[fn]({ sessionId, ...payload })), raw: (fn, payload = {}) => session[fn]({ sessionId, ...payload }) };
+  }
+  /** Batas titik gelap sebuah gambar, 0..1 dari kiri atas. */
+  function inkBox({ width, height, data }) {
+    let [x0, y0, x1, y1] = [width, height, -1, -1];
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        if (data[i] + data[i + 1] + data[i + 2] >= 384) continue;
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y);
+      }
+    return { x: x0 / width, y: y0 / height, w: (x1 + 1 - x0) / width, h: (y1 + 1 - y0) / height };
+  }
+  const inside = (inner, outer, slack = 0.01) => inner.x >= outer.x - slack && inner.y >= outer.y - slack && inner.x + inner.w <= outer.x + outer.w + slack && inner.y + inner.h <= outer.y + outer.h + slack;
 
-    await test('1. Muat PDF di Pembaca (deteksi jumlah halaman & metadata)', async () => {
-      const info = await readerEngine.loadReaderDocument({ filePath: openPdf });
-      assert.equal(info.ok, true);
-      assert.equal(info.needsPassword, false);
-      assert.equal(info.pageCount, 2);
+  console.log('\nMenjalankan pengujian sisi baca pembaca...\n');
+  try {
+    const book = makePdf('baca.pdf', [
+      { content: line('Bab 1: Pendahuluan Kontrak Resmi', 56, 760) },
+      { content: line('Bab 2: Ketentuan Kontrak Kerja', 56, 760) + line('kontrakan lama di Jalan Caf\xe9', 56, 700) },
+      { content: '0.8 g 0 0 595 842 re f' },
+    ]);
+
+    await test('Gambar halaman mengikuti zoom dan putaran tampilan, dan teksnya di tempat yang sama dengan lapisan teks', async () => {
+      const doc = await open(book);
+      const upright = await doc.call('sessionRender', { pageIndex: 0, scale: 1.5 });
+      assert.deepEqual([upright.width, upright.height], [Math.round(595 * 1.5), Math.round(842 * 1.5)]);
+      const turned = await doc.call('sessionRender', { pageIndex: 0, scale: 1.5, rotation: 90 });
+      assert.deepEqual([turned.width, turned.height], [upright.height, upright.width]);
+      const { lines } = await doc.call('sessionTextLayer', { pageIndex: 0 });
+      const words = lines.flatMap((l) => l.words);
+      assert.deepEqual(words.map((w) => w.t), ['Bab', '1:', 'Pendahuluan', 'Kontrak', 'Resmi']);
+      const x0 = Math.min(...words.map((w) => w.x));
+      const textBox = { x: x0, y: Math.min(...words.map((w) => w.y)), w: Math.max(...words.map((w) => w.x + w.w)) - x0, h: Math.max(...words.map((w) => w.h)) };
+      assert.ok(inside(inkBox(upright), textBox), 'sorotan teks tidak menutup hurufnya');
+      const ink = inkBox(turned);
+      assert.ok(ink.x > 0.8 && ink.h > ink.w, 'sesudah diputar 90°, teks atas berada di kanan');
     });
 
-    await test('2. Muat PDF terenkripsi AES-256 di Pembaca (tolak salah, terima benar)', async () => {
-      const locked = await readerEngine.loadReaderDocument({ filePath: lockedPdf });
-      assert.equal(locked.ok, true);
-      assert.equal(locked.needsPassword, true);
-
-      const wrong = await readerEngine.loadReaderDocument({ filePath: lockedPdf, password: 'salah' });
-      assert.equal(wrong.wrongPassword, true);
-
-      const right = await readerEngine.loadReaderDocument({ filePath: lockedPdf, password: 'baca123' });
-      assert.equal(right.needsPassword, false);
-      assert.equal(right.pageCount, 2);
+    await test('Potongan halaman untuk zoom tinggi sama dengan bagian yang sama dari gambar penuh', async () => {
+      const doc = await open(book);
+      const full = await doc.call('sessionRender', { pageIndex: 0, scale: 2 });
+      const clip = { x: 100, y: 120, w: 300, h: 80 };
+      const part = await doc.call('sessionRender', { pageIndex: 0, scale: 2, clip });
+      assert.deepEqual([part.width, part.height], [300, 80]);
+      let difference = 0;
+      for (let y = 0; y < clip.h; y++) for (let x = 0; x < clip.w; x++) difference = Math.max(difference, Math.abs(part.data[(y * clip.w + x) * 4] - full.data[((y + clip.y) * full.width + x + clip.x) * 4]));
+      assert.ok(difference <= 8, `selisih ${difference}`);
+      const capped = await doc.call('sessionRender', { pageIndex: 0, scale: 60 });
+      assert.ok(capped.scale < 60 && capped.width * capped.height < 80e6, 'gambar raksasa dibatasi, bukan menghabiskan memori');
+      assert.match((await doc.raw('sessionRender', { pageIndex: 9 })).error, /Halaman tidak ada/);
     });
 
-    await test('3. Render halaman dengan zoom & rotasi +90 derajat', async () => {
-      const r0 = await readerEngine.renderReaderPage({ filePath: openPdf, pageIndex: 0, scale: 1.5, rotation: 0 });
-      const r90 = await readerEngine.renderReaderPage({ filePath: openPdf, pageIndex: 0, scale: 1.5, rotation: 90 });
-      assert.equal(r0.ok, true);
-      assert.equal(r90.ok, true);
-      assert.ok(r0.height > r0.width);
-      assert.ok(r90.width > r90.height);
+    await test('Pencarian: huruf besar-kecil, kata utuh, aksen, pola, rentang, dan letak sorotan', async () => {
+      const doc = await open(book);
+      const find = (query, options = {}) => doc.call('sessionSearch', { query, ...options });
+      const all = await find('KONTRAK');
+      assert.deepEqual(all.matches.map((m) => m.pageIndex), [0, 1, 1]);
+      assert.equal((await find('KONTRAK', { caseSensitive: true })).totalMatches, 0);
+      assert.equal((await find('kontrak', { wholeWord: true })).totalMatches, 2);
+      assert.equal((await find('cafe')).totalMatches, 1, 'aksen diabaikan');
+      assert.equal((await find('cafe', { ignoreAccents: false })).totalMatches, 0);
+      assert.equal((await find('Bab \\d:', { regex: true })).totalMatches, 2);
+      assert.equal((await find('kontrak', { pageRange: '2' })).totalMatches, 2);
+      assert.equal((await find('   ')).totalMatches, 0);
+      assert.equal(all.noTextPages, 1, 'halaman tanpa teks dikabarkan supaya bisa ditawari OCR');
+      const image = await doc.call('sessionRender', { pageIndex: 0, scale: 2 });
+      const [rect] = all.matches[0].rects;
+      const shown = inkBox(image);
+      assert.ok(rect.xNorm > shown.x && rect.xNorm + rect.wNorm < shown.x + shown.w && rect.yNorm < shown.y + shown.h && rect.yNorm + rect.hNorm > shown.y);
+      const bad = await doc.raw('sessionSearch', { query: '(', regex: true });
+      assert.equal(bad.ok, false);
+      assert.ok(bad.error.length > 10);
     });
 
-    await test('4. Pencarian teks lintas halaman (Ctrl+F) case-insensitive dengan koordinat highlight akurat', async () => {
-      const search = await readerEngine.searchReaderDocument({ filePath: openPdf, query: 'KONTRAK' });
-      assert.equal(search.ok, true);
-      assert.equal(search.totalMatches, 2);
-      assert.equal(search.matches[0].pageIndex, 0);
-      assert.equal(search.matches[1].pageIndex, 1);
-      assert.ok(search.matches[0].rects[0].xNorm >= 0 && search.matches[0].rects[0].wNorm > 0);
+    await test('Pencarian yang digantikan ketikan berikutnya berhenti, hasil yang sangat banyak dibatasi', async () => {
+      const long = makePdf('panjang.pdf', Array.from({ length: 30 }, () => ({ content: Array.from({ length: 40 }, (_, i) => line('data data data data data data data data', 40, 800 - i * 18, 10)).join('') })));
+      const doc = await open(long);
+      const [old, fresh] = await Promise.all([doc.raw('sessionSearch', { query: 'dat' }), doc.raw('sessionSearch', { query: 'data' })]);
+      assert.equal(old.superseded, true);
+      assert.equal(ok(fresh).truncated, true);
+      assert.ok(fresh.totalMatches >= 1000);
     });
 
-    await test('5. Parser rentang halaman cetak (Semua, Tunggal, Rentang Campuran)', async () => {
-      assert.deepEqual(readerEngine.parsePrintPageRange('', 5), [0, 1, 2, 3, 4]);
-      assert.deepEqual(readerEngine.parsePrintPageRange('2', 5), [1]);
-      assert.deepEqual(readerEngine.parsePrintPageRange('1-3, 5', 5), [0, 1, 2, 4]);
+    await test('Gambar mini, potongan Snapshot, dan nomor halaman di luar dokumen', async () => {
+      const doc = await open(book);
+      const { items } = await doc.call('sessionThumbnails', { pageIndexes: [2, 0, 99], maxEdge: 120 });
+      assert.deepEqual(items.map((i) => i.pageIndex), [2, 0]);
+      assert.ok(items.every((i) => Math.max(i.width, i.height) === 120));
+      const shot = await doc.call('sessionCopyRegion', { pageIndex: 2, xNorm: 0.25, yNorm: 0.25, wNorm: 0.5, hNorm: 0.25, dpi: 144 });
+      assert.ok(Math.abs(shot.width - 595) <= 1 && Math.abs(shot.height - 421) <= 1);
+      assert.equal(shot.dpi, 144);
+      assert.ok(Math.abs(shot.data[0] - 204) <= 2);
+      assert.match((await doc.raw('sessionCopyRegion', { pageIndex: 0, xNorm: 0, yNorm: 0, wNorm: 0, hNorm: 0 })).error, /Tandai area/);
     });
 
-    console.log(`\nHasil: ${passed}/5 pengujian Reader Engine lulus!\n`);
+    await test('Layer bisa disembunyikan dan ditampilkan lagi tanpa mengubah dokumen', async () => {
+      const layered = makePdf('layer.pdf', [{ content: '/OC /L1 BDC 0 g 100 400 200 200 re f EMC' }], 'compress', (doc) => {
+        const group = doc.addObject(doc.newDictionary());
+        group.put('Type', doc.newName('OCG'));
+        group.put('Name', doc.newString('Catatan Gambar'));
+        const usual = doc.newDictionary();
+        const on = doc.newArray();
+        on.push(group);
+        usual.put('ON', on);
+        usual.put('Order', on);
+        const list = doc.newArray();
+        list.push(group);
+        const props = doc.newDictionary();
+        props.put('OCGs', list);
+        props.put('D', usual);
+        doc.getTrailer().get('Root').put('OCProperties', props);
+        const names = doc.newDictionary();
+        names.put('L1', group);
+        doc.findPage(0).get('Resources').put('Properties', names);
+      });
+      const doc = await open(layered);
+      assert.deepEqual(doc.info.layers.map((l) => [l.name, l.visible]), [['Catatan Gambar', true]]);
+      const inkAt = async () => inkBox(await doc.call('sessionRender', { pageIndex: 0, scale: 0.5 })).w > 0.2;
+      assert.equal(await inkAt(), true);
+      const hidden = await doc.call('sessionLayer', { index: 0, visible: false });
+      assert.deepEqual([hidden.layers[0].visible, hidden.dirty], [false, false]);
+      assert.equal(await inkAt(), false);
+      await doc.call('sessionLayer', { index: 0, visible: true });
+      assert.equal(await inkAt(), true);
+    });
+
+    console.log(`\nHasil: ${passed}/${total} pengujian sisi baca pembaca lulus!\n`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
