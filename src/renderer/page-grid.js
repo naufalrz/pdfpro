@@ -14,7 +14,7 @@
   class PageGrid {
     /**
      * @param options
-     *   pages()                    daftar { width, height, label? }
+     *   pages()                    daftar { width, height, label?, title? }
      *   edge()                     sisi panjang gambar mini dalam piksel
      *   load(indexes, maxEdge)     → { ok, items: [{ pageIndex, width, height, data } | { pageIndex, error }] }
      *   cache, selection           Map dan Set milik pemanggil (boleh bertahan antarbangun)
@@ -55,8 +55,12 @@
       return now >= 0 ? [now] : [];
     }
 
+    titleOf(i) {
+      return this.pages[i]?.title ?? `Halaman ${this.labelOf(i)}`;
+    }
+
     nameOf(list) {
-      return list.length === 1 ? `Halaman ${this.labelOf(list[0])}` : `${list.length} halaman`;
+      return list.length === 1 ? this.titleOf(list[0]) : `${list.length} halaman`;
     }
 
     // -------------------------------------------------------------------------
@@ -86,7 +90,7 @@
       const edge = this.options.edge();
       const scale = edge / Math.max(p.width, p.height);
       const box = el('div.th-box', { style: { width: `${Math.max(8, p.width * scale)}px`, height: `${Math.max(8, p.height * scale)}px` } });
-      const node = el('div.th', { role: 'option', dataset: { i }, title: `Halaman ${this.labelOf(i)}` }, el('div.th-frame', { style: { height: `${edge}px` } }, box), el('span.th-label', {}, this.labelOf(i)));
+      const node = el('div.th', { role: 'option', dataset: { i }, title: this.titleOf(i) }, el('div.th-frame', { style: { height: `${edge}px` } }, box), el('span.th-label', {}, this.labelOf(i)));
       node.box = box;
       this.place(i, node);
       this.fill(i, node);
@@ -133,12 +137,17 @@
       if (!want.length) return;
       this.loading = true;
       const generation = this.options.generation?.() || 0;
-      const res = await this.options.load(want, Math.round(this.options.edge() * devicePixelRatio));
-      this.loading = false;
-      if (this.dead || !res?.ok) return;
+      let res = null;
+      try {
+        res = await this.options.load(want, Math.round(this.options.edge() * devicePixelRatio));
+      } finally {
+        this.loading = false; // pemuatan yang gagal tidak boleh menghentikan pemuatan berikutnya
+      }
+      if (this.dead) return;
       if (generation === (this.options.generation?.() || 0)) {
+        if (!res?.ok) return;
         for (const item of res.items) {
-          this.cache.set(item.pageIndex, item.error ? el('span.th-bad', {}, icon('warning', 18)) : paintCanvas(el('canvas'), item));
+          this.cache.set(item.pageIndex, item.node || (item.error ? el('span.th-bad', {}, icon('warning', 18)) : paintCanvas(el('canvas'), item)));
           this.fill(item.pageIndex);
         }
         for (const key of this.cache.keys()) {

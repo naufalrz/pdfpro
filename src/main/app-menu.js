@@ -22,6 +22,7 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
         line,
         act('Preferensi...', 'settings', 'CmdOrCtrl+K'),
         act('Jadikan Aplikasi PDF Default...', 'set-default-pdf'),
+        act('Menu Klik Kanan Windows...', 'shell-menu'),
         line,
         { label: 'Keluar', accelerator: 'Alt+F4', role: 'quit' },
       ],

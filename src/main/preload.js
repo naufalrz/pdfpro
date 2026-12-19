@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('pdfApi', {
   getAppInfo: invoke('app:info'),
   consumePendingFiles: invoke('app:consume-pending-files'),
   onOpenPdfFile: listen('app:open-pdf-file'),
+  onCombineFiles: listen('app:combine-files'),
   onMenuAction: listen('menu:action'),
   onBeforeClose: listen('app:before-close'),
   beforeCloseStep: invoke('app:before-close-step'),
@@ -87,6 +88,9 @@ contextBridge.exposeInMainWorld('pdfApi', {
   removeRecent: invoke('recent:remove'),
   getDefaultPdfStatus: invoke('os:get-default-pdf-status'),
   openDefaultAppsSettings: invoke('os:open-default-apps'),
+  getShellMenuStatus: invoke('os:shell-menu-status'),
+  setShellMenu: invoke('os:shell-menu-set'),
+  openMenuSettings: invoke('os:open-menu-settings'),
 
   // Pembaruan
   updaterGetState: invoke('updater:get-state'),

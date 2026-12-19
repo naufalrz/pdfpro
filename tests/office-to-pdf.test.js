@@ -544,7 +544,7 @@ if (process.platform === 'win32') {
         child.stdout.on('data', (b) => (out += b));
         child.on('close', () => resolve(out.trim()));
       });
-    const target = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { windowsHide: true });
+    const target = spawn(process.execPath, ['-e', 'setTimeout(()=>{},600000)'], { windowsHide: true }); // dimatikan di bawah; PowerShell bisa lama dimulai di komputer yang sibuk
     try {
       const ticks = await run(['-Command', `(Get-Process -Id ${target.pid}).StartTime.ToUniversalTime().Ticks`]);
       const kill = (t, exe) => run(['-File', script, '-KillPid', String(target.pid), '-KillTicks', t, '-KillExe', exe]);

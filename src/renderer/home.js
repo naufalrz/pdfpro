@@ -135,7 +135,7 @@
   });
 
   const home = $('view-home');
-  const defaultCard = el('div.home-default', { hidden: true });
+  const tipCard = el('div.home-default', { hidden: true });
   home.replaceChildren(
     el(
       'header.view-header',
@@ -148,7 +148,7 @@
         el('button.btn.btn-primary', { type: 'button', onclick: R.pickAndOpen }, 'Buka PDF')
       )
     ),
-    el('div.view-body', {}, defaultCard, recentList(6), el('div.home-head', {}, el('h2', {}, 'Semua alat'), search), tools, none)
+    el('div.view-body', {}, tipCard, recentList(6), el('div.home-head', {}, el('h2', {}, 'Semua alat'), search), tools, none)
   );
 
   // Seret PDF ke beranda langsung membukanya di pembaca.
@@ -165,18 +165,44 @@
 
   document.addEventListener('app:view', (e) => e.detail === 'home' && refreshRecent());
 
-  /** Kartu "jadikan default": hanya tampil di aplikasi terpasang yang belum menjadi default dan belum ditutup. */
-  S.syncDefaultCard = async () => {
-    const [status, settings] = await Promise.all([api.getDefaultPdfStatus(), api.getSettings()]);
-    defaultCard.hidden = status.isDefault || !status.isPackaged || Boolean(settings.hideDefaultCard);
-    if (defaultCard.hidden) return;
-    defaultCard.replaceChildren(
-      icon('file', 18),
-      el('div', {}, el('strong', {}, 'Buka semua PDF dengan PDF Studio Pro'), el('span', {}, 'Klik dua kali file PDF di Windows akan membukanya di sini.')),
-      el('button.btn.btn-sm', { type: 'button', onclick: () => S.showDefaultApp() }, 'Jadikan Default'),
-      iconButton('close', 'Jangan tampilkan lagi', () => {
-        api.setSettings({ hideDefaultCard: true });
-        defaultCard.hidden = true;
+  // Sarannya bisa saja baru dikerjakan di Pengaturan Windows.
+  window.addEventListener('focus', () => !tipCard.hidden && S.syncHomeCard());
+
+  /** Satu saran pemasangan di Windows, hanya di aplikasi terpasang: yang belum dinyalakan dan belum ditutup pengguna. */
+  S.syncHomeCard = async () => {
+    const [standard, menu, settings] = await Promise.all([api.getDefaultPdfStatus(), api.getShellMenuStatus(), api.getSettings()]);
+    const tips = [
+      {
+        show: menu.supported && (!menu.enabled || menu.inSubmenu) && !settings.hideShellMenuCard,
+        ico: 'layers',
+        title: 'Gabungkan file langsung dari klik kanan',
+        text: 'Tampilkan "Gabungkan di PDF Studio Pro" di menu utama klik kanan Windows 11.',
+        action: 'Tampilkan',
+        run: S.showShellMenu,
+        hide: 'hideShellMenuCard',
+      },
+      {
+        show: standard.isPackaged && !standard.isDefault && !settings.hideDefaultCard,
+        ico: 'file',
+        title: 'Buka semua PDF dengan PDF Studio Pro',
+        text: 'Klik dua kali file PDF di Windows akan membukanya di sini.',
+        action: 'Jadikan Default',
+        run: S.showDefaultApp,
+        hide: 'hideDefaultCard',
+      },
+    ];
+    const tip = tips.find((t) => t.show);
+    tipCard.hidden = !tip;
+    // Saran yang sama tidak digambar ulang: klik yang membawa jendela ini ke depan bisa sedang menekan tombolnya.
+    if (!tip || tipCard.dataset.tip === tip.hide) return;
+    tipCard.dataset.tip = tip.hide;
+    tipCard.replaceChildren(
+      icon(tip.ico, 18),
+      el('div', {}, el('strong', {}, tip.title), el('span', {}, tip.text)),
+      el('button.btn.btn-sm', { type: 'button', onclick: () => tip.run() }, tip.action),
+      iconButton('close', 'Jangan tampilkan lagi', async () => {
+        await api.setSettings({ [tip.hide]: true });
+        S.syncHomeCard();
       })
     );
   };
@@ -197,14 +223,14 @@
     );
 
   // ---------------------------------------------------------------------------
-  // Bilah kiri bisa diciutkan menjadi ikon saja. Membaca butuh ruang, jadi di pembaca bilah ini
-  // mulai dalam keadaan ringkas; pilihan pengguna diingat terpisah untuk pembaca dan alat lain.
+  // Bilah kiri bisa diciutkan menjadi ikon saja. Membaca butuh ruang, jadi begitu ada dokumen di pembaca bilah ini
+  // ringkas, kecuali pengguna melebarkannya; pilihan itu diingat terpisah untuk membaca dan untuk tampilan lain.
   // Di jendela sempit alat lain juga mulai ringkas; membukanya di sana tidak mengubah pilihan itu.
   // ---------------------------------------------------------------------------
   const shell = document.querySelector('.app-shell');
   for (const button of shell.querySelectorAll('.nav-item')) button.title = button.querySelector('span').textContent;
   const slim = { reader: true, tools: false };
-  const place = () => (R.isVisible() ? 'reader' : 'tools');
+  const place = () => (R.isVisible() && R.active ? 'reader' : 'tools');
   const narrow = matchMedia('(max-width: 1100px)');
   let widened = false;
   const squeezed = () => narrow.matches && !R.isVisible() && !document.querySelector('#view-home.active');
@@ -227,8 +253,18 @@
     slimButton.setAttribute('aria-label', slimButton.title);
     // Tinggi butir menu berubah, jadi yang aktif bisa tergeser keluar dari daftar.
     document.querySelector('.nav-item.active')?.scrollIntoView({ block: 'nearest' });
+    syncFade();
   }
+  /** Bilah gulirnya tidak tampil saat ringkas; tepi yang memudar menandakan masih ada alat di atas atau di bawahnya. */
+  const navList = shell.querySelector('.nav-list');
+  function syncFade() {
+    navList.classList.toggle('more-above', navList.scrollTop > 2);
+    navList.classList.toggle('more-below', navList.scrollTop + navList.clientHeight < navList.scrollHeight - 2);
+  }
+  navList.addEventListener('scroll', syncFade, { passive: true });
+  new ResizeObserver(syncFade).observe(navList);
   document.addEventListener('app:view', syncSlim);
+  R.on('host', syncSlim);
   R.on('ready', (settings) => {
     Object.assign(slim, settings.navSlim);
     syncSlim();

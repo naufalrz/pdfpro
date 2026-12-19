@@ -661,6 +661,47 @@ async function runTests() {
       for (const removed of ['A-2 halaman', 'A-4 halaman', 'A-5 halaman', 'B-1 halaman', 'B-3 halaman', 'kotak A', 'Nilai A']) assert.ok(!content.includes(removed), `"${removed}" masih ada di dalam file`);
     });
 
+    await test('Halaman antarfile bisa diselang-seling: isi, tautan, daftar isi, dan formulir tetap menunjuk halaman yang benar', async () => {
+      const pageOrder = [[1, 0], [0, 2], [0, 0], [1, 1], [0, 1], [1, 4], [1, 3], [1, 2], [0, 4], [0, 3]];
+      const items = [{ filePath: richA }, { filePath: richB }];
+      const r = good(await engine.mergePdfs({ items, pageOrder, outputPath: p('selang.pdf') }));
+      assert.equal(r.totalPages, 10);
+      assertSameLook(r.outputPath, pageOrder.map(([item, page]) => [items[item].filePath, page]));
+      const before = [describe(richA), describe(richB)];
+      const at = (item, page) => pageOrder.findIndex(([i, n]) => i === item && n === page);
+      describe(r.outputPath).forEach((page, i) => {
+        const [item, from] = pageOrder[i];
+        const was = before[item][from];
+        for (const key of ['text', 'label', 'size', 'rotate', 'notes']) assert.deepEqual(page[key], was[key], `${key} halaman ${i + 1}`);
+        assert.deepEqual(page.links, was.links.map((link) => (typeof link === 'number' ? at(item, link) : link)), `tautan halaman ${i + 1}`);
+        assert.equal(page.fields.length, was.fields.length, `formulir halaman ${i + 1}`);
+      });
+      const part = (letter, item) => [`Kontrak ${letter} → ${Math.min(...range(5).map((n) => at(item, n)))}`, `  ${letter} Bab 1 → ${at(item, 0)}`, `    1.1 Formulir → ${at(item, 1)}`, `    1.2 Layer → ${at(item, 2)}`, `  ${letter} Bab 2 → ${at(item, 3)}`, `    2.1 Akhir → ${at(item, 4)}`, '  Situs → https://contoh.id'];
+      assert.deepEqual(outline(r.outputPath), [...part('A', 0), ...part('B', 1)]);
+      assert.deepEqual(r.files.map((f) => [f.fileName, f.firstPage]), [['Kontrak A.pdf', 1], ['Kontrak B.pdf', 0]]);
+    });
+
+    await test('Susunan antarfile: halaman yang dibuang hilang sampai bersih, halaman ganda mandiri, dan null berarti seluruh file', async () => {
+      const r = good(await engine.mergePdfs({ items: [{ filePath: richA }, { filePath: richB }], pageOrder: [[0, 4], [1, 1], [0, 0], [0, 4]], addBookmarks: false, outputPath: p('selang-sebagian.pdf') }));
+      assert.deepEqual(describe(r.outputPath).map((page) => page.text), [texts(richA)[4], texts(richB)[1], texts(richA)[0], texts(richA)[4]]);
+      const content = everything(r.outputPath);
+      for (const removed of ['A-2 halaman', 'A-3 halaman', 'A-4 halaman', 'B-1 halaman', 'B-3 halaman', 'kotak A', 'Nilai A']) assert.ok(!content.includes(removed), `"${removed}" masih ada di dalam file`);
+
+      const whole = good(await engine.mergePdfs({ items: [{ filePath: richA }, { filePath: richB }], pageOrder: [[0, 1], [1, null], [0, 0]], outputPath: p('selang-utuh.pdf') }));
+      assert.deepEqual(texts(whole.outputPath), [texts(richA)[1], ...texts(richB), texts(richA)[0]]);
+      // Urutan yang sama dengan urutan file tidak boleh berbeda hasilnya dari penggabungan biasa.
+      const plain = good(await engine.mergePdfs({ items: [{ filePath: richA }, { filePath: richB }], pageOrder: [...range(5).map((n) => [0, n]), [1, null]], outputPath: p('selang-lurus.pdf') }));
+      assert.deepEqual(describe(plain.outputPath), describe(p('gabung.pdf')));
+    });
+
+    await test('Susunan antarfile yang tidak cocok ditolak tanpa menulis file', async () => {
+      const merge = (pageOrder) => engine.mergePdfs({ items: [{ filePath: richA }, { filePath: richB }], pageOrder, outputPath: p('salah.pdf') });
+      const outside = bad(await merge([[0, 0], [1, 5]]), /Kontrak B\.pdf.*Halaman 6 tidak ada\. Dokumen ini hanya punya 5 halaman/);
+      assert.equal(outside.itemIndex, 1);
+      for (const order of [[], [[0, 0]], [[0, 0], [1, 0], [2, 0]], [[0, 0], [1, null], [1, 2]]]) bad(await merge(order), /Susunan halaman tidak cocok/);
+      assert.ok(!fs.existsSync(p('salah.pdf')));
+    });
+
     await test('Halaman di luar dokumen dijawab kalimat Indonesia dan tidak ada file yang ditulis', async () => {
       for (const [text, pattern] of [['9', /Halaman 9 tidak ada\. Dokumen ini hanya punya 5 halaman/], ['2-x', /tidak dikenali/], ['abc', /tidak dikenali/]]) {
         const merged = bad(await engine.mergePdfs({ items: [{ filePath: richA }, { filePath: richB, pageRange: text }], outputPath: p('salah.pdf') }), pattern);

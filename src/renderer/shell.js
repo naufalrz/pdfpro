@@ -82,6 +82,7 @@
     'print-pdf': () => (activeTool()?.print && activeTool().viewer() ? activeTool().print() : R.print()),
     'inspect-active': () => S.showProperties(),
     'set-default-pdf': () => S.showDefaultApp(),
+    'shell-menu': () => S.showShellMenu(),
     settings: () => S.showSettings(),
     undo: edit('undo', R.undo),
     redo: edit('redo', R.redo),
@@ -230,11 +231,19 @@
   // ---------------------------------------------------------------------------
   // Mulai
   // ---------------------------------------------------------------------------
-  api.onOpenPdfFile((filePath) => R.open(filePath));
+  api.onOpenPdfFile((filePath) => {
+    R.endPresentation();
+    R.open(filePath);
+  });
+  api.onCombineFiles((paths) => {
+    R.endPresentation();
+    S.combineFiles(paths);
+  });
   (async () => {
     const [pending, info] = await Promise.all([api.consumePendingFiles(), api.getAppInfo()]);
-    await R.start(pending);
+    await R.start(pending.open);
     R.author ||= info.userName;
-    S.syncDefaultCard();
+    S.syncHomeCard();
+    if (pending.combine.length) S.combineFiles(pending.combine);
   })();
 })();

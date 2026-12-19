@@ -221,7 +221,58 @@
             ]),
       ],
     });
-    S.syncDefaultCard();
+    S.syncHomeCard();
+  };
+
+  // ---------------------------------------------------------------------------
+  // Perintah "Gabungkan di PDF Studio Pro" di klik kanan Windows
+  // ---------------------------------------------------------------------------
+  S.showShellMenu = async () => {
+    const { installed, supported, enabled, inSubmenu } = await api.getShellMenuStatus();
+    const note = el('p.dlg-text', { role: 'status' });
+    const set = (on) => ({
+      label: on ? 'Tampilkan di Menu Utama' : 'Kembalikan ke Menu Lama',
+      value: on ? 'on' : 'off',
+      primary: on,
+      run: async () => {
+        note.className = 'dlg-text';
+        note.textContent = on ? 'Menunggu izin administrator dari Windows…' : 'Mencopot perintah dari menu utama…';
+        const res = await api.setShellMenu(on);
+        note.classList.toggle('field-error', !res.ok);
+        note.textContent = res.ok ? '' : res.error;
+        return res.ok;
+      },
+    });
+    const intro = 'Pilih beberapa file di Windows, klik kanan, lalu pilih "Gabungkan di PDF Studio Pro". Daftarnya terbuka di sini untuk diurutkan sebelum digabung.';
+    const where = !installed
+      ? 'Perintah ini dipasang oleh installer. Aplikasi yang sedang berjalan ini tidak dipasang lewat installer.'
+      : !supported
+        ? 'Perintah ini sudah ada di menu klik kanan.'
+        : inSubmenu
+          ? 'Tinggal satu langkah. Perintah ini sudah ada di klik kanan, di dalam submenu "App extensions". Supaya tampil langsung di menu utama, buka Pengaturan Windows lewat tombol di bawah, lalu nyalakan PDF Studio Pro di daftarnya.'
+          : enabled
+            ? 'Perintah ini sudah tampil di menu utama klik kanan. Kalau belum terlihat, tutup jendela folder yang sedang terbuka, lalu buka lagi.'
+            : 'Sekarang perintah ini ada di menu lama: "Tampilkan opsi lainnya" (Show more options), atau tahan Shift saat klik kanan. Windows 11 meminta izin administrator satu kali supaya bisa tampil langsung di menu utama.';
+    const changed = await dialog({
+      title: 'Menu klik kanan Windows',
+      width: 500,
+      body: el(
+        'div.stack',
+        {},
+        el('p.dlg-text', {}, intro),
+        el('p.dlg-text', {}, where),
+        supported && !enabled ? el('p.dlg-text.dlg-small', {}, 'Izin itu dipakai untuk memercayai sertifikat paket menu ini di komputer Anda. Kunci sertifikatnya sudah dihapus, jadi sertifikat itu tidak bisa dipakai untuk memasang program lain. Sertifikat itu tetap tersimpan setelah aplikasi dicopot. Untuk menghapusnya, jalankan certlm.msc, buka Trusted People, lalu hapus "PDF Studio Pro".') : null,
+        note
+      ),
+      actions: [
+        { label: 'Tutup', value: null },
+        ...(supported ? [set(!enabled)] : []),
+        ...(inSubmenu ? [{ label: 'Buka Pengaturan Windows', value: 'settings', primary: true, run: () => api.openMenuSettings() }] : []),
+      ],
+    });
+    S.syncHomeCard();
+    if (changed === 'off') showToast('Perintah kembali ke menu lama.', 'success');
+    if (changed === 'on') await S.showShellMenu(); // tunjukkan letaknya sekarang, dan langkah berikutnya bila masih ada
   };
 
   // ---------------------------------------------------------------------------

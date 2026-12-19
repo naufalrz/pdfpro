@@ -15,7 +15,11 @@
     const node = document.createElement(tag || 'div');
     if (classes.length) node.className = classes.join(' ');
     for (const [key, value] of Object.entries(props || {})) {
-      if (value === undefined || value === null || value === false) continue;
+      if (value === undefined || value === null) continue;
+      if (value === false) {
+        if (node[key] === true) node[key] = false; // bawaannya menyala, seperti draggable pada gambar
+        continue;
+      }
       if (key === 'dataset') Object.assign(node.dataset, value);
       else if (key === 'style' && typeof value === 'object') Object.assign(node.style, value);
       else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);

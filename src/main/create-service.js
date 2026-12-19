@@ -127,7 +127,7 @@ function createPdfBuilder({ convertOffice, callJob, tempDir = os.tmpdir() }) {
     return parts;
   }
 
-  async function combine({ items, image, office, ocr = null, outputPath, addBookmarks = true, imagePageSize = null }, { onProgress, signal }) {
+  async function combine({ items, image, office, ocr = null, outputPath, addBookmarks = true, imagePageSize = null, pageOrder = null }, { onProgress, signal }) {
     return withWorkDir(async (workDir) => {
       // Tanpa pilihan gambar, mesin penggabung menata gambarnya sendiri.
       const parts = groupImages(items, image ? Math.trunc(image.imagesPerPage || 1) : 1);
@@ -151,6 +151,7 @@ function createPdfBuilder({ convertOffice, callJob, tempDir = os.tmpdir() }) {
           items: parts.map((p) => (p.outputPath ? { filePath: p.outputPath, password: '', pageRange: '' } : { filePath: p.filePath, password: p.password || '', pageRange: p.pageRange || '' })),
           addBookmarks,
           ...(imagePageSize ? { imagePageSize } : {}),
+          ...(pageOrder ? { pageOrder } : {}),
           outputPath: merged,
         },
         onProgress
@@ -216,7 +217,7 @@ function createPdfBuilder({ convertOffice, callJob, tempDir = os.tmpdir() }) {
       if (!items.length) return { ok: false, error: 'Tambahkan file yang akan dijadikan PDF.' };
       return payload.combine ? combine({ image: {}, ...payload, items }, context) : separate({ image: {}, ...payload, items }, context);
     },
-    /** Gabungkan PDF, gambar, dan dokumen Office; gambar ditata oleh mesin penggabung menurut `imagePageSize`. */
+    /** Gabungkan PDF, gambar, dan dokumen Office; gambar ditata oleh mesin penggabung menurut `imagePageSize`, halaman antarfile menurut `pageOrder`. */
     async merge(payload = {}, context = {}) {
       return combine({ ...payload, items: payload.items || [], image: null }, context);
     },

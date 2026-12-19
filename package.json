@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node tests/run.js",
-    "test:ui": "electron tests/ui/smoke.js && electron tests/ui/safety.js && electron tests/ui/web-page.js",
+    "test:ui": "electron tests/ui/smoke.js && electron tests/ui/combine.js && electron tests/ui/safety.js && electron tests/ui/web-page.js",
     "build:installer": "electron-builder --win nsis --publish never",
     "build:portable": "electron-builder --win portable --publish never",
     "build:all": "electron-builder --win nsis portable --publish never",
@@ -61,6 +61,21 @@
       {
         "from": "LICENSE",
         "to": "LICENSE.txt"
+      }
+    ],
+    "beforePack": "build/menu/build.js",
+    "extraResources": [
+      {
+        "from": "build/menu",
+        "to": "menu",
+        "filter": [
+          "PdfStudioMenu.msix",
+          "PdfStudioMenu.cer"
+        ]
+      },
+      {
+        "from": "build/menu/out",
+        "to": "menu"
       }
     ],
     "asarUnpack": [

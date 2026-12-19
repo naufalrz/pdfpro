@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const core = require(path.resolve(__dirname, '..', '..', 'src', 'main', 'pdf-core.js'));
 
-/** Satu halaman A4 untuk setiap isi; isinya satu baris atau daftar baris. `extra(mupdf, doc)` menambah hal lain. */
-async function makePdf(filePath, pages, extra = null) {
+/** Satu halaman A4 untuk setiap isi; isinya satu baris atau daftar baris. `extra(mupdf, doc)` menambah hal lain; `options` = cara menyimpannya. */
+async function makePdf(filePath, pages, extra = null, options = 'compress') {
   const mupdf = await core.getMuPDF();
   const doc = new mupdf.PDFDocument();
   const font = doc.addSimpleFont(new mupdf.Font('Helvetica'));
@@ -13,7 +13,7 @@ async function makePdf(filePath, pages, extra = null) {
     doc.insertPage(-1, doc.addPage([0, 0, 595, 842], 0, doc.addObject({ Font: { F1: font } }), text));
   }
   extra?.(mupdf, doc);
-  fs.writeFileSync(filePath, doc.saveToBuffer('compress').asUint8Array());
+  fs.writeFileSync(filePath, doc.saveToBuffer(options).asUint8Array());
   doc.destroy();
   return filePath;
 }

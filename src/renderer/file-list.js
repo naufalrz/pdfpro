@@ -42,7 +42,7 @@
       this.queue = [];
       this.checking = 0;
       this.summary = el('div.fl-sum');
-      this.list = el('div.fl', { role: 'list' });
+      this.list = el(`div.fl${this.options.reorder ? '.sortable' : ''}`, { role: 'list' });
       const sort = iconButton('settings', 'Urutkan', () => this.sortMenu(sort), { text: 'Urutkan', hidden: !this.options.reorder });
       this.root = el(
         'div.fl-wrap',
@@ -249,14 +249,14 @@
       const picture =
         (item.busy && el('span.spinner')) ||
         item.thumb ||
-        (item.kind === 'image' ? el('img', { src: fileUrl(item.filePath), loading: 'lazy', alt: '', onerror: (e) => e.target.replaceWith(icon('image', 18)) }) : item.state === 'reading' ? el('span.spinner') : icon(item.state === 'locked' ? 'lock' : item.state === 'error' ? 'warning' : 'file', 18));
+        (item.kind === 'image' ? el('img', { src: fileUrl(item.filePath), loading: 'lazy', alt: '', draggable: false, onerror: (e) => e.target.replaceWith(icon('image', 18)) }) : item.state === 'reading' ? el('span.spinner') : icon(item.state === 'locked' ? 'lock' : item.state === 'error' ? 'warning' : 'file', 18));
       const node = el(
         `div.fl-row.${item.state}`,
         { role: 'listitem', dataset: { id: item.id } },
         this.options.reorder
           ? el('button.fl-grip', {
               type: 'button',
-              title: 'Seret untuk mengubah urutan (Alt+Panah)',
+              title: 'Seret baris ini untuk mengubah urutan, atau tekan Alt+Panah',
               'aria-label': `Urutan ${at + 1}: ${item.fileName}`,
               onkeydown: (e) => {
                 const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
@@ -326,18 +326,18 @@
         marker.remove();
         drag = null;
       };
+      // Seluruh baris bisa diseret, kecuali isian dan tombol di dalamnya.
       this.list.addEventListener('pointerdown', (e) => {
-        const grip = e.target.closest('.fl-grip');
-        if (!grip || e.button !== 0) return;
-        const item = this.items.find((i) => i.node.contains(grip));
-        drag = { item, y: e.clientY, startY: e.clientY, slot: null };
-        this.list.setPointerCapture(e.pointerId);
+        const row = this.options.reorder && e.target.closest('.fl-row');
+        if (!row || e.button !== 0 || e.target.closest('input, button:not(.fl-grip)')) return;
+        drag = { item: this.items.find((i) => i.node === row), y: e.clientY, startY: e.clientY, slot: null };
       });
       this.list.addEventListener('pointermove', (e) => {
         if (!drag) return;
         drag.y = e.clientY;
         if (drag.slot === null) {
           if (Math.abs(e.clientY - drag.startY) < 5) return;
+          this.list.setPointerCapture(e.pointerId);
           drag.item.node.classList.add('dragging');
           this.list.append(marker);
           marker.hidden = false;

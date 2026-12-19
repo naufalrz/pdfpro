@@ -11,6 +11,8 @@ const { createUpdaterController } = require('./updater');
 const printService = require('./print-service');
 const { createPdfBuilder, OFFICE_EXTENSIONS, IMAGE_EXTENSIONS } = require('./create-service');
 const { windowBounds, smallestSize } = require('./window-bounds');
+const { pdfPathsFrom, combinePathsFrom, createInbox } = require('./launch-files');
+const { createShellMenu } = require('./shell-menu');
 
 const APP_VERSION = require('../../package.json').version;
 // Alamat kode sumber dari kolom `repository`; bagian `build` tidak ikut terbawa ke package.json di dalam paket aplikasi.
@@ -18,6 +20,7 @@ const SOURCE_URL = String(require('../../package.json').repository?.url || '').r
 
 let mainWindow = null;
 let updaterController = null;
+let shellMenu = null;
 let settings = null;
 let engines = null;
 let closeApproved = false;
@@ -27,45 +30,27 @@ let unsavedDocuments = [];
 let pickedInstallerPath = null;
 let afterClose = null; // pemasang pembaruan: baru dijalankan setelah jendela benar-benar tertutup
 const runningJobs = new Map(); // jobId → nama pekerjaan
-const pendingOpenPdfFiles = [];
 
 const send = (channel, payload) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
 };
 
-// ==================== ARGUMEN BARIS PERINTAH & INSTANCE TUNGGAL ====================
-function extractPdfPathsFromArgv(argv, workingDirectory = process.cwd()) {
-  const found = [];
-  for (const rawArg of argv || []) {
-    if (!rawArg || rawArg.startsWith('-')) continue;
-    const cleaned = rawArg.replace(/^"+|"+$/g, '');
-    if (!cleaned.toLowerCase().endsWith('.pdf')) continue;
-    try {
-      const resolved = path.resolve(workingDirectory, cleaned);
-      if (fs.statSync(resolved).isFile()) found.push(resolved);
-    } catch {
-      // argumen bukan file yang ada
-    }
-  }
-  return found;
-}
-
-pendingOpenPdfFiles.push(...extractPdfPathsFromArgv(process.argv.slice(1)));
+// ==================== FILE DARI WINDOWS & INSTANCE TUNGGAL ====================
+const inbox = createInbox(send);
+const filesFrom = (argv, workingDirectory) => ({ open: pdfPathsFrom(argv, workingDirectory), combine: combinePathsFrom(argv) });
 
 // Klik ganda PDF lain di Explorer membuka tab baru di jendela yang sudah ada.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  inbox.receive(filesFrom(process.argv.slice(1)));
   app.on('second-instance', (_event, commandLine, workingDirectory) => {
-    const incoming = extractPdfPathsFromArgv(commandLine.slice(1), workingDirectory);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-      incoming.forEach((p) => send('app:open-pdf-file', p));
-    } else {
-      pendingOpenPdfFiles.push(...incoming);
     }
+    inbox.receive(filesFrom(commandLine.slice(1), workingDirectory));
   });
 }
 
@@ -103,6 +88,7 @@ function createWindow() {
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate({ sendMenuAction, showAbout })));
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  mainWindow.webContents.on('did-start-navigation', (details) => details.isMainFrame && !details.isSameDocument && inbox.pause());
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
@@ -125,6 +111,7 @@ function createWindow() {
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
+    inbox.pause();
     afterClose?.();
     afterClose = null;
   });
@@ -255,6 +242,11 @@ if (gotSingleInstanceLock) {
     // Aplikasi ini tidak memakai kamera, mikrofon, lokasi, atau notifikasi web.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(['fullscreen', 'clipboard-sanitized-write'].includes(permission)));
 
+    // Hanya yang dipasang installer (pencopotnya ada di sebelah aplikasi). Versi portable berjalan dari folder sementara,
+    // jadi pendaftarannya akan menunjuk program yang hilang begitu aplikasinya ditutup.
+    const installed = app.isPackaged && fs.existsSync(path.join(path.dirname(process.execPath), `Uninstall ${path.basename(process.execPath)}`));
+    shellMenu = createShellMenu({ folder: path.join(process.resourcesPath, 'menu'), isPackaged: installed, settings });
+    shellMenu.repair().catch((err) => console.error('[menu klik kanan]', err));
     updaterController = createUpdaterController(app, () => mainWindow);
     createWindow();
     for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, followDisplays);
@@ -416,7 +408,7 @@ function readUserName() {
   }
 }
 
-ipcMain.handle('app:consume-pending-files', () => pendingOpenPdfFiles.splice(0));
+ipcMain.handle('app:consume-pending-files', () => inbox.take());
 ipcMain.handle('app:info', () => ({ version: APP_VERSION, isPackaged: app.isPackaged, documents: app.getPath('documents'), userName: readUserName(), officeExtensions: OFFICE_EXTENSIONS, imageExtensions: IMAGE_EXTENSIONS }));
 ipcMain.handle('app:set-unsaved', (_event, names) => {
   unsavedDocuments = Array.isArray(names) ? names.map(String) : [];
@@ -459,6 +451,10 @@ ipcMain.handle('os:open-default-apps', async () => {
     return { ok: false, error: 'Pengaturan Windows tidak bisa dibuka. Buka manual: Pengaturan > Aplikasi > Aplikasi default.' };
   }
 });
+
+ipcMain.handle('os:shell-menu-status', () => shellMenu.status());
+ipcMain.handle('os:shell-menu-set', (_event, on) => (on ? shellMenu.enable() : shellMenu.disable()));
+ipcMain.handle('os:open-menu-settings', () => shell.openExternal('ms-settings:personalization-contextmenu-extensions').catch(() => {}));
 
 function queryDefaultPdfStatus() {
   return new Promise((resolve) => {

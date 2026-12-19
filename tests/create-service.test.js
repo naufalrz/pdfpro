@@ -94,6 +94,17 @@ const cases = {
     assert.deepEqual((await readBack(at('foto.pdf'))).outline, ['a', 'b']);
   },
 
+  async 'gabungan: halaman antarfile mengikuti susunan, termasuk dokumen Office dan gambar di antaranya'() {
+    const kontrak = at('kontrak.pdf');
+    for (const n of [1, 2]) await writePdf(at(`k${n}.pdf`), `kontrak ${n}`);
+    assert.ok((await makeBuilder().merge({ items: [1, 2].map((n) => ({ filePath: at(`k${n}.pdf`) })), outputPath: kontrak })).ok);
+    const items = [{ filePath: kontrak }, { filePath: at('surat.docx') }, { filePath: at('lampiran.pdf') }];
+    await writePdf(at('lampiran.pdf'), 'lampiran');
+    const res = await makeBuilder().merge({ items, pageOrder: [[0, 1], [1, null], [2, 0], [0, 0]], outputPath: at('selang.pdf') });
+    assert.ok(res.ok, res.error);
+    assert.deepEqual((await readBack(at('selang.pdf'))).texts, ['kontrak 2', 'surat.docx', 'lampiran', 'kontrak 1']);
+  },
+
   async 'satu PDF: file yang gagal menghentikan proses dan tidak meninggalkan hasil'() {
     const res = await makeBuilder().create({ combine: true, items: [{ filePath: at('baik.docx') }, { filePath: at('rusak.docx') }], outputPath: at('batal.pdf') });
     assert.equal(res.ok, false);

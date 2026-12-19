@@ -207,6 +207,15 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+.dlg-text:empty {
+  display: none;
+}
+
+.dlg-text.dlg-small {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
 .dlg-text strong {
   color: var(--text-primary);
 }
@@ -771,7 +780,18 @@ kbd {
 }
 
 .nav-slim .nav-list {
+  --above: 0px;
+  --below: 0px;
   scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent);
+}
+
+.nav-slim .nav-list.more-above {
+  --above: 34px;
+}
+
+.nav-slim .nav-list.more-below {
+  --below: 34px;
 }
 
 .nav-badge:empty {

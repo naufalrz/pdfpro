@@ -2088,12 +2088,35 @@ function blameFile(err, filePath, extra = {}) {
   return new PagesError(message, { ...(err.extra || {}), ...(err.code ? { code: err.code } : {}), filePath, ...extra });
 }
 
-/** items: [{ filePath, password?, pageRange? }] berisi PDF atau gambar. Satu item juga sah: perintah "Buat PDF" memakainya. */
-async function mergePdfs({ items = [], addBookmarks = true, imagePageSize = 'a4', outputPath = null } = {}, onProgress) {
+/** Halaman yang diambil dari setiap file, menurut urutannya di `pageOrder`. null = seluruh file. */
+function pagesPerItem(pageOrder, items) {
+  const lists = items.map(() => []);
+  for (const [item, page] of pageOrder) {
+    if (!lists[item]) throw new PagesError('Susunan halaman tidak cocok dengan daftar filenya. Susun ulang, lalu coba lagi.');
+    lists[item].push(page);
+  }
+  const wrong = lists.findIndex((list) => !list.length || (list.length > 1 && list.includes(null)));
+  if (wrong >= 0) throw new PagesError('Susunan halaman tidak cocok dengan daftar filenya. Susun ulang, lalu coba lagi.', { itemIndex: wrong });
+  return lists;
+}
+
+function checkPages(pages, total) {
+  const outside = pages.find((page) => !Number.isInteger(page) || page < 0 || page >= total);
+  if (outside !== undefined) throw new PagesError(`Halaman ${Number.isInteger(outside) ? outside + 1 : `"${outside}"`} tidak ada. Dokumen ini hanya punya ${total} halaman.`);
+  return pages;
+}
+
+/**
+ * items: [{ filePath, password?, pageRange? }] berisi PDF atau gambar. Satu item juga sah: perintah "Buat PDF" memakainya.
+ * pageOrder: susunan halaman antarfile, [[nomor item, nomor halaman], …] mulai dari 0, menggantikan pageRange.
+ *            Nomor halaman null = seluruh file itu di sana (dokumen yang jumlah halamannya belum diketahui).
+ */
+async function mergePdfs({ items = [], addBookmarks = true, imagePageSize = 'a4', pageOrder = null, outputPath = null } = {}, onProgress) {
   const action = 'PDF gagal digabungkan';
   if (!Array.isArray(items) || !items.length) return { ok: false, error: 'Tambahkan file yang akan digabungkan.' };
   let base = null;
   try {
+    const ordered = pageOrder ? pagesPerItem(pageOrder, items) : null;
     const mupdf = await core.getMuPDF();
     const files = [];
     const warnings = [];
@@ -2112,7 +2135,7 @@ async function mergePdfs({ items = [], addBookmarks = true, imagePageSize = 'a4'
         warnings.push(...opened.warnings.map((w) => `"${name}": ${w}`));
         refuseDynamicForm(src, quoted(filePath));
         const total = src.countPages();
-        const pages = pagesFromRange(item.pageRange, total);
+        const pages = !ordered ? pagesFromRange(item.pageRange, total) : ordered[i][0] === null ? range(0, total) : checkPages(ordered[i], total);
 
         if (core.isEncrypted(src)) found.encrypted.push(name);
         if (isDict(core.getCatalog(src).get('Collection'))) found.portfolio.push(name);
@@ -2140,6 +2163,16 @@ async function mergePdfs({ items = [], addBookmarks = true, imagePageSize = 'a4'
         throw blameFile(err, filePath, { itemIndex: i });
       } finally {
         core.destroyQuietly(src);
+      }
+    }
+
+    if (ordered) {
+      // Halaman setiap file sudah urut menurut susunannya; tinggal diselang-seling di dokumen gabungan.
+      const next = files.map((f) => f.firstPage);
+      const sequence = pageOrder.flatMap(([item, page]) => (page === null ? range(files[item].firstPage, files[item].firstPage + files[item].pageCount) : [next[item]++]));
+      if (!isIdentity(sequence, base.countPages())) {
+        mergeNotes(notes, restructurePages(base, sequence).notes);
+        for (const file of files) file.firstPage = sequence.indexOf(file.firstPage);
       }
     }
 

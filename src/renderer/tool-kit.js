@@ -1211,8 +1211,8 @@
         panel.classList.add('dropping');
       });
       panel.addEventListener('dragleave', (e) => !panel.contains(e.relatedTarget) && panel.classList.remove('dropping'));
+      panel.addEventListener('drop', () => panel.classList.remove('dropping'), true); // juga bila bagian di dalamnya menerima file itu sendiri
       panel.addEventListener('drop', (e) => {
-        panel.classList.remove('dropping');
         if (!carries(e)) return;
         e.preventDefault();
         const paths = [...e.dataTransfer.files].map((f) => api.getPathForFile(f)).filter(Boolean);

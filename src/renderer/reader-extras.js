@@ -119,6 +119,7 @@
   // ---------------------------------------------------------------------------
   // Presentasi
   // ---------------------------------------------------------------------------
+  R.endPresentation = () => {}; // presentasi yang sedang berjalan ditutup bila ada file datang dari Windows
   R.present = async () => {
     const tab = R.current();
     if (!tab) return;
@@ -165,6 +166,7 @@
       idle = setTimeout(() => layer.classList.add('idle'), 1800);
     };
     const close = () => {
+      R.endPresentation = () => {};
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', draw);
       clearTimeout(idle);
@@ -186,6 +188,7 @@
       e.preventDefault();
       e.stopImmediatePropagation();
     };
+    R.endPresentation = close;
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', draw);
     layer.addEventListener('click', () => go(index + 1));

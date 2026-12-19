@@ -12,6 +12,15 @@ Butuh Windows 10 atau 11, 64-bit.
 2. Jalankan file itu. Bila Windows menampilkan "Windows protected your PC", klik **More info**, lalu **Run anyway**. Peringatan ini muncul karena installer belum ditandatangani penerbit resmi.
 3. Supaya klik dua kali pada file PDF membuka aplikasi ini, buka menu **File → Jadikan Aplikasi PDF Default**.
 
+### Menggabungkan dari klik kanan
+
+Pilih beberapa PDF, gambar, atau dokumen Office di File Explorer, klik kanan, lalu pilih **Gabungkan di PDF Studio Pro**. File-file itu terbuka di aplikasi, siap diurutkan.
+
+- **Windows 10:** perintahnya langsung ada setelah aplikasi dipasang.
+- **Windows 11:** perintahnya mula-mula ada di menu lama, yaitu "Show more options" atau klik kanan sambil menahan Shift. Supaya tampil di menu utama, buka **File → Menu Klik Kanan Windows** di aplikasi, lalu setujui izin administrator satu kali. Di Windows 11 yang menunya bisa diatur sendiri, perintah baru mula-mula masuk ke "App extensions"; aplikasi membukakan halaman **Settings → Personalization → Context menu → App extensions**, dan di sana nyalakan PDF Studio Pro. Perubahannya terlihat di jendela folder yang dibuka sesudah itu.
+
+Izin administrator itu menambahkan sertifikat "PDF Studio Pro" ke penyimpanan *Trusted People* komputer, karena Windows 11 hanya menerima perintah menu dari paket yang dipercaya. Kunci sertifikatnya sudah dihapus setelah dipakai sekali, jadi sertifikat itu tidak bisa dipakai untuk menandatangani program lain. Mencopot aplikasi ikut mencopot perintahnya, tetapi sertifikatnya tertinggal; bila mau, hapus lewat `certlm.msc` → Trusted People.
+
 ## Yang bisa dilakukan
 
 ### Membaca dan mencetak
@@ -37,6 +46,7 @@ Butuh Windows 10 atau 11, 64-bit.
 - **Buat PDF** menerima Word, Excel, PowerPoint, OpenDocument, file HTML, teks, CSV, gambar, dan halaman langsung dari scanner. Tombol **Halaman Web** mengambil halaman dari alamatnya, misalnya `www.contoh.co.id/berita`. Bila Microsoft Office atau LibreOffice terpasang, hasilnya sama seperti mencetak dari sana. Tanpa keduanya dipakai mesin bawaan, dan tata letak yang rumit bisa bergeser.
 - **Ekspor PDF** menghasilkan Word, Excel, PowerPoint, HTML, teks, PNG, JPG, atau TIFF. Untuk Excel, pilih cara penulisan angka di dokumen (1.234,56 atau 1,234.56) bila aplikasi tidak bisa memastikannya. Angka yang meragukan dibiarkan sebagai teks dan diberitahukan, jadi tidak ada angka yang diam-diam berubah nilainya.
 - **Kenali Teks (OCR)** menjadikan hasil scan berbahasa Indonesia atau Inggris bisa dicari dan disalin. Kata yang meragukan ditandai supaya bisa Anda periksa.
+- **Gabungkan File** menyatukan PDF, gambar, dan dokumen Office. Seret file ke urutan yang diinginkan, atau pindah ke **Per Halaman** untuk menyeret halaman satu file ke sela halaman file lain.
 - **Gabungkan File**, **Pisah & Ekstrak**, dan **Kompres PDF** mempertahankan teks, tautan, daftar isi, dan formulir.
 
 ### Komentar, formulir, dan tanda tangan
@@ -85,6 +95,7 @@ npm run build:installer    membuat installer di folder dist
 | `src/main` | Proses utama Electron dan mesin PDF. Setiap mesin berjalan di proses terpisah, jadi dokumen yang rusak tidak ikut mematikan jendela. |
 | `src/renderer` | Tampilan: pembaca, dan satu file per alat di `src/renderer/tools`. |
 | `tests` | Uji mesin (`tests/run.js` menjalankan semuanya) dan uji layar di `tests/ui`. |
+| `build/menu` | Perintah klik kanan Windows. Program kecilnya dikompilasi otomatis saat installer dibuat; paket `.msix` hanya dibuat ulang (`buat-paket.ps1`) bila manifesnya berubah. |
 | `assets/tessdata` | Data bahasa untuk OCR. |
 
 Tag `v*` yang didorong ke GitHub membuat installer dan menerbitkannya di halaman Releases.

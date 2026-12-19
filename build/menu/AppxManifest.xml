@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Identitas paket untuk menu klik kanan utama Windows 11. Paketnya hanya berisi berkas ini dan logonya; programnya
+  (pdf-studio-menu.exe) tetap di folder aplikasi. Mengubah berkas ini berarti membuat dan menandatangani paket baru:
+  lihat buat-paket.ps1.
+-->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  IgnorableNamespaces="uap uap10 rescap com desktop4 desktop5">
+  <Identity Name="PDFStudioPro.Menu" Publisher="CN=PDF Studio Pro" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>PDF Studio Pro</DisplayName>
+    <PublisherDisplayName>PDF Studio Pro</PublisherDisplayName>
+    <Logo>logo-150.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+  <Resources>
+    <Resource Language="id-ID" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26300.0" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+  <Applications>
+    <Application Id="Menu" Executable="pdf-studio-menu.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements AppListEntry="none" DisplayName="PDF Studio Pro" Description="Gabungkan file dari File Explorer" BackgroundColor="transparent" Square150x150Logo="logo-150.png" Square44x44Logo="logo-44.png" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="pdf-studio-menu.exe" DisplayName="Menu PDF Studio Pro">
+              <com:Class Id="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" DisplayName="Gabungkan di PDF Studio Pro" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type=".pdf"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".doc"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".docx"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".rtf"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".odt"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".xls"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".xlsx"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".ods"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".ppt"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".pptx"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".odp"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".png"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".jpg"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".jpeg"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".bmp"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".gif"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".tif"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+            <desktop5:ItemType Type=".tiff"><desktop5:Verb Id="Gabungkan" Clsid="8C5B3E1A-6F0D-4B7E-9C52-3D1F7A2E9B64" /></desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>
