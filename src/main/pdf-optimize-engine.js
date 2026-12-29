@@ -5,11 +5,13 @@
 // isi file (gambar, font, stream), sehingga teks, tautan, formulir, dan daftar isi tetap hidup.
 // ============================================================================
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const core = require('./pdf-core');
+const { tempBeside, noteLeftover } = require('./leftovers');
 
 const deflate = promisify(zlib.deflate);
 const { destroyQuietly, finiteOr, clamp } = core;
@@ -25,12 +27,15 @@ class UserError extends Error {
   }
 }
 
-const OUT_OF_MEMORY = /[mec]alloc\b|out of memory|allocation failed|overly large|invalid typed array length|array buffer allocation/i;
-const isOutOfMemory = (err) => OUT_OF_MEMORY.test(String(err?.message || err || ''));
+/** Termasuk gambar yang ukurannya tidak sanggup ditampung MuPDF atau JavaScript. */
+const isOutOfMemory = (err) => core.isOutOfMemory(err) || /overly large|invalid typed array length/i.test(String(err?.message || err || ''));
 
 /** Pesan mentah dari MuPDF/Node (berbahasa Inggris) tidak boleh sampai ke pengguna. */
 function friendlyFailure(err, fallback, whenTooLarge = 'Pecah dokumennya menjadi beberapa bagian, lalu proses satu per satu.') {
   const raw = String(err?.message || err || '');
+  const origin = String(err?.stack || '').split('\n').slice(0, 4).join('\n');
+  const technical = err?.syscall || err instanceof TypeError || err instanceof RangeError || /mupdf-wasm|wasm-function|wasm:\/\//.test(origin);
+  if (technical || isOutOfMemory(err)) core.reportError('pdf-optimize-engine', err);
   if (isOutOfMemory(err)) {
     return { ok: false, error: `Memori tidak cukup untuk memproses file ini. ${whenTooLarge}`, code: 'OUT_OF_MEMORY' };
   }
@@ -41,8 +46,6 @@ function friendlyFailure(err, fallback, whenTooLarge = 'Pecah dokumennya menjadi
   if (['EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) {
     return { ok: false, error: 'File atau folder tujuan terkunci atau tidak boleh ditulisi. Tutup aplikasi yang memakainya, atau pilih lokasi lain.' };
   }
-  const origin = String(err?.stack || '').split('\n').slice(0, 4).join('\n');
-  const technical = err?.syscall || err instanceof TypeError || err instanceof RangeError || /mupdf-wasm|wasm-function|wasm:\/\//.test(origin);
   return core.failure(technical ? new Error(fallback) : new UserError(raw || fallback, err?.code), fallback);
 }
 
@@ -50,9 +53,9 @@ function friendlyFailure(err, fallback, whenTooLarge = 'Pecah dokumennya menjadi
  * Buka dokumen sumber. MuPDF hanya bisa memakai memori 2 GB; file yang tidak muat gagal dibuka dan
  * tanpa pembedaan ini dilaporkan sebagai "rusak berat", padahal isinya baik-baik saja.
  */
-function openSource(mupdf, filePath, password) {
+function openSource(mupdf, filePath, password, options) {
   try {
-    return core.openAuthenticatedPdf(mupdf, filePath, password);
+    return core.openAuthenticatedPdf(mupdf, filePath, password, options);
   } catch (err) {
     const size = err.code === 'INVALID' ? fs.statSync(filePath).size : 0;
     if (size > 1e9 && readStart(filePath, 1024).includes('%PDF-')) {
@@ -93,17 +96,19 @@ function describePages(indexes, max = 12) {
  * memori. Bila proses dihentikan, file tujuan yang lama tetap utuh.
  */
 function createAtomicFile(targetPath) {
-  const dir = path.dirname(targetPath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(dir, `.pdfpro-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.tmp`);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tmpPath = tempBeside(targetPath);
   let fd = fs.openSync(tmpPath, 'w+');
+  const forget = noteLeftover(tmpPath);
   let size = 0;
+  let kept = false;
   const put = (bytes, position) => {
     for (let done = 0; done < bytes.length; ) done += fs.writeSync(fd, bytes, done, Math.min(bytes.length - done, 1 << 26), position + done);
   };
   const close = () => {
     if (fd !== null) fs.closeSync(fd);
     fd = null;
+    forget();
   };
   return {
     get size() {
@@ -119,16 +124,13 @@ function createAtomicFile(targetPath) {
       put(bytes, position);
     },
     commit() {
+      core.flushToDisk(fd);
       close();
       try {
-        fs.renameSync(tmpPath, targetPath);
+        core.replaceFile(tmpPath, targetPath);
       } catch (err) {
-        if (!['EPERM', 'EACCES', 'EBUSY', 'EEXIST'].includes(err?.code)) throw err;
-        try {
-          fs.copyFileSync(tmpPath, targetPath);
-        } catch {
-          throw new UserError(`"${path.basename(targetPath)}" tidak bisa ditulis karena sedang dibuka aplikasi lain atau terkunci. Tutup file itu, atau simpan dengan nama lain.`);
-        }
+        kept = err?.keptPath === tmpPath;
+        throw core.notWritten(err, targetPath);
       }
       return size;
     },
@@ -136,7 +138,7 @@ function createAtomicFile(targetPath) {
     cleanup() {
       try {
         close();
-        fs.rmSync(tmpPath, { force: true });
+        if (!kept) fs.rmSync(tmpPath, { force: true });
       } catch {
         // sisa file sementara tidak memengaruhi hasil
       }
@@ -1813,7 +1815,9 @@ function targetSize(info, size, dpi, trigger = dpi * 1.1) {
 
 /** Perkecil gambar hitam-putih yang jauh lebih rapat daripada kemampuan printer kantor. */
 async function shrinkBilevel(pdfDoc, ref, info, size, options) {
-  const target = options.imageDpi ? targetSize(info, size, Math.max(BILEVEL_DPI, options.imageDpi), Math.max(BILEVEL_TRIGGER_DPI, options.imageDpi * 1.5)) : null;
+  const density = options.bilevelDpi || Math.max(BILEVEL_DPI, options.imageDpi);
+  const trigger = options.bilevelDpi ? density * 1.2 : Math.max(BILEVEL_TRIGGER_DPI, options.imageDpi * 1.5);
+  const target = options.imageDpi ? targetSize(info, size, density, trigger) : null;
   if (!target || info.colorKey) return null;
   const stride = Math.ceil(info.width / 8);
   const bits = readDecoded(ref);
@@ -1858,6 +1862,28 @@ function grayPalette(mupdf, pdfDoc, ref) {
   }
 }
 
+/** Piksel sebuah gambar di ruang warna aslinya, atau abu-abu bila `toGray`. null bila susunannya tidak didukung. */
+function decodePhoto(mupdf, pdfDoc, ref, info, toGray) {
+  let image = null;
+  let pixmap = null;
+  let gray = null;
+  try {
+    image = pdfDoc.loadImage(ref);
+    pixmap = image.toPixmap();
+    if (pixmap.getAlpha() || !pixmap.getColorSpace()) return null;
+    if (toGray) gray = pixmap.convertToColorSpace(mupdf.ColorSpace.DeviceGray, false);
+    const source = gray || pixmap;
+    const n = source.getNumberOfComponents();
+    const width = source.getWidth();
+    const height = source.getHeight();
+    if (width !== info.width || height !== info.height || source.getStride() !== width * n || ![1, 3, 4].includes(n)) return null;
+    return { data: Buffer.from(source.getPixels()), n, width, height };
+  } finally {
+    destroyQuietly(gray, pixmap);
+    releaseImage(mupdf, image);
+  }
+}
+
 /** Gambar abu-abu/warna: turunkan resolusi dan/atau simpan sebagai JPEG. null = gambar ini dibiarkan. */
 async function shrinkPhoto(mupdf, pdfDoc, ref, info, size, options, isMask) {
   if (info.colorKey || info.matte || info.alphaInside || info.filters.includes('Crypt')) return null;
@@ -1883,28 +1909,11 @@ async function shrinkPhoto(mupdf, pdfDoc, ref, info, size, options, isMask) {
   if (isJpx && !target && !toGray) return null;
   if (info.width * info.height * (space?.n || 3) > MAX_DECODED_IMAGE) return { tooLarge: true };
 
-  let image = null;
-  let pixmap = null;
-  let gray = null;
-  let data;
-  let n;
-  let width;
-  let height;
-  try {
-    image = pdfDoc.loadImage(ref);
-    pixmap = image.toPixmap();
-    if (pixmap.getAlpha() || !pixmap.getColorSpace()) return null;
-    if (toGray) gray = pixmap.convertToColorSpace(mupdf.ColorSpace.DeviceGray, false);
-    const source = gray || pixmap;
-    n = source.getNumberOfComponents();
-    width = source.getWidth();
-    height = source.getHeight();
-    if (width !== info.width || height !== info.height || source.getStride() !== width * n || ![1, 3, 4].includes(n)) return null;
-    data = Buffer.from(source.getPixels());
-  } finally {
-    destroyQuietly(gray, pixmap);
-    releaseImage(mupdf, image);
-  }
+  const photo = options.memory?.photo(info.num) || decodePhoto(mupdf, pdfDoc, ref, info, toGray);
+  if (!photo) return null;
+  options.memory?.keepPhoto(info.num, photo);
+  let { data, width, height } = photo;
+  const { n } = photo;
   if (target) {
     data = resample(data, width, height, n, target.width, target.height, isMask);
     ({ width, height } = target);
@@ -1912,10 +1921,10 @@ async function shrinkPhoto(mupdf, pdfDoc, ref, info, size, options, isMask) {
 
   // Ruang warna asli (termasuk profil ICC) dipertahankan karena pikselnya tidak dikonversi
   let colorSpace = null;
-  if (gray || (!info.cs && n === 1)) colorSpace = pdfDoc.newName('DeviceGray');
+  if (toGray || (!info.cs && n === 1)) colorSpace = pdfDoc.newName('DeviceGray');
   else if (!info.cs) colorSpace = pdfDoc.newName(n === 3 ? 'DeviceRGB' : 'DeviceCMYK');
   else if (info.cs.family === 'Indexed') colorSpace = ref.get('ColorSpace').get(1);
-  const result = { width, height, resized: Boolean(target), toGray: Boolean(gray), dropDecode: true };
+  const result = { width, height, resized: Boolean(target), toGray, dropDecode: true };
 
   if (isMask) return { ...(await packSamples({ data, width, height, colors: 1, bpc: 8, isMask: true })), ...result };
   const raw = encodeJpeg({ data, width, height, components: n, quality: Math.min(quality, sourceQuality + 5) });
@@ -1947,12 +1956,35 @@ async function tidyJpeg(pdfDoc, ref, info) {
 }
 
 /**
- * Olah satu gambar di tempat. Hasil hanya dipakai bila benar-benar lebih kecil; perubahan yang
- * mengorbankan mutu harus menghemat cukup banyak, dan kalah bila bentuk tanpa kehilangan data
- * ternyata sama kecilnya.
+ * Yang mahal dan tidak bergantung pada tingkat kompresinya cukup dikerjakan sekali per gambar, supaya mencoba beberapa
+ * tingkat tidak mengurai gambar yang sama berulang kali. Piksel satu halaman pindai 300 dpi memakan 26 MB, jadi dibatasi.
  */
-async function optimizeImage(mupdf, pdfDoc, info, size, options, isMask) {
+function createImageMemory(limit = 256 * 1024 * 1024) {
+  const photos = new Map();
+  const made = new Map();
+  let used = 0;
+  return {
+    photo: (num) => photos.get(num),
+    keepPhoto(num, photo) {
+      if (photos.has(num) || used + photo.data.length > limit) return;
+      photos.set(num, photo);
+      used += photo.data.length;
+    },
+    async once(key, make) {
+      if (!made.has(key)) made.set(key, await make());
+      return made.get(key);
+    },
+  };
+}
+
+/**
+ * Bentuk terbaik untuk satu gambar, belum ditulis ke dokumen. Hasil hanya dipakai bila benar-benar lebih
+ * kecil; perubahan yang mengorbankan mutu harus menghemat cukup banyak, dan kalah bila bentuk tanpa
+ * kehilangan data ternyata sama kecilnya.
+ */
+async function planImage(mupdf, pdfDoc, info, size, options, isMask) {
   const ref = pdfDoc.newIndirect(info.num);
+  const once = (kind, make) => (options.memory ? options.memory.once(`${kind}${info.num}`, make) : make());
   const before = readRaw(ref).length;
   const bytesOf = (made) => made.raw.length + (made.overhead || 0);
   let reduced = null;
@@ -1967,32 +1999,47 @@ async function optimizeImage(mupdf, pdfDoc, info, size, options, isMask) {
     if (reduced && bytesOf(reduced) >= before * limit) reduced = null;
     // JPEG aslinya mungkin sudah cukup kecil bila dikemas lebih rapat, tanpa mutunya turun
     if (reduced && !reduced.toGray && bytesOf(reduced) > before * 0.4 && info.filters.at(-1) === 'DCTDecode') {
-      exact = await tidyJpeg(pdfDoc, ref, info);
+      exact = await once('rapi', () => tidyJpeg(pdfDoc, ref, info));
       if (exact && bytesOf(reduced) >= bytesOf(exact) * limit) reduced = null;
     }
   }
 
-  if (!reduced && !exact) exact = await tidyJpeg(pdfDoc, ref, info);
+  if (!reduced && !exact) exact = await once('rapi', () => tidyJpeg(pdfDoc, ref, info));
   const data = exact || reduced?.toGray ? null : readSamples(ref, info);
   const sameMeaning = !info.colorKey && !info.matte && info.plainDecode && !info.stencil;
   const worthTrying = () =>
     !reduced || info.bpc < 8 || (sameMeaning && info.bpc === 8 && buildPalette(data, info.cs.n)) || chooseDeflate(data, (info.width * info.cs.n * info.bpc) / 8, (info.cs.n * info.bpc) / 8).size < bytesOf(reduced) * 1.5;
   if (data && worthTrying()) {
-    exact = await packSamples({
-      data,
-      width: info.width,
-      height: info.height,
-      colors: info.cs.n,
-      bpc: info.bpc,
-      usePalette: sameMeaning && !isMask && info.cs.family !== 'Indexed',
-      isMask: sameMeaning && isMask && info.cs.family === 'DeviceGray',
-    });
+    exact = await once('padat', () =>
+      packSamples({
+        data,
+        width: info.width,
+        height: info.height,
+        colors: info.cs.n,
+        bpc: info.bpc,
+        usePalette: sameMeaning && !isMask && info.cs.family !== 'Indexed',
+        isMask: sameMeaning && isMask && info.cs.family === 'DeviceGray',
+      })
+    );
   }
   if (exact && bytesOf(exact) >= before * 0.99) exact = null;
   const best = exact && (!reduced || bytesOf(exact) <= bytesOf(reduced)) ? exact : reduced;
   if (!best) return recolored ? { before, after: before, resized: false } : null;
-  writeImage(pdfDoc, ref, best);
-  return { before, after: bytesOf(best), resized: Boolean(best.resized) };
+  return { before, after: bytesOf(best), resized: Boolean(best.resized), best };
+}
+
+/** Kerjakan `fn` untuk satu gambar. Gambar yang rusak atau terlalu besar tidak menghentikan gambar lainnya. */
+async function tryImage(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    return isOutOfMemory(err) ? { tooLarge: true } : { broken: true };
+  }
+}
+
+function writePlan(pdfDoc, info, plan) {
+  if (plan?.best) writeImage(pdfDoc, pdfDoc.newIndirect(info.num), plan.best);
+  return plan;
 }
 
 // ============================================================================
@@ -2002,13 +2049,28 @@ const COMPRESS_LEVELS = {
   lossless: { imageDpi: 0, jpegQuality: 0 },
   balanced: { imageDpi: 144, jpegQuality: 76, removeThumbnails: true },
   maximum: { imageDpi: 96, jpegQuality: 56, removeThumbnails: true, removePrivateData: true },
+  target: { imageDpi: 0, jpegQuality: 0, removeThumbnails: true, removePrivateData: true }, // gambarnya mengikuti TARGET_STEPS
 };
+/**
+ * Tingkat "sampai ukuran tertentu", dari yang paling halus: tanpa kehilangan mutu, lalu 300 dpi mutu 85 turun bertahap sampai
+ * 72 dpi mutu 28. Tiap langkah kira-kira sepersembilan lebih kecil dari sebelumnya. Mutu JPEG turun belakangan, karena tulisan
+ * lebih dulu rusak oleh cacat JPEG daripada oleh resolusi. Di bawah langkah terakhir tulisan hasil pindai tidak terbaca lagi.
+ */
+const TARGET_STEPS = [
+  { imageDpi: 0, jpegQuality: 0 },
+  ...Array.from({ length: 26 }, (_, i) => {
+    const t = i / 25;
+    return { imageDpi: Math.round(300 * (72 / 300) ** t), jpegQuality: Math.round(85 - 57 * t ** 1.5), bilevelDpi: t > 0.6 ? 200 : 0 };
+  }),
+];
+const MIN_TARGET = 10 * 1024;
+const HELD_PREFIX = 'pdfpro-kecil-'; // main.js membersihkan semua sisa pdfpro-* di folder sementara
 // Pencarian objek kembar di MuPDF membandingkan semua pasangan; di atas batas ini waktunya menjadi menitan
 const MAX_OBJECTS_FOR_DEDUPE = 80000;
 
 function readCompressOptions(level, custom) {
   if (level !== 'custom') {
-    if (!COMPRESS_LEVELS[level]) throw new UserError('Tingkat kompresi tidak dikenal. Pilih lossless, balanced, maximum, atau custom.');
+    if (!Object.hasOwn(COMPRESS_LEVELS, level)) throw new UserError('Tingkat kompresi tidak dikenal. Pilih lossless, balanced, maximum, target, atau custom.');
     return { ...COMPRESS_LEVELS[level] };
   }
   const given = custom || {};
@@ -2027,6 +2089,112 @@ function readCompressOptions(level, custom) {
     flattenForms: Boolean(given.flattenForms),
     removePrivateData: Boolean(given.removeMetadata),
   };
+}
+
+/** Ukuran untuk dibaca pengguna. 1 KB = 1024 byte, sama seperti di layar dan di Windows. */
+function sizeText(bytes) {
+  const [value, unit] = bytes >= 1048576 ? [bytes / 1048576, 'MB'] : [bytes / 1024, 'KB'];
+  return `${value.toLocaleString('id-ID', { maximumFractionDigits: unit === 'MB' ? 2 : 1 })} ${unit}`;
+}
+
+function readTarget(targetBytes) {
+  const bytes = Math.floor(finiteOr(targetBytes, 0));
+  if (bytes < MIN_TARGET) throw new UserError(`Isi ukuran yang ingin dicapai, paling kecil ${sizeText(MIN_TARGET)}.`);
+  return bytes;
+}
+
+/** Batas yang dituju. Sebagian situs menghitung 1 KB = 1000 byte, jadi hasilnya dibuat muat menurut kedua hitungan. */
+const aimBelow = (bytes) => Math.floor(bytes * (bytes < 1048576 ? 1000 / 1024 : 1e6 / 1048576));
+
+/** Semua gambar di dokumen. `helpers` = mask dan gambar mini: ikut dipadatkan, tetapi bukan gambar menurut pengguna. */
+function listImages(pdfDoc) {
+  const images = [];
+  const helpers = new Set();
+  core.forEachPageObject(pdfDoc, (page) => page.get('Thumb').isStream() && helpers.add(page.get('Thumb').asIndirect()));
+  for (const ref of eachObject(pdfDoc)) {
+    if (!ref.isStream() || nameOf(ref.get('Subtype')) !== 'Image') continue;
+    const info = describeImage(ref);
+    images.push(info);
+    if (info.softMaskNum) helpers.add(info.softMaskNum);
+    if (info.maskNum) helpers.add(info.maskNum);
+  }
+  const softMasks = new Set(images.map((i) => i.softMaskNum).filter(Boolean));
+  const matted = new Set(images.filter((i) => i.matte).map((i) => i.softMaskNum));
+  for (const info of images) if (matted.has(info.num)) info.matte = true; // ukuran mask ber-Matte harus sama persis dengan gambarnya
+  return { images, helpers, softMasks };
+}
+
+/**
+ * Cari langkah TARGET_STEPS terhalus yang membuat seluruh file tidak lebih dari `aim` byte, bila isi selain gambarnya
+ * memakan `fixed` byte. Pencariannya memakai sebagian gambar, dari yang terbesar sampai yang terkecil, lalu dipastikan
+ * dengan semua gambar. Belum ada yang ditulis ke dokumen.
+ * @returns {{ step: number, plans: Map<number, object> }} plans: nomor gambar → rencananya
+ */
+async function fitImages({ mupdf, pdfDoc, images, shown, softMasks, fixed, aim }, onTry) {
+  const memory = createImageMemory();
+  const weight = new Map(images.map((info) => [info.num, readRaw(pdfDoc.newIndirect(info.num)).length]));
+  const bytesOf = (num, plan) => plan?.after ?? weight.get(num); // tanpa rencana: gambarnya dibiarkan
+  const last = TARGET_STEPS.length - 1;
+  const every = Math.ceil(images.length / clamp(Math.round(images.length / 5), 4, 10)) || 1;
+  const sample = [...images].sort((a, b) => weight.get(b.num) - weight.get(a.num)).filter((_, i) => i % every === 0);
+  const expected = 4 * sample.length + (every > 1 ? images.length : 0);
+  const plansOf = TARGET_STEPS.map(() => new Map());
+  let tried = 0;
+
+  /** Ukuran semua gambar di `list` pada satu langkah. */
+  const sizeAt = async (step, list) => {
+    let sum = 0;
+    for (const info of list) {
+      if (!plansOf[step].has(info.num)) {
+        onTry(Math.min(1, tried++ / expected));
+        const options = { ...TARGET_STEPS[step], memory };
+        plansOf[step].set(info.num, await tryImage(() => planImage(mupdf, pdfDoc, info, shown.get(info.num), options, softMasks.has(info.num))));
+        await yieldToEventLoop();
+      }
+      sum += bytesOf(info.num, plansOf[step].get(info.num));
+    }
+    return sum;
+  };
+  const sum = (list) => list.reduce((total, info) => total + weight.get(info.num), 0);
+  const scale = sum(images) / (sum(sample) || 1);
+  const guess = async (step) => scale * (await sizeAt(step, sample));
+
+  /** Selisih langkah sampai gambar yang sekarang `size` byte pas dengan jatahnya; tiap langkah kira-kira 11% lebih kecil. */
+  const stepsToFit = (size) => Math.ceil(Math.log(size / Math.max(1, aim - fixed)) / 0.118);
+
+  let low = fixed > aim ? last : 0;
+  let high = last;
+  let probe = (low + high) >> 1;
+  for (let tries = 1; low < high; tries++) {
+    const size = await guess(probe);
+    if (fixed + size <= aim) high = probe;
+    else low = probe + 1;
+    probe = tries < 4 ? clamp(probe + stepsToFit(size), low, high - 1) : (low + high) >> 1;
+  }
+  let step = low;
+  let size = await sizeAt(step, images);
+  const guessedWell = fixed + size <= aim;
+  while (fixed + size > aim && step < last) {
+    plansOf[step].clear();
+    step = Math.min(last, step + Math.max(1, stepsToFit(size)));
+    size = await sizeAt(step, images);
+  }
+  // Taksirannya bisa juga terlalu besar, sehingga langkah yang lebih halus sebenarnya masih muat
+  while (guessedWell && every > 1 && step > 0 && fixed + (await guess(step - 1)) * (size / (await guess(step) || 1)) <= aim) {
+    const gentler = await sizeAt(step - 1, images);
+    if (fixed + gentler > aim) break;
+    size = gentler;
+    step--;
+  }
+  // Sisa jatahnya dipakai untuk menaikkan sebagian gambar satu langkah, dari rencana yang sudah telanjur dihitung
+  const plans = plansOf[step];
+  for (const [num, finer] of plansOf[step - 1] || []) {
+    const gain = bytesOf(num, finer) - bytesOf(num, plans.get(num));
+    if (fixed + size + gain > aim) continue;
+    plans.set(num, finer);
+    size += gain;
+  }
+  return { step, plans };
 }
 
 function openPdfBytes(mupdf, bytes, password) {
@@ -2048,6 +2216,20 @@ function countFormFields(pdfDoc) {
     for (const a of listOf(page.get('Annots'))) if (a.isDictionary() && nameOf(a.get('Subtype')) === 'Widget') count++;
   });
   return count;
+}
+
+/** Buang data privat aplikasi pembuat. Nama stempel dari aplikasi ini (pdf-stamp-engine.js) kecil dan masih dipakai Hapus Stempel, jadi hanya dibuang bila `all`. */
+function dropPrivateData(ref, all) {
+  const info = ref.get('PieceInfo');
+  if (!info.isDictionary()) return false;
+  if (all || !info.get('PDFStudioPro').isDictionary()) {
+    ref.delete('PieceInfo');
+    return true;
+  }
+  const others = [];
+  info.forEach((_value, key) => key !== 'PDFStudioPro' && others.push(key));
+  others.forEach((key) => info.delete(key));
+  return others.length > 0;
 }
 
 /** Terapkan penghapusan yang diminta. Mengembalikan rincian apa saja yang benar-benar dibuang. */
@@ -2072,10 +2254,7 @@ function removeUnwanted(pdfDoc, options) {
   if (options.removeMetadata || options.removePrivateData) {
     for (const ref of eachObject(pdfDoc)) {
       if (!ref.isDictionary()) continue;
-      if (ref.get('PieceInfo').isDictionary()) {
-        ref.delete('PieceInfo');
-        removed.privateData++;
-      }
+      if (dropPrivateData(ref, options.removeMetadata)) removed.privateData++;
       if (!options.removeMetadata) continue;
       if (ref.get('Metadata').isStream()) {
         ref.delete('Metadata');
@@ -2339,22 +2518,32 @@ async function inspectResult(mupdf, { source, plain, result }, { lossy, grayscal
  *   lossless  hanya pemadatan ulang; tampilan identik
  *   balanced  gambar di atas 144 DPI diturunkan ke 144 DPI, JPEG mutu 76
  *   maximum   gambar di atas 96 DPI diturunkan ke 96 DPI, JPEG mutu 56
+ *   target    gambar diturunkan sehalus mungkin sampai file tidak lebih dari `targetBytes`; lihat TARGET_STEPS
  *   custom    { imageDpi = 150 (0 = tetap), jpegQuality = 76 (0 = jangan kompres ulang), grayscale,
  *               removeMetadata, removeThumbnails, flattenForms }
  *
  * Hasil tidak pernah lebih besar dari sumber: bila tidak ada yang bisa dihemat, yang disimpan adalah
  * salinan sumber (`unchanged: true`), kecuali strukturnya rusak, karena salinannya akan rusak juga. Dokumen
  * bertanda tangan digital juga disalin apa adanya, kecuali `breakSignatures: true`.
+ *
+ * Bila `targetBytes` tidak tercapai, belum ada yang ditulis ke `outputPath`: jawabannya { ok: false, code: 'TARGET_MISSED',
+ * smallestSize, heldPath }, dan hasil terkecilnya menunggu di heldPath sampai keepCompressed() dipanggil. Dengan
+ * `allowLarger` hasil terkecil itu langsung disimpan beserta peringatannya.
  */
-async function compressPdf({ filePath, password = '', level = 'lossless', custom = null, outputPath = null, breakSignatures = false } = {}, onProgress) {
+async function compressPdf(request = {}, onProgress) {
+  const { filePath, password = '', level = 'lossless', custom = null, targetBytes = 0, allowLarger = false, outputPath = null, breakSignatures = false, keepFonts = false } = request;
   const opened = new Set();
   const track = (doc) => (opened.add(doc), doc);
   const close = (doc) => (opened.delete(doc), destroyQuietly(doc));
   try {
-    const options = readCompressOptions(level, custom);
+    let options = readCompressOptions(level, custom);
+    const target = level === 'target' ? readTarget(targetBytes) : 0;
     const mupdf = await core.getMuPDF();
     let pdfDoc = track(openSource(mupdf, filePath, password));
     const originalSize = fs.statSync(filePath).size;
+    const alreadySmall = originalSize <= target;
+    const goal = alreadySmall ? 0 : target; // 0 = tidak perlu mencari ukuran
+    if (alreadySmall) options = readCompressOptions('lossless');
     const pageCount = pdfDoc.countPages();
     const warnings = [];
     const signed = core.hasDigitalSignatures(pdfDoc);
@@ -2376,20 +2565,24 @@ async function compressPdf({ filePath, password = '', level = 'lossless', custom
         level,
         imagesProcessed: 0,
         unchanged: false,
+        ...(target ? { targetBytes: target, alreadySmall } : {}),
         ...extra,
         details,
         ...(warnings.length ? { warnings } : {}),
       };
     };
+    /** Hasilnya tidak layak dipakai: `reason` diikuti "jadi …". */
     const keepSource = (reason) => {
+      if (goal && !allowLarger) return { ok: false, code: 'TARGET_MISSED', originalSize, error: `${reason}, jadi ukuran ${sizeText(goal)} tidak bisa dicapai. Belum ada yang disimpan.` };
       const asked = [options.grayscale && 'ubah ke abu-abu', options.removeMetadata && 'hapus metadata', options.flattenForms && 'ratakan formulir'].filter(Boolean);
       warnings.length = 0;
-      warnings.push(reason + (asked.length ? ` Pilihan ${asked.join(', ')} juga belum diterapkan.` : ''));
-      return finish(fs.readFileSync(filePath), { unchanged: true });
+      const missed = goal ? `ukuran ${sizeText(goal)} tidak bisa dicapai dan ` : '';
+      warnings.push(`${reason}, jadi ${missed}yang disimpan adalah salinan file asli.${asked.length ? ` Pilihan ${asked.join(', ')} juga belum diterapkan.` : ''}`);
+      return finish(fs.readFileSync(filePath), { unchanged: true, ...(goal ? { targetMissed: true } : {}) });
     };
 
     if (signed && !breakSignatures) {
-      return keepSource('Dokumen ini bertanda tangan digital. Kompresi akan membatalkan tanda tangannya, jadi yang disimpan adalah salinan file asli.');
+      return keepSource('Dokumen ini bertanda tangan digital. Kompresi akan membatalkan tanda tangannya');
     }
     const repaired = pdfDoc.wasRepaired();
     if (repaired) warnings.push('Struktur file sumber rusak dan diperbaiki saat dibuka. Periksa kelengkapan halaman hasilnya.');
@@ -2406,44 +2599,62 @@ async function compressPdf({ filePath, password = '', level = 'lossless', custom
     details.unusedResources = pruneUnusedResources(pdfDoc);
     keepDistinct(pdfDoc);
     const garbage = pdfDoc.countObjects() > MAX_OBJECTS_FOR_DEDUPE ? 2 : 4;
+    const packing = claimsPdfA === 1 ? '' : 'objstms'; // PDF/A-1 tidak mengizinkan object stream
     const save = (doc, extraOptions) => core.serializePdf(doc, { garbage, allowIncremental: false, extraOptions }).bytes;
+    // Di PDF/A dilewati karena daftar glyph (CIDSet) wajib cocok dengan isi font
+    const trimFonts = (plain) => {
+      if (claimsPdfA || keepFonts) return plain;
+      const doc = track(openPdfBytes(mupdf, plain, password));
+      try {
+        subsetFonts(doc);
+        const smaller = save(doc, packing);
+        return smaller.length < plain.length ? smaller : plain;
+      } catch (err) {
+        if (isOutOfMemory(err)) throw err;
+        const message = 'Font tertanam tidak bisa dipangkas, jadi disimpan utuh.';
+        if (!warnings.includes(message)) warnings.push(message);
+        return plain;
+      } finally {
+        close(doc);
+      }
+    };
     let cleaned = save(pdfDoc, '');
     close(pdfDoc);
     pdfDoc = track(openPdfBytes(mupdf, cleaned, password));
     cleaned = null; // sudah disalin ke memori MuPDF; untuk pindaian ratusan MB, salinan ini terasa
 
-    // 2. Gambar
-    const images = [];
-    const helpers = new Set(); // mask dan gambar mini: ikut dipadatkan, tetapi bukan gambar menurut pengguna
-    core.forEachPageObject(pdfDoc, (page) => page.get('Thumb').isStream() && helpers.add(page.get('Thumb').asIndirect()));
-    for (const ref of eachObject(pdfDoc)) {
-      if (!ref.isStream() || nameOf(ref.get('Subtype')) !== 'Image') continue;
-      const info = describeImage(ref);
-      images.push(info);
-      if (info.softMaskNum) helpers.add(info.softMaskNum);
-      if (info.maskNum) helpers.add(info.maskNum);
+    // 2. Mode ukuran memadatkan isi lainnya lebih dulu, supaya sisa jatah untuk gambarnya diketahui
+    let withoutImages = 0;
+    if (goal) {
+      report(2, 100, 'streams', 'Memadatkan isi halaman');
+      await recompressStreams(pdfDoc, new Set(listImages(pdfDoc).images.map((i) => i.num)));
+      const base = save(pdfDoc, packing);
+      close(pdfDoc);
+      withoutImages = trimFonts(base).length;
+      pdfDoc = track(openPdfBytes(mupdf, base, password));
     }
+
+    // 3. Gambar
+    const { images, helpers, softMasks } = listImages(pdfDoc);
     details.imagesFound = images.filter((i) => !helpers.has(i.num)).length;
-    const lossy = Boolean(options.imageDpi || options.jpegQuality || options.grayscale);
     let shown = new Map();
     let pagesOf = new Map();
-    if (options.imageDpi && images.length) {
+    if ((options.imageDpi || goal) && images.length) {
       ({ shown, pages: pagesOf } = await measureImages(mupdf, pdfDoc, (i) => report(5 + (20 * (i + 1)) / pageCount, 100, 'measure', `Mengukur gambar di halaman ${i + 1} dari ${pageCount}`)));
     }
-    const softMasks = new Set(images.map((i) => i.softMaskNum).filter(Boolean));
-    const matted = new Set(images.filter((i) => i.matte).map((i) => i.softMaskNum));
+    let fitted = null;
+    if (goal) {
+      for (const { num } of images) withoutImages -= readRaw(pdfDoc.newIndirect(num)).length;
+      const searching = `Mencari mutu gambar terbaik di bawah ${sizeText(goal)}`;
+      fitted = await fitImages({ mupdf, pdfDoc, images, shown, softMasks, fixed: withoutImages, aim: aimBelow(goal) }, (share) => report(25 + 40 * share, 100, 'images', searching));
+      const { imageDpi, jpegQuality } = TARGET_STEPS[fitted.step];
+      details.fitted = { imageDpi, jpegQuality };
+    }
     const changed = new Set();
     const untouched = { broken: [], tooLarge: [] };
     for (const [k, info] of images.entries()) {
-      report(25 + (40 * k) / images.length, 100, 'images', `Memadatkan gambar ${k + 1} dari ${images.length}`);
-      if (matted.has(info.num)) info.matte = true; // ukuran mask ber-Matte harus sama persis dengan gambarnya
-      let result = null;
-      try {
-        result = await optimizeImage(mupdf, pdfDoc, info, shown.get(info.num), options, softMasks.has(info.num));
-      } catch (err) {
-        if (isOutOfMemory(err)) result = { tooLarge: true };
-        else result = { broken: true };
-      }
+      if (!goal) report(25 + (40 * k) / images.length, 100, 'images', `Memadatkan gambar ${k + 1} dari ${images.length}`);
+      const result = await tryImage(async () => writePlan(pdfDoc, info, fitted ? fitted.plans.get(info.num) : await planImage(mupdf, pdfDoc, info, shown.get(info.num), options, softMasks.has(info.num))));
       if (result?.broken) untouched.broken.push(info.num);
       else if (result?.tooLarge) untouched.tooLarge.push(info.num);
       else if (result) {
@@ -2455,6 +2666,7 @@ async function compressPdf({ filePath, password = '', level = 'lossless', custom
       }
       await yieldToEventLoop();
     }
+    fitted = null; // gambar yang sudah disandikan tidak perlu ditahan selama pemeriksaan
     const imagesProcessed = [...changed].filter((num) => !helpers.has(num)).length;
     const where = (nums) => {
       const pages = nums.map((n) => pagesOf.get(n)).filter((p) => p !== undefined);
@@ -2468,33 +2680,20 @@ async function compressPdf({ filePath, password = '', level = 'lossless', custom
       if (colorful.length) warnings.push(`${colorful.length} gambar tetap berwarna karena jenisnya tidak bisa diubah ke abu-abu${where(colorful)}.`);
     }
 
-    // 3. Stream lain, lalu simpan. PDF/A-1 tidak mengizinkan object stream.
+    // 4. Stream lain, lalu font
     report(66, 100, 'streams', 'Memadatkan isi halaman');
-    await recompressStreams(pdfDoc, new Set(images.map((i) => i.num)));
-    const packing = claimsPdfA === 1 ? '' : 'objstms';
+    if (!goal) await recompressStreams(pdfDoc, new Set(images.map((i) => i.num)));
     const plainBytes = save(pdfDoc, packing);
     close(pdfDoc);
-
-    // 4. Font. Di PDF/A dilewati karena daftar glyph (CIDSet) wajib cocok dengan isi font.
     report(70, 100, 'fonts', 'Memangkas font');
-    let bytes = plainBytes;
-    if (!claimsPdfA) {
-      pdfDoc = track(openPdfBytes(mupdf, plainBytes, password));
-      try {
-        subsetFonts(pdfDoc);
-        const smaller = save(pdfDoc, packing);
-        if (smaller.length < plainBytes.length) bytes = smaller;
-      } catch (err) {
-        if (isOutOfMemory(err)) throw err;
-        warnings.push('Font tertanam tidak bisa dipangkas, jadi disimpan utuh.');
-      }
-      close(pdfDoc);
-    }
+    let bytes = trimFonts(plainBytes);
     const useless = () => bytes.length >= originalSize && !repaired;
-    if (useless()) return keepSource('File ini sudah optimal. Tidak ada ruang yang bisa dihemat, jadi yang disimpan adalah salinan file asli.');
+    const optimal = alreadySmall ? `File ini sudah di bawah ${sizeText(target)} dan tidak bisa dipadatkan lagi` : 'File ini sudah optimal. Tidak ada ruang yang bisa dihemat';
+    if (useless()) return keepSource(optimal);
 
     // 5. Bandingkan dengan sumber sebelum dianggap berhasil
     const source = track(openSource(mupdf, filePath, password));
+    const lossy = Boolean(options.imageDpi || options.jpegQuality || options.grayscale || details.fitted?.imageDpi);
     const checks = { lossy, grayscale: options.grayscale, ignoreOrder: options.flattenForms };
     const check = async (candidate, plain) => {
       const docs = { source, result: track(openPdfBytes(mupdf, candidate, password)), plain: plain && track(openPdfBytes(mupdf, plain, password)) };
@@ -2504,15 +2703,21 @@ async function compressPdf({ filePath, password = '', level = 'lossless', custom
       return verdict;
     };
     let { damage, unseen, colored } = await check(bytes, bytes === plainBytes ? null : plainBytes);
+    if (damage?.cause === 'fonts' && goal && plainBytes.length > goal) {
+      // Tanpa pemangkasan font hasilnya tidak muat lagi, jadi jatah gambarnya dihitung ulang
+      destroyQuietly(...opened);
+      opened.clear();
+      return await compressPdf({ ...request, keepFonts: true }, onProgress && ((p) => onProgress({ ...p, current: Math.max(p.current, furthest) })));
+    }
     if (damage?.cause === 'fonts') {
       warnings.push('Pemangkasan font mengubah tampilan sebagian huruf, jadi font disimpan utuh.');
       bytes = plainBytes;
-      if (useless()) return keepSource('File ini sudah optimal. Tidak ada ruang yang bisa dihemat, jadi yang disimpan adalah salinan file asli.');
+      if (useless()) return keepSource(optimal);
       ({ damage, unseen, colored } = await check(bytes, null));
     }
     if (damage) {
       const reason = repaired ? 'File sumber rusak dan penyusunan ulangnya mengubah tampilan' : 'Hasil kompresi berbeda dari aslinya di';
-      return keepSource(`${reason} halaman ${damage.page + 1}, jadi dibatalkan dan yang disimpan adalah salinan file asli.`);
+      return keepSource(`${reason} halaman ${damage.page + 1}`);
     }
     details.fontsSubset = bytes !== plainBytes;
     if (unseen.length) warnings.push(`Halaman ${describePages(unseen)} rusak di file sumber dan tidak bisa digambar, jadi hasilnya tidak bisa dibandingkan.`);
@@ -2522,12 +2727,43 @@ async function compressPdf({ filePath, password = '', level = 'lossless', custom
     if (removed.formFields) warnings.push(`${removed.formFields} kolom formulir diratakan menjadi isi halaman dan tidak bisa diisi lagi.`);
     if (removed.privateData && !options.removeMetadata) warnings.push('Data khusus aplikasi pembuat (misalnya data edit Illustrator) dibuang.');
     if (removed.metadata && wasPdfA) warnings.push('Metadata dihapus, jadi dokumen ini tidak lagi memenuhi PDF/A.');
+    if (details.fitted?.imageDpi && details.fitted.imageDpi < 110 && details.imagesDownsampled) {
+      warnings.push(`Supaya muat, resolusi gambarnya diturunkan sampai ${details.fitted.imageDpi} dpi. Periksa apakah tulisan hasil pindainya masih terbaca.`);
+    }
     report(100, 100, 'done', 'Selesai');
-    return finish(bytes, { imagesProcessed });
+    if (!goal || bytes.length <= goal) return finish(bytes, { imagesProcessed });
+
+    const missed = `Ukuran ${sizeText(goal)} tidak tercapai${withoutImages > goal ? ` karena isi selain gambarnya saja sudah ${sizeText(withoutImages)}` : ''}. Yang terkecil dari file ini ${sizeText(bytes.length)}.`;
+    if (allowLarger) {
+      warnings.unshift(missed);
+      return finish(bytes, { imagesProcessed, targetMissed: true });
+    }
+    const heldPath = path.join(core.makeWorkDir('kecil'), 'hasil.pdf');
+    fs.writeFileSync(heldPath, bytes);
+    return { ok: false, code: 'TARGET_MISSED', error: missed, originalSize, smallestSize: bytes.length, heldPath, warnings };
   } catch (err) {
     return friendlyFailure(err, 'Gagal mengompresi PDF.');
   } finally {
     destroyQuietly(...opened);
+  }
+}
+
+/**
+ * Simpan hasil terkecil dari compressPdf() yang tidak mencapai ukuran tujuannya ke `outputPath`, atau buang bila
+ * `outputPath` kosong. `heldPath` datang dari jendela, jadi hanya folder sementara buatan compressPdf() yang diterima.
+ */
+function keepCompressed({ heldPath = '', outputPath = null } = {}) {
+  try {
+    const dir = path.dirname(path.resolve(String(heldPath)));
+    if (path.dirname(dir) !== path.resolve(os.tmpdir()) || !path.basename(dir).startsWith(HELD_PREFIX)) throw new UserError('Hasil sementaranya tidak ditemukan. Kompres lagi file ini.');
+    if (outputPath) {
+      if (!fs.existsSync(heldPath)) throw new UserError('Hasil sementaranya sudah terhapus. Kompres lagi file ini.');
+      core.writeFileAtomically(outputPath, fs.readFileSync(heldPath));
+    }
+    core.removeWorkDir(dir);
+    return outputPath ? { ok: true, outputPath, outputFileName: path.basename(outputPath), outputSize: fs.statSync(outputPath).size } : { ok: true };
+  } catch (err) {
+    return friendlyFailure(err, 'Hasil kompresi tidak bisa disimpan.');
   }
 }
 
@@ -2552,7 +2788,7 @@ async function auditSpaceUsage({ filePath, password = '' } = {}, onProgress) {
   let pdfDoc = null;
   try {
     const mupdf = await core.getMuPDF();
-    pdfDoc = openSource(mupdf, filePath, password);
+    pdfDoc = openSource(mupdf, filePath, password, { fromDisk: true });
     const fileSize = fs.statSync(filePath).size;
     const pageCount = pdfDoc.countPages();
     const catalog = core.getCatalog(pdfDoc);
@@ -2682,6 +2918,7 @@ async function auditSpaceUsage({ filePath, password = '' } = {}, onProgress) {
     }
     const round = (v) => Math.round(v || 0);
     const masks = new Set(everything.filter((r) => owner.get(r.asIndirect()) === 'images').flatMap((r) => [r.get('SMask'), r.get('Mask')]).filter((m) => m.isStream()).map((m) => m.asIndirect()));
+    core.confirmRead(pdfDoc);
     const result = {
       ok: true,
       fileSize,
@@ -2862,7 +3099,7 @@ async function pdfToImages(
     if (transparent && !alpha) warnings.push(`Latar transparan hanya tersedia untuk PNG, jadi latar ${kind.toUpperCase()} dibuat putih.`);
 
     const mupdf = await core.getMuPDF();
-    pdfDoc = openSource(mupdf, filePath, password);
+    pdfDoc = openSource(mupdf, filePath, password, { fromDisk: true });
     const totalPages = pdfDoc.countPages();
     const indexes = core.parsePageRange(pageRange, totalPages);
     const gray = /^(gray|grey|grayscale|abu)/i.test(String(colorMode));
@@ -2913,19 +3150,21 @@ async function pdfToImages(
               ? new PngEncoder({ width, height, channels, dpi: pageDpi })
               : new JpegEncoder({ width, height, components: channels, quality, subsample: quality < 90, dpi: pageDpi });
           await renderBands(mupdf, list, shape, (rows) => encoder.write(rows));
+          core.confirmRead(pdfDoc); // halaman yang baru setengah terbaca tidak ditulis
           saved = output.save(fileName, await encoder.finish());
         }
         rendered.push(pageIndex);
         if (saved) files.push({ ...saved, pageNumber: pageIndex + 1, width, height, dpi: pageDpi });
       } catch (err) {
         // Kegagalan menulis file berlaku untuk semua halaman, jadi tidak ada gunanya diteruskan
-        if (err?.syscall || err?.code === 'ENOSPC' || err instanceof UserError) throw err;
+        if (err?.syscall || ['ENOSPC', 'READ_FAILED'].includes(err?.code) || err instanceof UserError) throw err;
         (isOutOfMemory(err) ? tooLarge : failed).push(pageIndex);
       } finally {
         destroyQuietly(list, page);
       }
       await yieldToEventLoop();
     }
+    core.confirmRead(pdfDoc);
     if (!rendered.length) throw tooLarge.length ? new Error('out of memory') : new UserError('Tidak ada halaman yang berhasil dijadikan gambar. File mungkin rusak.');
     if (failed.length) warnings.push(`Halaman ${describePages(failed)} tidak bisa digambar karena isinya rusak, jadi dilewati.`);
     if (tooLarge.length) warnings.push(`Halaman ${describePages(tooLarge)} dilewati karena memorinya tidak cukup. Coba resolusi yang lebih rendah untuk halaman itu.`);
@@ -4549,7 +4788,7 @@ async function extractText(
     if (saveTxtPath && path.resolve(String(saveTxtPath)).toLowerCase() === path.resolve(String(filePath)).toLowerCase()) {
       throw new UserError('File teks tidak boleh menimpa PDF sumbernya. Pilih nama file lain.');
     }
-    pdfDoc = openSource(mupdf, filePath, password);
+    pdfDoc = openSource(mupdf, filePath, password, { fromDisk: true });
     const totalPages = pdfDoc.countPages();
     const indexes = core.parsePageRange(pageRange, totalPages);
     const pages = [];
@@ -4579,6 +4818,7 @@ async function extractText(
       pages.push({ pageNumber: i + 1, text });
       await yieldToEventLoop();
     }
+    core.confirmRead(pdfDoc);
     if (failed.length === indexes.length) throw new UserError('Teks tidak bisa dibaca karena isi halaman rusak.');
 
     const fullText = pages.map((p) => (includePageHeaders ? `=== Halaman ${p.pageNumber} ===\n${p.text}` : p.text)).join('\n\n');
@@ -4635,4 +4875,9 @@ async function extractText(
   }
 }
 
-module.exports = { compressPdf, auditSpaceUsage, pdfToImages, extractImages, imagesToPdf, extractText };
+module.exports = {
+  compressPdf, keepCompressed, auditSpaceUsage, pdfToImages, extractImages, imagesToPdf, extractText,
+  // Dipakai juga oleh pdf-scan-engine.js
+  MAX_DECODED_IMAGE, describeImage, createImageFinder, releaseImage, pageContent, inflateStrict, readRaw, readDecoded, readJpeg, parseJpeg, decodePhoto,
+  encodeJpeg, packJpeg, packSamples, chooseDeflate, unpackBits, packBits, writeImage, describePages, sizeText,
+};

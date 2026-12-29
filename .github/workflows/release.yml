@@ -1,49 +1,143 @@
-name: Build & Release Windows Installer
+# Membuat installer dan menerbitkannya di halaman Releases.
+#
+# CARA MENERBITKAN VERSI BARU
+#   1. Pastikan semua perubahan sudah di-commit di cabang main dan pengujiannya lolos (lihat tab Actions, "Pengujian").
+#   2. Jalankan salah satu di folder proyek:
+#        npm run release:patch    perbaikan kecil,   3.1.1 menjadi 3.1.2
+#        npm run release:minor    kemampuan baru,    3.1.1 menjadi 3.2.0
+#        npm run release:major    perubahan besar,   3.1.1 menjadi 4.0.0
+#      Perintah itu menaikkan versi di package.json, membuat commit dan tag-nya, lalu mendorong keduanya ke GitHub.
+#   3. Tag yang sampai di GitHub menjalankan berkas ini. Kira-kira setengah jam kemudian rilisnya terbit sendiri.
+#
+# BILA GAGAL di tengah jalan, tidak ada yang terbit dan pengguna tidak melihat apa pun.
+#   - Gangguan sesaat, misalnya jaringan: buka tab Actions, pilih yang gagal, lalu "Re-run failed jobs".
+#   - Kesalahan di kode: perbaiki, commit, lalu terbitkan sebagai versi berikutnya. Tag lama tidak perlu dipakai lagi.
+#   - Rilis yang sudah ada tidak pernah ditimpa. Bila memang harus diganti, hapus dulu sendiri di halaman Releases.
+#
+# MENCOBA TANPA MENERBITKAN: tab Actions, pilih alur ini, lalu "Run workflow". Installer-nya bisa diunduh dari
+# halaman hasilnya (bagian Artifacts) selama 14 hari.
+#
+# TANDA TANGAN INSTALLER belum dipakai. Bila kunci publik sudah diisi di src/main/update-keys.js, rilis dibuat sebagai
+# draf: ia baru terbit setelah Anda menandatanganinya di komputer sendiri. Langkahnya ada di build/kunci-rilis.js.
+name: Rilis
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
 
-permissions:
-  contents: write
+# Tidak ada izin bawaan; setiap pekerjaan di bawah menyebut yang diperlukannya.
+permissions: {}
+
+concurrency:
+  group: rilis-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release-windows:
-    name: Build & Publish PDF Studio Pro (Windows x64)
+  build:
+    name: Uji dan buat installer
     runs-on: windows-latest
-
+    timeout-minutes: 90
+    permissions:
+      contents: read # pekerjaan ini menjalankan kode dari luar (paket npm), jadi tidak boleh bisa mengubah repositori
+    outputs:
+      signed: ${{ steps.keys.outputs.active }}
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22 LTS
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
         with:
-          node-version: 22
-          cache: 'npm'
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      # Diperiksa paling awal, supaya tag yang salah ketahuan dalam hitungan detik dan bukan setelah semuanya selesai dibuat.
+      - name: Cocokkan tag dengan versi di package.json
+        if: github.event_name == 'push'
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            Write-Output "::error::Tag $env:GITHUB_REF_NAME tidak sama dengan versi di package.json, yaitu $version. Hapus tag itu, lalu terbitkan lewat npm run release:patch."
+            exit 1
+          }
 
-      - name: Run automated test suite
+      - name: Pastikan versi ini belum pernah terbit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (@($tags) -ccontains $env:GITHUB_REF_NAME) {
+            Write-Output "::error::Rilis $env:GITHUB_REF_NAME sudah ada dan tidak ditimpa. Terbitkan sebagai versi berikutnya."
+            exit 1
+          }
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false # installer yang dibagikan tidak dibuat dari simpanan pekerjaan lain
+
+      # npm ci memasang persis yang tertulis di package-lock.json, dan berhenti bila package.json tidak cocok dengannya.
+      - run: npm ci --no-audit --no-fund
+
+      - name: Uji mesin
         run: npm test
 
-      - name: Build Windows NSIS Installer & Update Metadata
-        run: npx electron-builder --win nsis --publish never
+      - name: Uji layar
+        run: npm run test:ui
 
-      - name: Publish Single Atomic GitHub Release
+      - name: Buat installer
+        run: npm run build:installer
+
+      - name: Periksa bahwa aplikasi di dalam installer punya semua file yang dimuatnya
+        run: node tests/engine-tour.js dist/win-unpacked
+
+      - name: Lihat apakah installer harus ditandatangani
+        id: keys
+        run: |
+          $active = node build/kunci-rilis.js aktif
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "active=$active" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: |
+            dist/PDF-Studio-Pro-Setup.exe
+            dist/PDF-Studio-Pro-Setup.exe.blockmap
+            dist/latest.yml
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Terbitkan di halaman Releases
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # satu-satunya tempat yang boleh menerbitkan; di sini tidak ada kode proyek atau paket npm yang dijalankan
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: installer
+
+      # Draf ikut diperiksa: gh hanya menolak rilis yang sudah terbit, dan dua draf untuk satu versi membingungkan.
+      # gh mengunggah semua file ke draf dulu dan baru menerbitkannya setelah lengkap, jadi aplikasi pengguna tidak pernah
+      # melihat rilis yang filenya belum utuh. --verify-tag: berhenti bila tag-nya sudah dihapus, jangan membuat yang baru.
+      - name: Terbitkan
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ needs.build.outputs.signed }}
         run: |
-          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
-          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$($pkg.version)" }
-          gh release delete $tag --yes 2>$null
-          gh release create $tag `
-            "dist/PDF-Studio-Pro-Setup.exe" `
-            "dist/PDF-Studio-Pro-Setup.exe.blockmap" `
-            "dist/latest.yml" `
-            --title "PDF Studio Pro $tag" `
-            --generate-notes
+          $tag = $env:GITHUB_REF_NAME
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (@($tags) -ccontains $tag) {
+            Write-Output "::error::Rilis $tag sudah ada, mungkin masih berupa draf, dan tidak ditimpa. Hapus dulu di halaman Releases bila memang harus diganti."
+            exit 1
+          }
+          $draft = @()
+          if ($env:SIGNED -eq 'ya') { $draft = @('--draft') }
+          gh release create $tag installer/PDF-Studio-Pro-Setup.exe installer/PDF-Studio-Pro-Setup.exe.blockmap installer/latest.yml --repo $env:GITHUB_REPOSITORY --verify-tag --title "PDF Studio Pro $tag" --generate-notes @draft
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($draft) { Write-Output "::warning::Rilis $tag masih draf. Tandatangani installer-nya di komputer Anda, unggah file .sig-nya ke draf itu, lalu terbitkan. Langkahnya ada di build/kunci-rilis.js." }

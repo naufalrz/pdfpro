@@ -9,10 +9,12 @@
 //   host 'job'  : proses pekerja; tampil di bilah progres dan bisa dibatalkan
 //   host 'main' : berjalan di proses utama karena membutuhkan jendela Electron
 //   internal    : hanya dipanggil proses utama, tidak dibuka untuk jendela
+//   slow        : panggilan pembaca yang wajar berlangsung lama, jadi tidak dianggap macet (reader-watch.js)
 //
 // Yang dibuka hanya yang dipakai layar. Fungsi engine lain tetap bisa dipakai antar-engine dan oleh tes.
 // ============================================================================
 const CALLS = [];
+const SLOW = { slow: true };
 
 function group(module, host, entries) {
   for (const [api, channel, label = null, extra = {}] of entries) {
@@ -40,26 +42,26 @@ group('pdf-session-engine', 'view', [
   ['sessionTextLayer', 'session:text-layer'],
   ['sessionPageObjects', 'session:page-objects'],
   ['sessionComments', 'session:comments'],
-  ['sessionSearch', 'session:search'],
+  ['sessionSearch', 'session:search', null, SLOW],
   ['sessionAnnotate', 'session:annotate'],
   ['sessionCopyComment', 'session:copy-comment'],
   ['sessionPasteComment', 'session:paste-comment'],
   ['sessionSetField', 'session:set-field'],
   ['sessionResetForm', 'session:reset-form'],
   ['sessionPages', 'session:pages'],
-  ['sessionExtract', 'session:extract'],
+  ['sessionExtract', 'session:extract', null, SLOW],
   ['sessionOutline', 'session:outline'],
   ['sessionLinks', 'session:links'],
   ['sessionEditAttachments', 'session:edit-attachments'],
-  ['sessionSuggestOutline', 'session:suggest-outline'],
-  ['sessionFindLinks', 'session:find-links'],
-  ['sessionExportComments', 'session:export-comments'],
-  ['sessionImportComments', 'session:import-comments'],
+  ['sessionSuggestOutline', 'session:suggest-outline', null, SLOW],
+  ['sessionFindLinks', 'session:find-links', null, SLOW],
+  ['sessionExportComments', 'session:export-comments', null, SLOW],
+  ['sessionImportComments', 'session:import-comments', null, SLOW],
   ['sessionLayer', 'session:layer'],
   ['sessionUndo', 'session:undo'],
   ['sessionRedo', 'session:redo'],
-  ['sessionSave', 'session:save'],
-  ['sessionKeepVersion', 'session:keep-version'],
+  ['sessionSave', 'session:save', null, SLOW],
+  ['sessionKeepVersion', 'session:keep-version', null, SLOW],
   ['sessionCopyRegion', 'session:copy-region'],
   ['sessionAttachment', 'session:attachment'],
   ['sessionRecoveryList', 'session:recovery-list'],
@@ -93,6 +95,7 @@ group('pdf-security-engine', 'view', [['getDocumentProperties', 'security:proper
 // --- Optimasi & gambar ---
 group('pdf-optimize-engine', 'job', [
   ['compressPdf', 'pro:compress', 'Mengompres PDF'],
+  ['keepCompressed', 'pro:compress-keep', 'Menyimpan hasil kompresi'],
   ['auditSpaceUsage', 'optimize:audit', 'Menghitung pemakaian ruang'],
   ['pdfToImages', 'pro:pdf-to-images', 'Membuat gambar dari PDF'],
   ['extractImages', 'optimize:extract-images', 'Mengekstrak gambar'],
@@ -108,9 +111,14 @@ group('pdf-stamp-engine', 'job', [
   ['cropPdfPages', 'acrobat:crop', 'Memotong halaman'],
   ['detectContentMargins', 'stamp:detect-margins', 'Mendeteksi margin'],
   ['removeStamps', 'stamp:remove', 'Menghapus stempel'],
+  ['applyQrCode', 'stamp:qr', 'Memasang kode QR'],
   ['applyBatesNumbering', 'review:bates', 'Menomori Bates'],
   ['signPdf', 'pro:sign', 'Menempel tanda tangan'],
 ]);
+
+// --- Kode QR ---
+group('qr-service', 'main', [['readPageCodes', 'qr:read', 'Membaca kode QR']]);
+group('qr-codes', 'job', [['decodeCodes', null, null, { internal: true }]]);
 
 // --- Formulir ---
 group('pdf-forms-engine', 'job', [
@@ -130,6 +138,11 @@ group('pdf-ocr-engine', 'job', [
   ['runOcrPdf', 'acrobat:ocr', 'Mengenali teks (OCR)'],
   ['correctOcrText', 'ocr:correct', 'Memperbaiki teks hasil OCR'],
   ['ocrRegion', 'ocr:region', 'Mengenali teks (OCR)'],
+]);
+group('pdf-scan-engine', 'job', [
+  ['inspectScan', 'tidy:inspect'],
+  ['findPaperCorners', 'tidy:corners'],
+  ['tidyScan', 'tidy:run', 'Merapikan hasil scan'],
 ]);
 group('pdf-compare-engine', 'job', [['comparePdfs', 'acrobat:compare', 'Membandingkan dokumen']]);
 group('pdf-access-engine', 'job', [
@@ -166,8 +179,16 @@ group('pdf-to-office-engine', 'job', [
   ['pdfToPptx', 'convert:pdf-to-pptx', 'Mengonversi ke PowerPoint'],
 ]);
 group('office-to-pdf-engine', 'main', [['detectOfficeEngines', 'convert:office-engines']]);
+group('office-to-pdf-engine', 'job', [
+  ['inspectOfficeSource', null, null, { internal: true }],
+  ['buildOfficeHtml', null, null, { internal: true }],
+]);
 group('scan-service', 'main', [['scanPages', 'scan:pages', 'Memindai']]);
 group('web-capture', 'main', [['captureWebPage', 'web:capture', 'Mengambil halaman web']]);
+group('picture-service', 'main', [
+  ['preparePicture', 'picture:prepare'],
+  ['previewPicture', 'picture:preview'],
+]);
 
 // --- Tanda tangan digital ---
 group('pdf-digital-sign-engine', 'job', [
@@ -180,17 +201,39 @@ group('pdf-digital-sign-engine', 'job', [
 ]);
 group('pdf-digital-sign-engine', 'view', [
   ['inspectCertificate', 'digisign:inspect-cert'],
-  ['listWindowsCertificates', 'digisign:windows-certs'],
+  ['listWindowsCertificates', 'digisign:windows-certs', null, SLOW],
+  ['inspectIssuerFile', 'digisign:inspect-issuer'],
+  ['importIssuers', 'digisign:import-issuers'],
+  ['listIssuers', 'digisign:issuers'],
+  ['removeIssuer', 'digisign:remove-issuer'],
   ['listSignatureFields', 'digisign:list-fields'],
   ['previewSeal', 'digisign:preview-seal'],
 ]);
 
 // --- Banyak file ---
-group('pdf-batch-engine', 'job', [['runBatch', 'batch:run', 'Menjalankan proses massal']]);
+group('batch-service', 'main', [['runBatch', 'batch:run', 'Menjalankan proses massal']]);
+group('pdf-batch-engine', 'job', [
+  ['runBatchFile', null, 'Memproses file', { internal: true }],
+  ['zipBatch', null, 'Menulis arsip ZIP', { internal: true }],
+]);
+group('search-service', 'main', [['searchFiles', 'search:files', 'Mencari di banyak file']]);
 group('pdf-search-engine', 'job', [
-  ['searchFiles', 'search:files', 'Mencari di banyak file'],
+  ['searchInFiles', null, null, { internal: true, fn: 'searchFiles' }],
+  ['readAhead', null, null, { internal: true }],
   ['exportSearchResults', 'search:export', 'Menyimpan daftar hasil'],
 ]);
+group('collect-service', 'main', [
+  ['collectFields', 'collect:fields', 'Mencari kolom isian'],
+  ['collectData', 'collect:data', 'Mengumpulkan data'],
+  ['copyNamed', 'collect:copy', 'Menyalin file'],
+]);
+group('pdf-collect-engine', 'job', [
+  ['listFormFields', null, null, { internal: true }],
+  ['collectFile', null, null, { internal: true }],
+  ['writeCollected', 'collect:write', 'Menyimpan tabel'],
+  ['describeCollectBox', 'collect:box', null],
+]);
+group('pdf-collect-engine', 'view', [['collectPicture', 'collect:picture']]);
 
 const ENGINE_MODULES = new Set([...CALLS.filter((c) => c.host !== 'main').map((c) => c.module), 'pdf-print-engine']);
 

@@ -8,7 +8,7 @@
   const R = S.reader;
   const api = window.pdfApi;
   const { showToast } = S;
-  const { el, icon, iconButton, menu, dialog, prompt, field, select, checkbox, colorButton, clamp, formatDate, baseName } = S.ui;
+  const { el, icon, iconButton, press, menu, dialog, prompt, field, select, checkbox, colorButton, clamp, formatDate, baseName } = S.ui;
 
   const PT_TO_MM = 25.4 / 72;
   const MARKUP = new Set(['highlight', 'underline', 'strikeout', 'squiggly']);
@@ -218,7 +218,18 @@
     return frame;
   }
 
-  /** Seret sebuah pegangan; move(at) dipanggil terus, done(at) saat dilepas. */
+  /** Jari menggeser komentar yang sudah dipilih dan menarik titiknya. Komentar lain cukup diketuk, supaya menggulir tidak memindahkannya. */
+  A.finger = (tab, at, point) => {
+    const ann = selected?.tab === tab ? find(tab, selected.page, selected.id) : null;
+    const frame = ann && tab.view.root.querySelector('.ann-frame');
+    if (!frame) return null;
+    const under = at?.inside && A.hit(tab, at);
+    const handle = S.nearHandle(frame.querySelectorAll('.ann-dot'), point, frame, under && under.id !== ann.id);
+    if (handle) return handle;
+    return under && A.movable(ann) && under.id === ann.id ? { use: 'tool', menu: true } : null;
+  };
+
+  /** Seret sebuah pegangan; move(at) dipanggil terus, done(at) saat dilepas. Yang dibatalkan kembali seperti semula. */
   function dragHandle(node, tab, pageIndex, move, done) {
     node.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -235,11 +246,15 @@
         const at = locate(ev);
         if (at) move((last = at));
       };
-      const onUp = () => {
+      const onUp = (ev) => {
         node.removeEventListener('pointermove', onMove);
         node.removeEventListener('pointerup', onUp);
         node.removeEventListener('pointercancel', onUp);
-        if (last) done(last);
+        if (last && ev.type === 'pointerup') done(last);
+        else if (last) {
+          clearPreview(tab.view.mounted.get(pageIndex));
+          redrawFrame(tab);
+        }
       };
       node.addEventListener('pointermove', onMove);
       node.addEventListener('pointerup', onUp);
@@ -482,6 +497,7 @@
       cancel(tab) {
         fallback.cancel();
         textDrag.cancel(tab);
+        if (!area) R.clearSelection(tab);
       },
       off: () => fallback.off(),
       key: escapeTool,
@@ -592,8 +608,15 @@
         // Goresan berurutan (mis. huruf) digabung menjadi satu komentar.
         timer = setTimeout(commit, 900);
       },
-      cancel() {
+      /** Goresan yang dibatalkan hilang dari layar; goresan sebelumnya yang belum tersimpan tetap ditunggu seperti biasa. */
+      cancel(tab) {
         strokes.pop();
+        if (!strokes.length) {
+          clearPreview(target?.page);
+          return;
+        }
+        preview(tab, target.page, { type: 'ink', ...styleOf('ink'), inkList: strokes });
+        timer = setTimeout(commit, 900);
       },
       off: commit,
       key: escapeTool,
@@ -866,7 +889,8 @@
     showToast('Klik posisi gambar, atau seret kotak untuk menentukan ukurannya.', 'info');
   }
   async function pickImage() {
-    const file = await api.pickSingleImage();
+    const picked = await api.pickSingleImage();
+    const file = picked && (await S.pictureFile(picked));
     if (file) await useImage(await api.readImageDataUrl(file));
   }
 
@@ -962,8 +986,14 @@
 
   function openPopover(tab, ann, { focus = false } = {}) {
     closePopover();
-    const text = el('textarea.textarea', { value: ann.contents || '', rows: 3, placeholder: 'Tulis komentar', readOnly: Boolean(ann.locked) });
-    const reply = el('textarea.textarea.reply', { rows: 1, placeholder: 'Balas' });
+    const text = el('textarea.textarea', { value: ann.contents || '', rows: 3, placeholder: 'Tulis komentar', 'aria-label': 'Isi komentar', readOnly: Boolean(ann.locked) });
+    const reply = el('textarea.textarea.reply', { rows: 1, placeholder: 'Balas', 'aria-label': 'Balasan' });
+    const status = select(STATUS, ann.status || 'none', async (value) => {
+      await save();
+      const res = await A.setStatus(tab, ann, value);
+      if (res.ok) reopen();
+    });
+    status.setAttribute('aria-label', 'Status komentar');
     const save = async () => {
       if (text.value !== (ann.contents || '') && !ann.locked) {
         const contents = text.value;
@@ -986,7 +1016,7 @@
     };
     const node = el(
       'div.ann-card',
-      { role: 'dialog', 'aria-label': 'Komentar' },
+      { role: 'dialog', 'aria-label': `${R.annotLabel(ann.type)} dari ${ann.author || 'tanpa nama'}` },
       el(
         'div.ann-card-head',
         {},
@@ -1003,11 +1033,7 @@
       el(
         'div.ann-card-foot',
         {},
-        select(STATUS, ann.status || 'none', async (status) => {
-          await save();
-          const res = await A.setStatus(tab, ann, status);
-          if (res.ok) reopen();
-        }),
+        status,
         el('button.btn.btn-sm.btn-primary', { type: 'button', onclick: () => (reply.value.trim() ? sendReply() : closePopover()) }, 'Simpan')
       )
     );
@@ -1022,9 +1048,9 @@
     if (focus) text.focus();
   }
 
-  function placePopover() {
-    if (!popover) return;
-    const { tab, ann, node } = popover;
+  const placePopover = () => popover && placeCard(popover);
+  /** Taruh kartu di samping komentarnya, tanpa keluar dari sisi yang menampilkannya. */
+  function placeCard({ tab, ann, node }) {
     const a = tab.view.toClient(ann.pageIndex, ann.xNorm, ann.yNorm);
     const b = tab.view.toClient(ann.pageIndex, ann.xNorm + ann.wNorm, ann.yNorm + ann.hNorm);
     const host = tab.view.root.getBoundingClientRect();
@@ -1035,6 +1061,7 @@
     node.style.left = `${Math.max(host.left + 6, x)}px`;
     node.style.top = `${clamp(Math.min(a.y, b.y), host.top + 8, Math.max(host.top + 8, host.bottom - box.height - 12))}px`;
   }
+  A.placeCard = placeCard;
   R.on('scroll', placePopover);
 
   A.focus = (tab, ann, { open = false } = {}) => {
@@ -1082,6 +1109,11 @@
   document.addEventListener('paste', async (e) => {
     const tab = R.current();
     if (!tab || !R.isVisible() || R.isTyping() || S.ui.isDialogOpen()) return;
+    // Tanpa ini tempelannya mendarat di dokumen sebelah, bukan di yang sedang dilihat.
+    if (R.looking() !== tab) {
+      if (clipboard || e.clipboardData?.files.length) R.tellReadOnly();
+      return;
+    }
     const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
     const ours = clipboard && e.clipboardData?.getData('text/plain').replace(/\r\n/g, '\n') === clipboard.text.replace(/\r\n?/g, '\n');
     if (file && !ours) {
@@ -1118,7 +1150,7 @@
         { label: 'Buka Komentar', icon: 'comment', action: () => openPopover(tab, ann, { focus: true }) },
         ['freetext', 'callout'].includes(ann.type) && { label: 'Ubah Teks', icon: 'edit', action: () => A.edit(tab, ann) },
         { label: 'Salin Komentar', icon: 'copy', action: () => A.copySelected(tab, true) },
-        ann.type === 'attachment' && { label: 'Simpan Lampiran', icon: 'download', action: () => saveAttachment(tab, ann) },
+        ann.type === 'attachment' && { label: 'Simpan Lampiran', icon: 'download', action: () => R.saveAttachment(tab, ann) },
         { label: 'Kunci', checked: Boolean(ann.locked), action: () => update(tab, ann, { locked: !ann.locked }, ann.locked ? 'Buka kunci komentar' : 'Kunci komentar') },
         { label: 'Hapus', icon: 'trash', danger: true, disabled: ann.locked, action: () => A.remove(tab, ann) },
         '-',
@@ -1138,13 +1170,6 @@
       clipboard && { label: 'Tempel Komentar', icon: 'copy', action: () => paste(tab) },
     ].filter(Boolean);
   });
-
-  async function saveAttachment(tab, ann) {
-    const outputPath = await api.pickSave({ title: 'Simpan Lampiran', defaultName: ann.fileName || 'lampiran' });
-    if (!outputPath) return;
-    const res = await R.call(tab, 'sessionAttachment', { pageIndex: ann.pageIndex, id: ann.id, outputPath });
-    showToast(res.ok ? `"${res.outputFileName}" tersimpan.` : res.error, res.ok ? 'success' : 'error');
-  }
 
   // ---------------------------------------------------------------------------
   // Bilah alat komentar + gaya
@@ -1183,10 +1208,10 @@
     const tab = R.current();
     const ann = tab ? A.selected() : null;
     const type = ann?.type || (TOOLS[R.tool] ? R.tool : null);
-    for (const [name, node] of toolButtons) node.classList.toggle('on', R.tool === name);
-    stampButton.classList.toggle('on', R.tool === 'stamp');
-    imageButton.classList.toggle('on', R.tool === 'image');
-    measureButton.classList.toggle('on', R.tool.startsWith('measure'));
+    for (const [name, node] of toolButtons) press(node, R.tool === name);
+    press(stampButton, R.tool === 'stamp');
+    press(imageButton, R.tool === 'image');
+    press(measureButton, R.tool.startsWith('measure'));
     const style = type && TOOLS[type] ? { ...styleOf(type), ...(ann || {}) } : null;
     if (!style || ann?.locked) {
       styleSlot.replaceChildren();

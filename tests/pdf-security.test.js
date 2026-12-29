@@ -1622,6 +1622,12 @@ async function runTests() {
       assert.equal((fs.readFileSync(res.outputPath, 'latin1').match(/startxref/g) || []).length, 1);
     });
 
+    await test('Sensor: pola yang bisa cocok dengan teks kosong tetap selesai bila ada emoji', async () => {
+      const src = ok(await security.editMetadata({ filePath: contract, metadata: { title: 'Rapat \u{1F600} 2026' }, outputPath: p('judul-emoji.pdf') })).outputPath;
+      const res = ok(await security.searchRedactMatches({ filePath: src, patterns: ['(?:2026)*'], useRegex: true }));
+      assert.ok(JSON.stringify(res).includes('2026'));
+    });
+
     await test('Sensor: permintaan yang salah atau tanpa hasil memberi pesan jelas dan tidak menulis file', async () => {
       const bad = {
         NOTHING_SELECTED: {},

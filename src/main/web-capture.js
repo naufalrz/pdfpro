@@ -17,6 +17,7 @@ const MARGIN = 0.4; // inci
 const SCREEN_WIDTH = 1200;
 const LOAD_LIMIT = 60_000;
 const PRINT_LIMIT = 180_000;
+const PAPER_LOOK = [{ name: 'prefers-color-scheme', value: 'light' }]; // situsnya untuk kertas, jadi tidak ikut tema gelap aplikasi ini
 
 class WebError extends Error {
   constructor(code, message) {
@@ -187,6 +188,7 @@ async function load(win, href, { signal, folder, loadLimit }) {
         const code = String(err?.code || err?.message || '');
         // Dialihkan lagi oleh halamannya sendiri, atau menjadi unduhan: hasil sebenarnya datang dari peristiwa lain.
         if (/ABORTED|ERR_FAILED/.test(code)) return within(download, 5000, signal, () => ({ finished: arrived })).then((r) => (r.pdf || r.finished ? r : Promise.reject(new WebError('NETWORK', 'Halaman itu tidak bisa dibuka.'))));
+        core.reportError('web-capture', `halaman tidak terbuka: ${/ERR_[A-Z_]+/.exec(code)?.[0] || 'tanpa kode'}`); // alamatnya sendiri tidak dicatat
         throw new WebError(/CERT|SSL/.test(code) ? 'CERTIFICATE' : 'NETWORK', networkProblem(code, hostname));
       }
     );
@@ -210,7 +212,8 @@ function openCage(BrowserWindow, width) {
     width,
     height: 1000,
     show: false,
-    webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false, disableDialogs: true, backgroundThrottling: false, offscreen: true, autoplayPolicy: 'document-user-activation-required' },
+    // Dibuka seperti di layar beresolusi dua kali lipat: di layar biasa, situs mengirim gambar versi kecil yang buram di kertas.
+    webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false, disableDialogs: true, backgroundThrottling: false, offscreen: { deviceScaleFactor: 2 }, autoplayPolicy: 'document-user-activation-required' },
   });
   const { webContents } = win;
   const { session } = webContents;
@@ -278,6 +281,9 @@ async function captureWebPage({ url = '', pageSize = 'a4', landscape = false, fo
     win = openCage(BrowserWindow, SCREEN_WIDTH);
     const { webContents } = win;
     clear = () => webContents.session.clearStorageData().catch(() => {});
+    await webContents.loadURL('about:blank'); // tanpa halaman apa pun, perintah di bawah kadang tidak sampai
+    webContents.debugger.attach('1.3');
+    await webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: PAPER_LOOK });
     let loaded = null;
     for (const [i, address] of addresses.entries()) {
       try {
@@ -305,10 +311,7 @@ async function captureWebPage({ url = '', pageSize = 'a4', landscape = false, fo
         webContents.stop(); // selama masih memuat, Electron menunda semua perintah ke halamannya
         warnings.push('Sebagian isi halaman belum selesai dimuat sesudah satu menit. Periksa kelengkapannya.');
       }
-      if (look === 'screen') {
-        webContents.debugger.attach('1.3');
-        await webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { media: 'screen' });
-      }
+      if (look === 'screen') await webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { media: 'screen', features: PAPER_LOOK });
       onProgress?.({ stage: 'load', current: 1, total: 3, message: 'Memuat gambar di halaman' });
       let state = null;
       for (let attempt = 0; !state && attempt < 2; attempt++) {

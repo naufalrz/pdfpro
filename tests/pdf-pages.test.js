@@ -1501,7 +1501,9 @@ async function runTests() {
       const evil = ['..\\..\\naik.exe', '/mutlak/../jahat.txt', 'CON', 'C:\\Windows\\sistem.dll', `${'x'.repeat(300)}.txt`];
       const file = makePlain('jahat.pdf', ['Isi'], ({ doc }) => evil.forEach((name, i) => doc.insertEmbeddedFile(`k${i}`, doc.addEmbeddedFile(name, 'text/plain', Buffer.from(`isi ${i}`), new Date(0), new Date(0), false))));
       const target = p('aman', 'dalam');
-      const r = await engine.extractAttachment({ filePath: file, outputDir: target });
+      bad(await engine.extractAttachment({ filePath: file, outputDir: target }), /"naik\.exe", "sistem\.dll" bukan dokumen biasa/);
+      assert.ok(!fs.existsSync(target), 'tidak ada yang ditulis sebelum disetujui');
+      const r = await engine.extractAttachment({ filePath: file, outputDir: target, confirmed: true });
       assert.deepEqual([r.ok, r.fileCount], [true, evil.length]);
       r.files.forEach((f, i) => {
         assert.equal(path.dirname(f.outputPath), target);

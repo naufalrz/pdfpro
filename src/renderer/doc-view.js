@@ -13,7 +13,8 @@
   'use strict';
   const { el, clamp, paintCanvas } = window.pdfStudio.ui;
 
-  const PX_PER_PT = 96 / 72;
+  /** Piksel untuk satu titik PDF pada 100%. Ukuran tampilan sudah memperbesar seluruh jendela, jadi dibagi lagi: 100% tetap seukuran kertasnya. */
+  const pxPerPoint = () => 96 / 72 / window.pdfApi.getUiScale();
   const GAP = 14;
   const PAD = 20;
   const FULL_PIXELS = 5e6; // sampai sebesar ini halaman digambar utuh
@@ -27,9 +28,13 @@
   const MAX_IN_FLIGHT = 2;
 
   class DocView {
-    /** @param render (request) => Promise<{ok, width, height, data, …}> */
-    constructor({ render }) {
+    /**
+     * @param render (request) => Promise<{ok, width, height, data, …}>
+     * @param retry (pageIndex) => Promise: lepaskan halaman yang ditahan karena membuat pembacanya macet, sebelum diminta lagi
+     */
+    constructor({ render, retry = () => {} }) {
       this.render = render;
+      this.retry = retry;
       this.listeners = {};
       this.pages = [];
       this.rows = [];
@@ -47,8 +52,10 @@
       this.inFlight = 0;
       this.holdUntil = 0;
       this.active = false;
+      this.peers = () => [this]; // tampilan yang berdampingan dengan ini; bersama-sama mereka memakai satu jatah gambar
       this.noDetail = false; // gambar yang tidak bisa diminta sepotong-sepotong (pratinjau hasil alat); boleh fungsi(halaman)
       this.dpr = window.devicePixelRatio || 1;
+      this.unit = pxPerPoint();
 
       this.stage = el('div.dv-stage');
       this.root = el('div.dv', { tabIndex: 0, role: 'document', 'aria-label': 'Isi dokumen' }, this.stage);
@@ -56,10 +63,31 @@
       this.root.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
       this.resizer = new ResizeObserver(() => requestAnimationFrame(() => this.active && this.relayout()));
       this.resizer.observe(this.root);
+      this.fingerRules = [];
+      window.pdfStudio.fingers(this.root, {
+        tools: true,
+        rule: (f) => {
+          for (const fn of this.fingerRules) {
+            const rule = fn(f);
+            if (rule) return rule;
+          }
+          return null;
+        },
+        pinch: (p) => this.onPinch(p),
+        double: (x, y) => this.onDoubleTap(x, y),
+        edge: () => this.edges(),
+        swipe: (dx, dy, edge) => this.onSwipe(dx, dy, edge),
+      });
     }
 
     on(name, fn) {
       (this.listeners[name] ||= []).push(fn);
+      return this;
+    }
+
+    /** Apa yang dilakukan jari di titik ini (lihat `rule` di touch.js). Yang mendaftar belakangan ditanya lebih dulu; null = tanya yang berikutnya. */
+    finger(fn) {
+      this.fingerRules.unshift(fn);
       return this;
     }
 
@@ -112,8 +140,18 @@
     position() {
       const i = this.current;
       if (this.sleeping) return this.sleeping;
+      if (this.restored?.waiting) {
+        const { page, y, x } = this.restored.anchor;
+        return { page, y, x };
+      }
       if (!this.by || !this.bh[i]) return { page: i, y: 0, x: 0 };
-      return { page: i, y: (this.root.scrollTop - this.by[i]) / this.bh[i], x: (this.root.scrollLeft - this.bx[i]) / this.bw[i] };
+      const { scrollTop, scrollLeft } = this.root.clientWidth || !this.seen ? this.root : this.seen;
+      return { page: i, y: (scrollTop - this.by[i]) / this.bh[i], x: (scrollLeft - this.bx[i]) / this.bw[i] };
+    }
+
+    /** Gulirannya terbaca 0 begitu areanya disembunyikan, misalnya karena berpindah ke alat lain; yang terakhir terlihat inilah yang berlaku. */
+    see() {
+      if (this.root.clientWidth) this.seen = { scrollTop: this.root.scrollTop, scrollLeft: this.root.scrollLeft };
     }
 
     restore({ page, y = 0, x = 0 }) {
@@ -123,7 +161,22 @@
         return;
       }
       this.current = clamp(page, 0, this.pages.length - 1);
-      this.relayout({ page: this.current, x, y, cx: 0, cy: 0 });
+      this.restored = { anchor: { page: this.current, x, y, cx: 0, cy: 0 }, waiting: true };
+      this.relayout();
+    }
+
+    /**
+     * Titik yang tetap di tempat saat ukuran areanya berubah. Panel dan bilah alat sering baru muncul sesudah tempat membacanya
+     * dipulihkan; selama belum digulir, tempat yang dipulihkan itulah yang dipegang supaya tidak bergeser sedikit demi sedikit.
+     */
+    held() {
+      const { restored, root } = this;
+      if (restored && (restored.waiting || (restored.top === root.scrollTop && restored.left === root.scrollLeft))) return restored.anchor;
+      return this.middle();
+    }
+
+    middle() {
+      return this.anchorAt(this.root.clientWidth / 2, this.root.clientHeight * 0.3);
     }
 
     /** Gambar ulang halaman yang isinya berubah. `affected` = 'all' atau daftar indeks. */
@@ -161,7 +214,7 @@
 
     /** Ukuran layar halaman, dibulatkan ke piksel perangkat supaya hasil render tidak kabur. */
     screenSize(i) {
-      const s = this.zoomOf(i) * PX_PER_PT * this.dpr;
+      const s = this.zoomOf(i) * this.unit * this.dpr;
       const { w, h } = this.pointSize(i);
       return { w: Math.max(1, Math.round(w * s)) / this.dpr, h: Math.max(1, Math.round(h * s)) / this.dpr };
     }
@@ -199,16 +252,17 @@
       const h = Math.max(...sizes.map((s) => s.h));
       const availW = this.inner.w - 2 * PAD - (columns - 1) * 4;
       const availH = this.inner.h - 2 * Math.min(PAD, 12);
-      const byWidth = availW / (w * PX_PER_PT);
-      const zoom = mode === 'page' ? Math.min(byWidth, availH / (h * PX_PER_PT)) : byWidth;
+      const byWidth = availW / (w * this.unit);
+      const zoom = mode === 'page' ? Math.min(byWidth, availH / (h * this.unit)) : byWidth;
       return clamp(Math.floor(zoom * 1000) / 1000, MIN_ZOOM, MAX_ZOOM);
     }
 
     /** @param anchor titik dokumen yang harus tetap di tempat: { page, x, y, cx, cy }; null = halaman sekarang dari atas */
     relayout(anchor) {
       if (!this.active || !this.pages.length || !this.root.clientWidth) return;
-      const hold = anchor === undefined ? this.anchorAt(this.root.clientWidth / 2, this.root.clientHeight * 0.3) : anchor;
+      const hold = anchor === undefined ? this.held() : anchor;
       this.dpr = window.devicePixelRatio || 1;
+      this.unit = pxPerPoint();
       this.inner = this.innerSize();
       const before = this.shownZoom;
       const fitting = this.zoomMode !== 'custom';
@@ -228,7 +282,7 @@
       const pairGap = 4;
 
       let height = 0;
-      this.pages.forEach((p, i) => (height += (this.turned ? p.width : p.height) * this.zoomOf(i) * PX_PER_PT + GAP));
+      this.pages.forEach((p, i) => (height += (this.turned ? p.width : p.height) * this.zoomOf(i) * this.unit + GAP));
       this.flowing = this.scrolling && height / this.columns < MAX_STAGE;
       if (fitting && !this.flowing) this.zoom = this.fits[this.rowOf[this.current]];
 
@@ -264,13 +318,14 @@
       }
       if (hold) this.scrollToAnchor(hold);
       else this.goTo(this.current, { silent: true });
+      this.restored = hold && hold === this.restored?.anchor ? { anchor: hold, top: this.root.scrollTop, left: this.root.scrollLeft } : null;
       this.update();
       if (before !== this.shownZoom) this.emit('zoom');
     }
 
     /** Piksel layar untuk 1 titik PDF di sebuah halaman. */
     pxPerPt(i) {
-      return this.zoomOf(i) * PX_PER_PT;
+      return this.zoomOf(i) * this.unit;
     }
 
     /** Skala halaman yang sedang dilihat. */
@@ -322,7 +377,7 @@
         height: `${this.turned ? w : h}px`,
         transform: r === 90 ? `translate(${w}px,0) rotate(90deg)` : r === 180 ? `translate(${w}px,${h}px) rotate(180deg)` : r === 270 ? `translate(0,${h}px) rotate(270deg)` : 'none',
       });
-      page.overlay.style.setProperty('--pt', `${this.zoomOf(i) * PX_PER_PT}px`);
+      page.overlay.style.setProperty('--pt', `${this.pxPerPt(i)}px`);
       page.width = this.turned ? h : w;
       page.height = this.turned ? w : h;
       if (page.detailKey && page.detailKey !== this.detailKey(i)) {
@@ -333,14 +388,16 @@
     }
 
     mount(index) {
-      const base = el('canvas.dv-base');
-      const detail = el('canvas.dv-detail', { hidden: true });
+      const base = el('canvas.dv-base', { 'aria-hidden': 'true' });
+      const detail = el('canvas.dv-detail', { hidden: true, 'aria-hidden': 'true' });
       const overlay = el('div.dv-overlay');
       const root = el('div.dv-page', { dataset: { page: index } }, base, detail, overlay);
       const page = { index, root, base, detail, overlay, baseKey: null, detailKey: null, box: null, busy: null };
+      // Pembaca layar dan tombol Tab mengikuti urutan elemen, jadi halamannya selalu berurutan walau digulir ke atas.
+      const later = [...this.mounted.values()].filter((p) => p.index > index).sort((a, b) => a.index - b.index)[0];
       this.mounted.set(index, page);
       this.place(page);
-      this.stage.append(root);
+      this.stage.insertBefore(root, later?.root || null);
       this.emit('mount', page);
     }
 
@@ -357,6 +414,7 @@
 
     update() {
       if (!this.active || !this.by) return;
+      this.see();
       const top = this.root.scrollTop;
       const vh = this.root.clientHeight;
       const want = new Set();
@@ -390,8 +448,8 @@
     }
 
     baseJob(i) {
-      const s = this.zoomOf(i) * PX_PER_PT * this.dpr;
-      const pixels = this.bw[i] * this.bh[i] * this.dpr * this.dpr;
+      const s = this.pxPerPt(i) * this.dpr;
+      const pixels = this.bw[i] * this.bh[i] * this.dpr * this.dpr * this.peers().length;
       const large = pixels > FULL_PIXELS;
       // Tanpa petak detail, gambar dasarnya sendiri yang harus setajam mungkin.
       const scale = large ? s * Math.sqrt((this.isFlat(i) ? FULL_PIXELS : BASE_PIXELS) / pixels) : s;
@@ -399,7 +457,7 @@
     }
 
     detailKey(i) {
-      return `${(this.zoomOf(i) * this.dpr).toFixed(4)}|${this.rotation}|${this.annotations ? 1 : 0}|${this.pageEpoch.get(i) || 0}`;
+      return `${(this.pxPerPt(i) * this.dpr).toFixed(4)}|${this.rotation}|${this.annotations ? 1 : 0}|${this.pageEpoch.get(i) || 0}`;
     }
 
     /** Bagian halaman yang terlihat, dalam piksel CSS relatif halaman; null bila di luar layar. */
@@ -421,18 +479,28 @@
       this.pump();
     }
 
-    pump() {
-      if (!this.active || !this.by || this.quiet) return;
+    /** Boleh menggambar sekarang? Sesudah memperbesar ditunggu sebentar, lalu dicoba lagi sendiri. */
+    ready() {
+      if (!this.active || !this.by || this.quiet) return false;
       const wait = this.holdUntil - performance.now();
-      if (wait > 0) {
-        clearTimeout(this.holdTimer);
-        this.holdTimer = setTimeout(() => this.pump(), wait + 1);
-        return;
-      }
-      while (this.inFlight < MAX_IN_FLIGHT) {
-        const job = this.nextJob();
-        if (!job) return;
-        this.run(job);
+      if (wait <= 0) return true;
+      clearTimeout(this.holdTimer);
+      this.holdTimer = setTimeout(() => this.pump(), wait + 1);
+      return false;
+    }
+
+    /** Juga dijalankan bila tampilan ini sendiri sudah tidak tampil: jatah gambar yang baru dilepasnya bisa ditunggu sisi sebelahnya. */
+    pump() {
+      const peers = this.peers();
+      const views = peers.filter((v) => v.ready());
+      while (peers.reduce((n, v) => n + v.inFlight, 0) < MAX_IN_FLIGHT) {
+        let next = null;
+        for (const view of views) {
+          const job = view.nextJob();
+          if (job && (!next || job.rank < next.job.rank)) next = { view, job };
+        }
+        if (!next) return;
+        next.view.run(next.job);
       }
     }
 
@@ -443,12 +511,12 @@
       };
       const middle = this.root.scrollTop + this.root.clientHeight / 2;
       for (const page of this.mounted.values()) {
-        if (page.busy) continue;
         const i = page.index;
+        if (page.busy || page.failedKey === this.detailKey(i)) continue; // yang gagal baru diminta lagi bila tampilannya berubah
         const base = this.baseJob(i);
         const seen = this.visibleBox(i);
         const distance = Math.min(1, Math.abs(this.by[i] + this.bh[i] / 2 - middle) / 1e5);
-        if (page.baseKey !== base.key && page.failedKey !== base.key) {
+        if (page.baseKey !== base.key) {
           offer((seen ? 0 : 4) + distance, { page, kind: 'base', key: base.key, request: { pageIndex: i, scale: base.scale } });
         } else if (seen && base.large && !this.isFlat(i)) {
           const key = this.detailKey(i);
@@ -467,22 +535,24 @@
       const x = Math.floor(Math.max(0, seen.x0 - m) * d);
       const y = Math.floor(Math.max(0, seen.y0 - m) * d);
       const clip = { x, y, w: Math.ceil(Math.min(this.bw[i], seen.x1 + m) * d) - x, h: Math.ceil(Math.min(this.bh[i], seen.y1 + m) * d) - y };
-      return { request: { pageIndex: i, scale: this.zoomOf(i) * PX_PER_PT * d, clip }, box: { x0: x / d, y0: y / d, x1: (x + clip.w) / d, y1: (y + clip.h) / d } };
+      return { request: { pageIndex: i, scale: this.pxPerPt(i) * d, clip }, box: { x0: x / d, y0: y / d, x1: (x + clip.w) / d, y1: (y + clip.h) / d } };
     }
 
     async run({ page, kind, key, request, box }) {
       this.inFlight++;
       page.busy = kind;
+      const look = this.detailKey(page.index);
       let res;
       try {
         res = await this.render({ ...request, rotation: this.rotation, annotations: this.annotations });
       } catch (err) {
+        window.pdfStudio.logError(err, 'halaman');
         res = { ok: false, error: err?.message || 'Halaman gagal ditampilkan.' };
       }
       this.inFlight--;
       page.busy = null;
       if (this.mounted.get(page.index) === page) {
-        if (!res.ok) this.showFailure(page, key, res);
+        if (!res.ok) this.showFailure(page, look, res);
         else if (res.revision >= (this.minRevision || 0)) this.paint(page, kind, key, res, box);
       }
       this.pump();
@@ -515,20 +585,22 @@
       }
     }
 
-    showFailure(page, key, res) {
-      page.failedKey = key;
+    showFailure(page, look, res) {
+      page.failedKey = look;
       if (res.cancelled) return;
+      const stuck = res.code === 'PAGE_STUCK';
       page.failure?.remove();
       page.failure = el(
         'div.dv-failure',
         {},
-        el('strong', {}, 'Halaman ini gagal ditampilkan'),
+        el('strong', {}, stuck ? 'Halaman ini belum ditampilkan' : 'Halaman ini gagal ditampilkan'),
         el('span', {}, res.error || ''),
         el('button.btn.btn-sm', {
           type: 'button',
-          onclick: () => {
+          onclick: async () => {
+            if (stuck) await this.retry(page.index);
             page.failedKey = null;
-            page.failure.remove();
+            page.failure?.remove();
             this.pump();
           },
         }, 'Coba lagi')
@@ -549,6 +621,7 @@
       }
       const changed = i !== this.current;
       this.current = i;
+      this.restored = null;
       if (!this.flowing && changed) {
         this.unmountAll();
         this.relayout({ page: i, x: 0.5, y: 0, cx: this.root.clientWidth / 2, cy: 12 });
@@ -635,9 +708,41 @@
       if (this.step(direction) && direction < 0) this.root.scrollTop = this.root.scrollHeight;
     }
 
+    /** Dua jari: halaman ikut bergeser dengan titik tengahnya dan membesar di titik itu. */
+    onPinch({ x, y, dx, dy, start, scale }) {
+      if (dx || dy) this.root.scrollBy({ left: -dx, top: -dy, behavior: 'instant' });
+      if (start) this.pinchFrom = this.shownZoom;
+      if (!scale) return;
+      const host = this.root.getBoundingClientRect();
+      this.setZoom(this.pinchFrom * scale, { cx: x - host.left, cy: y - host.top });
+    }
+
+    /** Ketuk dua kali: ukuran sebenarnya di titik itu, lalu kembali selebar layar. */
+    onDoubleTap(x, y) {
+      if (!this.pages.length) return;
+      const host = this.root.getBoundingClientRect();
+      if (this.zoomMode === 'custom') this.setZoomMode('width');
+      else this.setZoom(1, { cx: x - host.left, cy: y - host.top });
+    }
+
+    /** Pada tampilan satu halaman tidak ada yang bisa digulir ke halaman berikutnya; usapan di ujungnya berpindah halaman. */
+    edges() {
+      const { scrollTop, scrollLeft, clientHeight, clientWidth, scrollHeight, scrollWidth } = this.root;
+      return { top: scrollTop <= 1, bottom: scrollTop + clientHeight >= scrollHeight - 2, left: scrollLeft <= 1, right: scrollLeft + clientWidth >= scrollWidth - 2 };
+    }
+
+    onSwipe(dx, dy, edge) {
+      if (this.flowing || Math.max(Math.abs(dx), Math.abs(dy)) < 60) return;
+      const upright = Math.abs(dy) > Math.abs(dx);
+      const direction = -Math.sign(upright ? dy : dx);
+      if (!(upright ? (direction > 0 ? edge.bottom : edge.top) : direction > 0 ? edge.right : edge.left)) return;
+      if (this.step(direction) && upright && direction < 0) this.root.scrollTop = this.root.scrollHeight;
+    }
+
     setZoom(zoom, at = null) {
       const next = clamp(zoom, MIN_ZOOM, MAX_ZOOM);
-      const anchor = at ? this.anchorAt(at.cx, at.cy) : undefined;
+      // Dari tombol: tengahnya yang tetap, bukan sudut kiri atas dari tempat yang dipulihkan. Yang belum sempat dipasang tetap ditunggu.
+      const anchor = at ? this.anchorAt(at.cx, at.cy) : this.restored?.waiting ? undefined : this.middle();
       const changed = Math.abs(next - this.shownZoom) > 1e-4 || this.fits;
       this.zoomMode = 'custom';
       this.fits = null;

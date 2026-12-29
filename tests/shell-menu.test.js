@@ -193,13 +193,19 @@ const list = (lines, name = `pdfpro-gabung-${crypto.randomBytes(16).toString('he
     const source = read('build', 'menu', 'PdfStudioMenu.cs');
     const all = (text, pattern) => [...text.matchAll(pattern)].map((m) => m[1]);
     assert.deepEqual(all(manifest, /ItemType Type="\.(\w+)"/g), TYPES);
-    assert.deepEqual(all(nsis, /\$\{_DO\} "\.(\w+)"/g), TYPES);
+    const listed = (macro) => all(nsis.match(new RegExp(`!macro ${macro} _DO\\n([^!]|!(?!macroend))*!macroend`))[0], /\$\{_DO\} "\.(\w+)"/g);
+    assert.deepEqual(listed('eachMenuType'), TYPES);
+    // Jenis di luar paket hanya ada di menu lama: ikut dipasang dan dicopot, tetapi tidak pernah disembunyikan.
+    const oldOnly = listed('eachOldMenuType');
+    assert.deepEqual(oldOnly, ['webp', 'heic', 'heif']);
+    assert.deepEqual(all(nsis, /!insertmacro eachOldMenuType (\w+)/g), ['addMenuVerb', 'removeMenuVerb']);
+    assert.ok(!oldOnly.some((type) => enableScript(folder).includes(`'${type}'`)));
     const clsid = nsis.match(/MENU_CLSID "\{([0-9A-F-]+)\}"/)[1];
     assert.deepEqual([...new Set([...all(manifest, /Clsid="([^"]+)"/g), ...all(manifest, /<com:Class Id="([^"]+)"/g)])], [clsid]);
     assert.ok(source.includes(clsid));
     const { OFFICE_EXTENSIONS, IMAGE_EXTENSIONS } = require('../src/main/create-service');
     const known = ['pdf', ...OFFICE_EXTENSIONS, ...IMAGE_EXTENSIONS].map((ext) => ext.replace('.', ''));
-    assert.deepEqual(TYPES.filter((type) => !known.includes(type)), [], 'jenis yang tidak bisa digabungkan aplikasi');
+    assert.deepEqual([...TYPES, ...oldOnly].filter((type) => !known.includes(type)), [], 'jenis yang tidak bisa digabungkan aplikasi');
 
     // Paket yang dikirim harus dibuat dari manifes ini dan ditandatangani sertifikat yang dipercayakan pengguna.
     const pack = await JSZip.loadAsync(fs.readFileSync(path.join(ROOT, 'build', 'menu', 'PdfStudioMenu.msix')));

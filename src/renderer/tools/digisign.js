@@ -8,6 +8,7 @@
 
   const REASONS = ['Saya menyetujui dokumen ini', 'Saya yang membuat dokumen ini', 'Saya sudah memeriksa dokumen ini', 'Mengetahui'];
   const CERT_FILES = [{ name: 'Sertifikat digital', extensions: ['p12', 'pfx'] }];
+  const ISSUER_FILES = [{ name: 'Sertifikat penerbit', extensions: ['crt', 'cer', 'pem', 'p7b'] }];
   const DEFAULT_SEAL = { xNorm: 0.56, yNorm: 0.8, wNorm: 0.36, hNorm: 0.1 };
   const centred = (x, y, wNorm, hNorm) => ({ xNorm: clamp(x - wNorm / 2, 0, 1 - wNorm), yNorm: clamp(y - hNorm / 2, 0, 1 - hNorm), wNorm, hNorm });
 
@@ -25,21 +26,36 @@
     const rest = (await readList('trustedCertificates')).filter((c) => c.fingerprint !== info.fingerprintSha256);
     await api.setSettings({ trustedCertificates: on ? [...rest, { fingerprint: info.fingerprintSha256, name: info.subjectCN }] : rest });
   }
-  /** Periksa tanda tangan dengan memperhitungkan sertifikat yang sudah dipercaya pengguna. */
-  S.verifySignatures = async ({ filePath, password }) => api.verifyDigitalSignatures({ filePath, password, trustedFingerprints: await trustedPrints() });
+  /**
+   * Yang dipercaya pengguna selain yang sudah dikenal aplikasi: penanda tangan tertentu, dan penerbit yang ia impor.
+   * `problems` = penerbit yang sedang tidak bisa dibaca; tanpa keterangan itu, tanda tangannya terlihat seperti tidak pernah dipercaya.
+   */
+  const userTrust = async () => {
+    const [trustedFingerprints, issuers] = await Promise.all([trustedPrints(), api.listIssuers()]);
+    const trust = { trustedFingerprints, trustedCertPaths: issuers.ok ? issuers.items.map((i) => i.filePath) : [] };
+    return { trust, problems: issuers.ok ? issuers.warnings || [] : [issuers.error] };
+  };
+  /** Penerbit di bawah PSrE Induk Indonesia, atau '' bila rantai sertifikatnya tidak terbukti sampai ke sana. */
+  const registration = ({ psre }) => (psre ? `Terdaftar di PSrE Induk Indonesia: ${psre}` : '');
+  /** Periksa tanda tangan dengan memperhitungkan yang sudah dipercaya pengguna. */
+  S.verifySignatures = async ({ filePath, password }) => {
+    const { trust, problems } = await userTrust();
+    const res = await api.verifyDigitalSignatures({ filePath, password, ...trust });
+    return problems.length ? { ...res, warnings: [...(res.warnings || []), ...problems] } : res;
+  };
 
   /** Buka file .p12/.pfx, meminta password bila perlu. null = dibatalkan. */
   async function openCertificate(certPath) {
-    const trustedFingerprints = await trustedPrints();
+    const { trust } = await userTrust();
     let password = passwords.get(certPath) ?? '';
-    let res = await api.inspectCertificate({ certPath, password, trustedFingerprints });
+    let res = await api.inspectCertificate({ certPath, password, ...trust });
     if (res.code === 'CERT_PASSWORD_WRONG') {
       const typed = await prompt('Password sertifikat', {
         label: `Password untuk ${baseName(certPath)}`,
         type: 'password',
         ok: 'Buka',
         validate: async (value) => {
-          res = await api.inspectCertificate({ certPath, password: value, trustedFingerprints });
+          res = await api.inspectCertificate({ certPath, password: value, ...trust });
           return res.ok ? '' : res.code === 'CERT_PASSWORD_WRONG' ? 'Password salah. Coba lagi.' : res.error;
         },
       });
@@ -106,7 +122,7 @@
   }
 
   async function pickWindowsCertificate() {
-    const res = await api.listWindowsCertificates();
+    const res = await api.listWindowsCertificates((await userTrust()).trust);
     if (!res.ok || !res.certificates.length) {
       showToast(res.ok ? 'Tidak ada sertifikat pribadi di penyimpanan Windows komputer ini.' : res.error, res.ok ? 'info' : 'error');
       return null;
@@ -149,6 +165,7 @@
       {},
       el('div.sgc-head', {}, icon(glyph, 18), el('div', {}, el('strong', {}, s.certSubjectCN || s.name || 'Penanda tangan tidak dikenal'), s.signedAt ? el('time', { dateTime: s.signedAt }, formatDate(s.signedAt)) : null)),
       el('p', {}, s.statusText),
+      s.trust.psre ? el('p.sgc-by', {}, el('strong', {}, registration(s.trust)), el('small', {}, 'Ini menjelaskan siapa yang menerbitkan sertifikatnya, bukan jaminan bahwa isi dokumennya benar.')) : null,
       s.certificationText ? el('p', {}, s.certificationText) : null,
       el('details.sgc-more', {}, el('summary', {}, icon('right', 12), 'Rincian'), el('dl', {}, facts.map(([name, value]) => [el('dt', {}, name), el('dd', {}, value)])), s.notes?.length ? el('ul', {}, s.notes.map((n) => el('li', {}, n))) : null),
       actions.length ? el('div.sgc-actions', {}, actions) : null
@@ -229,7 +246,7 @@
             'div.dg-now',
             {},
             icon('shield', 20),
-            el('span', {}, el('strong', {}, cert.info.subjectCN), el('small', {}, [cert.info.organization, `berlaku sampai ${formatDate(cert.info.validTo, false)}`].filter(Boolean).join(', ')), el('small', {}, cert.trust.trusted ? 'Penerbitnya terpercaya' : cert.info.isSelfSigned ? 'Dibuat sendiri, belum dijamin penerbit resmi' : cert.trust.detail)),
+            el('span', {}, el('strong', {}, cert.info.subjectCN), el('small', {}, [cert.info.organization, `berlaku sampai ${formatDate(cert.info.validTo, false)}`].filter(Boolean).join(', ')), el('small', {}, registration(cert.trust) || (cert.trust.trusted ? 'Penerbitnya terpercaya' : cert.info.isSelfSigned ? 'Dibuat sendiri, belum dijamin penerbit resmi' : cert.trust.detail))),
             el('button.btn.btn-sm', { type: 'button', onclick: choose }, 'Ganti')
           )
         : el('button.btn', { type: 'button', onclick: choose }, icon('shield', 15), 'Pilih Sertifikat'),
@@ -285,7 +302,8 @@
         if (made) setArt(t, made.dataUrl, 'saved');
       });
       const fileArt = kit.button('Pilih Gambar', 'image', async () => {
-        const [file] = await api.pickFiles({ title: 'Pilih Gambar untuk Stempel', filters: kit.IMAGES });
+        const [picked] = await api.pickFiles({ title: 'Pilih Gambar untuk Stempel', filters: kit.IMAGES });
+        const file = picked && (await S.pictureFile(picked));
         const dataUrl = file && (await api.readImageDataUrl(file));
         if (dataUrl) setArt(t, dataUrl, 'file');
       });
@@ -448,11 +466,16 @@
     icon: 'shield',
     options(t) {
       t.report = el('div.tl-sec');
-      return [t.report];
+      t.issuers = el('div.tl-sec');
+      return [
+        t.report,
+        kit.section('Penerbit lain yang Anda percayai', kit.hint('Untuk sertifikat dari lembaga yang belum dikenal aplikasi ini, misalnya milik kantor Anda sendiri.'), t.issuers, kit.button('Impor Sertifikat Penerbit', 'plus', () => importIssuer(t))),
+      ];
     },
     enter(t) {
       t.boxes.options.multi = false;
       t.boxes.set([]);
+      showIssuers(t);
       runCheck(t);
     },
     runLabel: '',
@@ -480,6 +503,57 @@
     );
     t.boxes.set(res.signatures.map((s, i) => ({ s, card: cards[i] })).filter(({ s }) => s.rect).map(({ s, card }) => ({ ...s.rect, pageIndex: s.pageIndex, kind: 'mark', tone: lookOf(s)[0], card, title: s.certSubjectCN })));
   }
+
+  // ---- Penerbit yang diimpor ----
+  const issuerText = (c, ...more) => el('span', {}, el('strong', {}, c.subjectCN), el('small', {}, [c.organization, `berlaku sampai ${formatDate(c.validTo, false)}`].filter(Boolean).join(', ')), more);
+
+  async function showIssuers(t) {
+    const res = await api.listIssuers();
+    t.issuers.replaceChildren(
+      ...(res.ok ? res.items.map((c) => el('div.dg-now', {}, icon('shield', 18), issuerText(c), iconButton('trash', `Hapus ${c.subjectCN} dari daftar`, () => removeIssuer(t, c)))) : [el('p.field-error', {}, res.error)])
+    );
+  }
+
+  /** Memercayai penerbit berarti memercayai semua sertifikat yang dibuatnya, jadi isinya diperlihatkan dulu. */
+  async function importIssuer(t) {
+    const [filePath] = await api.pickFiles({ title: 'Pilih Sertifikat Penerbit', filters: ISSUER_FILES });
+    if (!filePath) return;
+    const found = await api.inspectIssuerFile({ filePath });
+    const items = found.ok ? found.items.filter((c) => !c.known) : [];
+    if (!items.length) {
+      showToast(found.ok ? 'Penerbit di file ini sudah dikenal, jadi tidak perlu diimpor.' : found.error, found.ok ? 'info' : 'error');
+      return;
+    }
+    const agreed = await dialog({
+      title: 'Percayai penerbit ini?',
+      width: 540,
+      body: [
+        el('div.dg-certs', {}, items.map((c) => el('div.dg-now', {}, icon('shield', 18), issuerText(c, el('small.dg-print', {}, `SHA-256 ${c.fingerprintSha256}`))))),
+        el('p.dlg-text', {}, 'Semua tanda tangan dengan sertifikat dari penerbit ini akan dianggap terpercaya di aplikasi ini.'),
+        el('p.dlg-text', {}, 'Impor hanya sertifikat yang Anda terima langsung dari lembaganya, lalu cocokkan sidik jari di atas dengan yang mereka berikan.'),
+      ],
+      actions: [
+        { label: 'Batal', value: false },
+        { label: 'Percayai', value: true, primary: true },
+      ],
+    });
+    if (!agreed) return;
+    const res = await api.importIssuers({ filePath, fingerprints: items.map((c) => c.fingerprintSha256) });
+    showToast(res.ok ? `${res.items.map((c) => c.subjectCN).join(', ')} sekarang dipercaya.` : res.error, res.ok ? 'success' : 'error');
+    if (res.ok) recheck(t);
+  }
+
+  async function removeIssuer(t, c) {
+    if (!(await confirm('Hapus penerbit ini?', `Tanda tangan dengan sertifikat dari ${c.subjectCN} tidak lagi dianggap terpercaya di aplikasi ini.`, { ok: 'Hapus', danger: true }))) return;
+    const res = await api.removeIssuer({ fingerprint: c.fingerprintSha256 });
+    if (res.ok) recheck(t);
+    else showToast(res.error, 'error');
+  }
+
+  const recheck = (t) => {
+    showIssuers(t);
+    if (t.doc && t.mode === 'check') runCheck(t);
+  };
 
   async function signatureMenu(t, s, anchor) {
     const trusted = Boolean(s.certInfo) && (await trustedPrints()).includes(s.certInfo.fingerprintSha256);
@@ -592,6 +666,17 @@
       if (pickSlot(t)) movePlace(t);
     },
     cleared: (t) => t.boxes.set([]),
+    // Hanya kolom baru dari Siapkan Kolom yang hilang bila tidak disimpan. Sertifikat dan password-nya tidak pernah ikut dicatat.
+    draft(t) {
+      const fields = t.mode === 'prepare' ? t.boxes.boxes : t.newFields;
+      return fields.length ? { fields } : null;
+    },
+    restore(t, { fields }) {
+      t.setMode('prepare');
+      const { fits, lost } = S.drafts.sift(t, fields, (b) => `kolom tanda tangan "${b.name}"`);
+      if (fits.length) t.boxes.restore(fits);
+      return lost;
+    },
 
     undo: ({ boxes, mode }) => mode === 'prepare' && boxes.undo(),
     redo: ({ boxes, mode }) => mode === 'prepare' && boxes.redo(),

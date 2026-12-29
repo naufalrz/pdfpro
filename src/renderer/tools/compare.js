@@ -18,7 +18,7 @@
   class Side {
     constructor(t, key, title) {
       Object.assign(this, { t, key, title, filePath: null, password: '', info: null });
-      this.view = new S.DocView({ render: (request) => this.call('sessionRender', request) });
+      this.view = new S.DocView({ render: (request) => this.call('sessionRender', request), retry: (pageIndex) => api.retryPage({ filePath: this.filePath, pageIndex }) });
       this.view.zoomMode = 'width';
       this.marks = new S.PageMarks(this.view, { onPick: (mark) => focusChange(t, mark.change) });
       this.name = el('strong');
@@ -73,11 +73,22 @@
       this.drop.hidden = false;
     }
 
+    /** Dokumen besar dibaca langsung dari filenya. Bila file itu diganti program lain, penanda perbedaannya tidak cocok lagi. */
+    async reopen() {
+      const { filePath, password } = this;
+      this.reopening ||= this.open(filePath, password)
+        .then((done) => done && showToast(`"${baseName(filePath)}" diubah program lain, jadi dibuka ulang. Bandingkan lagi.`, 'warning'))
+        .finally(() => (this.reopening = null));
+      await this.reopening;
+      return { ok: false, cancelled: true };
+    }
+
     /** Sesi bisa hilang bila mesin pembaca dimulai ulang; buka lagi lalu ulangi. */
     async call(fn, payload) {
       if (!this.sessionId) return { ok: false, cancelled: true };
       const res = await api[fn]({ ...payload, sessionId: this.sessionId });
       if (res?.code !== 'SESSION_LOST' && res?.code !== 'ENGINE_STOPPED') return res;
+      if (res.reason === 'changed' || this.reopening) return this.reopen();
       const info = await api.sessionOpen({ filePath: this.filePath, password: this.password });
       if (!info.ok) return info;
       this.sessionId = info.sessionId;
@@ -105,7 +116,7 @@
     const lead = (side) => () => (leader = side);
     for (const side of [a, b]) {
       const other = side === a ? b : a;
-      for (const event of ['wheel', 'pointerdown', 'keydown']) side.view.root.addEventListener(event, lead(side), { capture: true, passive: true });
+      for (const event of ['wheel', 'pointerdown', 'touchstart', 'keydown']) side.view.root.addEventListener(event, lead(side), { capture: true, passive: true });
       const follow = () => {
         if (leader !== side || !t.linked || !a.info || !b.info) return;
         const at = side.view.position();
@@ -280,6 +291,7 @@
 
   S.tool('compare', {
     kind: 'free',
+    takesDocument: true,
 
     stage(t) {
       t.linked = true;

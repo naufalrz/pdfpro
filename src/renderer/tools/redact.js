@@ -110,6 +110,41 @@
     useRegex: t.form.regex.value,
   });
 
+  /** @param extra bagian hasil pencarian yang tidak berada di halaman: { elsewhere, warnings, totalElsewhere } */
+  function showFound(t, { asked, hits, extra }) {
+    Object.assign(t, { asked, extra, elsewhere: extra.totalElsewhere, hits: hits.map(({ match, on }) => ({ match, on, box: null })) });
+    t.byId = new Map(t.hits.map((h) => [h.match.id, h]));
+    listHits(t, extra);
+    redrawHits(t);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Draf untuk pemulihan
+  // ---------------------------------------------------------------------------
+  const SIMPLE = ['words', 'whole', 'exact', 'regex', 'pages', 'color', 'overlay', 'everywhere'];
+  function draftOf(t) {
+    const { form, hits, asked, extra, boxes: { boxes } } = t;
+    if (!hits.length && !boxes.length) return null;
+    return {
+      ...{ boxes, form: Object.fromEntries(SIMPLE.map((key) => [key, form[key].value])), presets: form.presets.filter(([, box]) => box.value).map(([id]) => id) },
+      found: hits.length ? { asked, extra, hits: hits.map(({ match, on }) => ({ match, on })) } : null,
+    };
+  }
+  function restoreDraft(t, { boxes, form, presets, found }, changed) {
+    for (const key of SIMPLE) if (form[key]) t.form[key].value = form[key];
+    for (const key of ['everywhere', 'color']) t.form[key].value = form[key]; // kosong pun sebuah pilihan
+    for (const [id, box] of t.form.presets) box.value = presets.includes(id);
+    const { fits, lost } = S.drafts.sift(t, boxes, () => 'area sensor');
+    // Letak temuan berasal dari isi yang lama. Mencari lagi lebih aman daripada menghapus teks yang kebetulan sekarang ada di sana.
+    if (found && changed) lost.push(`${found.hits.length} temuan pencarian. Kata yang dicari sudah terisi lagi, jadi cukup klik Cari`);
+    else if (found) {
+      showFound(t, found);
+      t.touch();
+    }
+    if (fits.length) t.boxes.restore(fits);
+    return lost;
+  }
+
   async function search(t) {
     const { doc, form } = t;
     const asked = { ...query(t), pageRange: form.pages.value }; // "Halaman ini" berarti halaman yang tampil saat mencari
@@ -124,12 +159,7 @@
     }
     const res = await t.work(() => t.job('searchRedactMatches', { ...t.source, ...asked }).then((r) => (r.ok ? { ...r, silent: true } : r)), { keepDirty: true });
     if (!res?.ok || t.doc !== doc) return;
-    t.asked = asked;
-    t.hits = res.matches.map((match) => ({ match, on: true, box: null }));
-    t.byId = new Map(t.hits.map((h) => [h.match.id, h]));
-    t.elsewhere = res.totalElsewhere;
-    listHits(t, res);
-    redrawHits(t);
+    showFound(t, { asked, hits: res.matches.map((match) => ({ match, on: true })), extra: { elsewhere: res.elsewhere, warnings: res.warnings, totalElsewhere: res.totalElsewhere } });
     if (t.hits.length) show(t, t.hits[0]);
     t.setDirty(t.hits.length > 0 || t.boxes.boxes.length > 0);
     t.sync();
@@ -147,7 +177,7 @@
         label: () => 'Area sensor',
         multi: true,
         minPt: 3,
-        onChange: () => t.touch(),
+        onChange: () => t.touch(t.hits.length > 0 || t.boxes.boxes.length > 0),
       });
       t.viewer.on('mount', (page) => drawHits(t, page));
       const pen = iconButton('rectangle', 'Seret di halaman untuk menandai area', () => setPen(!t.pen), { text: 'Tandai Area' });
@@ -187,10 +217,13 @@
       t.byId = new Map();
       t.focused = t.asked = null;
       t.elsewhere = 0;
+      t.extra = {};
       t.boxes.set([]);
       t.form.found.replaceChildren();
       t.setPen(true);
     },
+    draft: draftOf,
+    restore: (t, data, { changed }) => restoreDraft(t, data, changed),
 
     undo: ({ boxes }) => boxes.undo(),
     redo: ({ boxes }) => boxes.redo(),

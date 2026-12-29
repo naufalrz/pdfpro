@@ -247,7 +247,7 @@
   }
   R.copySelection = copySelection;
 
-  R.selectAll = async (tab = R.current()) => {
+  R.selectAll = async (tab = R.looking()) => {
     if (!tab) return;
     const last = tab.info.pageCount - 1;
     const lines = await R.text(tab, last);
@@ -259,9 +259,9 @@
   // Ctrl+C dari menu atau papan ketik.
   for (const name of ['copy', 'beforecopy']) {
     document.addEventListener(name, (e) => {
-      const tab = R.current();
+      const tab = R.looking();
       if (!R.isVisible() || R.isTyping() || S.ui.isDialogOpen() || String(getSelection())) return;
-      if (R.annot?.copySelected?.(tab, name === 'copy')) e.preventDefault();
+      if (!tab?.owner && R.annot?.copySelected?.(tab, name === 'copy')) e.preventDefault();
       else if (tab?.selection) {
         e.preventDefault();
         if (name === 'copy') copySelection(tab);
@@ -293,6 +293,7 @@
     quick.hidden = true;
   }
   function showQuick(tab) {
+    if (tab.owner) return; // hampir semua tombolnya mengubah dokumen, dan sisi samping hanya untuk dibaca
     const page = tab.selection && tab.view.mounted.get(tab.selection.from.page);
     const first = page?.selection?.firstElementChild?.getBoundingClientRect();
     if (!first) return;
@@ -327,25 +328,36 @@
     const res = await api.openLink(link.uri);
     if (!res.ok && !res.cancelled) showToast(res.error, 'error');
   }
+  Object.assign(R, { follow, linkHint });
+
+  /** Kata di bawah jari yang ditekan lama. Di dalam pilihan yang sudah ada tidak ada yang berubah, supaya menunya berlaku untuk seluruh pilihan. */
+  async function holdWord(tab, at) {
+    if (!R.textNow(tab, at.page)) await R.text(tab, at.page);
+    const caret = caretAt(tab, at);
+    if (!caret || caret.distance >= 12) return;
+    const { from, to } = tab.selection || {};
+    if (!from || order(caret, from) < 0 || order(caret, to) > 0) setSelection(tab, caret, caret, 'word');
+  }
 
   // ---------------------------------------------------------------------------
   // Alat Pilih: komentar → tautan → teks
   // ---------------------------------------------------------------------------
-  let drag = null;
+  const drags = new WeakMap(); // tampilan → yang sedang diseret di sana; dua jari bisa bekerja di kedua sisi sekaligus
   R.tools.select = {
     /** textOnly dipakai alat stabilo dkk.: komentar di bawah kursor tidak ikut terseret. */
     down(tab, at, e, textOnly = false) {
       hideQuick();
-      drag = null;
+      drags.delete(tab);
       if (!at) return;
       const ann = at.inside && !textOnly ? R.annot?.hit(tab, at) : null;
       if (ann && R.annot.startMove(tab, ann, at, e)) {
-        drag = { kind: 'annot', ann };
+        drags.set(tab, { kind: 'annot', ann });
         return;
       }
       const unit = R.clicks === 2 ? 'word' : R.clicks >= 3 ? 'line' : 'char';
       const caret = caretAt(tab, at);
-      drag = { kind: 'text', ann, link: linkAt(tab, at), unit, anchor: caret, at };
+      const drag = { kind: 'text', ann, link: linkAt(tab, at), unit, anchor: caret, at };
+      drags.set(tab, drag);
       if (e.shiftKey && tab.selection && caret) {
         drag.anchor = order(caret, tab.selection.from) < 0 ? tab.selection.to : tab.selection.from;
         setSelection(tab, drag.anchor, caret);
@@ -353,11 +365,12 @@
       else clearSelection(tab);
       if (!R.textNow(tab, at.page)) {
         R.text(tab, at.page).then(() => {
-          if (drag?.at === at && !drag.anchor) drag.anchor = caretAt(tab, at);
+          drag.anchor ||= caretAt(tab, at);
         });
       }
     },
     move(tab, at, e) {
+      const drag = drags.get(tab);
       if (!drag || !at) return;
       if (drag.kind === 'annot') {
         R.annot.move(tab, at, e);
@@ -369,8 +382,8 @@
       else R.text(tab, at.page);
     },
     up(tab, at, e, moved) {
-      const done = drag;
-      drag = null;
+      const done = drags.get(tab);
+      drags.delete(tab);
       if (!done) return;
       if (done.kind === 'annot') {
         R.annot.endMove(tab, at, e, moved);
@@ -393,8 +406,8 @@
       if (link) follow(tab, link);
     },
     cancel(tab) {
-      if (drag?.kind === 'annot') R.annot.cancelMove(tab);
-      drag = null;
+      if (drags.get(tab)?.kind === 'annot') R.annot.cancelMove(tab);
+      drags.delete(tab);
     },
     double(tab, at) {
       const ann = at?.inside ? R.annot?.hit(tab, at) : null;
@@ -412,6 +425,13 @@
       R.hint(link ? linkHint(tab, link) : '');
       const caret = ann || link ? null : caretAt(tab, at);
       root.style.cursor = ann ? (R.annot.movable(ann) ? 'move' : 'pointer') : link ? 'pointer' : caret && caret.distance < 3 ? 'text' : '';
+    },
+    /** Jari: tekan lama memilih kata lalu bisa diteruskan ke kata berikutnya, atau memindahkan komentar di bawahnya. */
+    finger(tab, at, point) {
+      const held = R.annot?.finger(tab, at, point);
+      if (held) return held;
+      const ann = at?.inside && R.annot?.hit(tab, at);
+      return ann ? { use: 'page', zoom: false, clicks: 1 } : { use: 'page', clicks: 2, hold: () => at && holdWord(tab, at) };
     },
     key(tab, e) {
       if (R.annot?.key(tab, e)) return true;
@@ -470,17 +490,19 @@
     count,
     iconButton('up', 'Hasil sebelumnya (Shift+Enter)', () => stepMatch(-1)),
     iconButton('down', 'Hasil berikutnya (Enter)', () => stepMatch(1)),
-    iconButton('layout', 'Tampilkan daftar hasil', () => R.openPanel('results')),
-    iconButton('folder', 'Cari di banyak file (Ctrl+Shift+F)', () => S.searchFiles(input.value.trim())),
+    iconButton('layout', 'Tampilkan daftar hasil', () => R.openPanel('results'), { className: 'tb find-list' }),
+    iconButton('folder', 'Cari di banyak file (Ctrl+Shift+F)', () => S.searchFiles(input.value.trim()), { className: 'tb find-files' }),
     iconButton('close', 'Tutup (Esc)', () => closeFind())
   );
   R.dom.host.append(bar);
+  /** Bilahnya hanya satu dan mencari di sisi tempat ia sedang berada. Temuan setiap sisi tersimpan sendiri. */
+  const subject = () => (R.side && R.dom.beside.contains(bar) ? R.side.peek : R.current());
 
   const searchSoon = debounce(() => search(), 220);
   input.addEventListener('input', searchSoon);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
-      const find = R.current()?.find;
+      const find = subject()?.find;
       if (find && find.query === input.value && find.matches.length) stepMatch(e.shiftKey ? -1 : 1);
       else search();
     } else if (e.key === 'Escape') closeFind();
@@ -491,8 +513,9 @@
 
   /** `using`: pilihan pencarian yang dipakai; `at`: langsung ke temuan ke-`nth` di halaman `pageIndex`. */
   R.openFind = (text, { using = null, at = null } = {}) => {
-    const tab = R.current();
+    const tab = R.looking();
     if (!tab) return;
+    if (tab !== subject()) placeBar(tab.owner ? R.dom.besideHost : R.dom.host);
     bar.hidden = false;
     if (using) setOptions(using);
     if (typeof text === 'string' && text) input.value = text;
@@ -500,35 +523,48 @@
     input.select();
     if (input.value && (text || tab.find?.query !== input.value)) search(at);
   };
+  /** Pindahkan bilah ke sisi lain, dengan kata yang dicari di sana. Kata yang sudah diketik dibawa bila di sana belum mencari apa pun. */
+  function placeBar(host) {
+    searchSoon.cancel();
+    if (bar.parentNode !== host) host.append(bar);
+    const find = subject()?.find;
+    if (find) {
+      input.value = find.query;
+      setOptions(find.options);
+    }
+    showCount(subject());
+  }
+  function endFind(tab) {
+    tab.find = null;
+    drawMatches(tab);
+    if (!tab.owner) R.emit('found', tab);
+  }
   function closeFind() {
     searchSoon.cancel();
     bar.hidden = true;
-    const tab = R.current();
-    if (tab) {
-      tab.find = null;
-      drawMatches(tab);
-      R.emit('found', tab);
-      tab.view.root.focus({ preventScroll: true });
-    }
+    const tab = subject();
+    // Bilahnya hilang untuk kedua sisi, jadi sorotan di sisi yang lain ikut dihapus.
+    for (const look of new Set([R.current(), R.side?.peek, tab])) if (look?.find || (look && look === tab)) endFind(look);
+    tab?.view.root.focus({ preventScroll: true });
   }
 
-  async function search(target = null) {
+  /** `again`: isi dokumennya berubah, jadi yang tadi dicari dihitung lagi tanpa menggeser tempat membaca. */
+  async function search(target = null, tab = subject(), again = false) {
     searchSoon.cancel();
-    const tab = R.current();
     if (!tab) return;
-    const query = input.value;
+    const query = again ? tab.find.query : input.value;
+    const using = again ? tab.find.options : { ...options };
+    const shown = () => tab === subject() && !bar.hidden; // ditutup selagi mencari: hasilnya tidak ditampilkan lagi
     if (!query.trim()) {
-      tab.find = null;
       count.textContent = '';
-      drawMatches(tab);
-      R.emit('found', tab);
+      endFind(tab);
       return;
     }
-    count.textContent = 'Mencari';
-    const res = await R.call(tab, 'sessionSearch', { query, ...options });
-    if (res.superseded || tab !== R.current()) return;
+    if (shown()) count.textContent = 'Mencari';
+    const res = await R.call(tab, 'sessionSearch', { query, ...using, seat: tab.owner ? 'samping' : 'utama' });
+    if (res.superseded || (again ? !tab.find : !shown())) return;
     if (!res.ok) {
-      count.textContent = '';
+      if (shown()) count.textContent = '';
       tab.find = null;
       drawMatches(tab);
       showToast(res.error || 'Pencarian gagal.', 'error');
@@ -542,16 +578,18 @@
     const from = tab.view.current;
     const wanted = target && (byPage.get(target.pageIndex)?.[target.nth] ?? byPage.get(target.pageIndex)?.[0]);
     const at = wanted ?? Math.max(0, res.matches.findIndex((m) => m.pageIndex >= from));
-    tab.find = { query, options: { ...options }, matches: res.matches, byPage, at: res.matches.length ? at : -1, truncated: res.truncated, noTextPages: res.noTextPages, pagesSearched: res.pagesSearched };
+    tab.find = { query, options: using, matches: res.matches, byPage, at: res.matches.length ? at : -1, truncated: res.truncated, noTextPages: res.noTextPages, pagesSearched: res.pagesSearched };
     showCount(tab);
     drawMatches(tab);
-    if (res.matches.length) revealMatch(tab);
+    if (res.matches.length && !again) revealMatch(tab);
+    if (tab.owner) return; // panel hasil dan pemberitahuan milik sisi utama
     R.emit('found', tab);
     R.renderNotices();
   }
 
   function showCount(tab) {
-    const f = tab.find;
+    if (tab !== subject()) return;
+    const f = tab?.find;
     count.textContent = !f ? '' : f.matches.length ? `${f.at + 1} / ${f.matches.length}${f.truncated ? '+' : ''}` : 'Tidak ada';
     count.classList.toggle('none', Boolean(f && !f.matches.length));
   }
@@ -563,12 +601,12 @@
     showCount(tab);
   }
   function stepMatch(delta) {
-    const tab = R.current();
+    const tab = subject();
     if (!tab?.find?.matches.length) return;
     const n = tab.find.matches.length;
     tab.find.at = (tab.find.at + delta + n) % n;
     revealMatch(tab);
-    R.emit('found-step', tab);
+    if (!tab.owner) R.emit('found-step', tab);
   }
   R.goToMatch = (tab, k) => {
     tab.find.at = k;
@@ -576,6 +614,20 @@
     R.emit('found-step', tab);
   };
   R.stepMatch = stepMatch;
+  /** F3: temuan berikutnya di sisi yang sedang dilihat, tanpa memindahkan fokus. Sesudah bilahnya ditutup, kata terakhir dicari lagi. */
+  R.findNext = async (delta) => {
+    const tab = R.looking();
+    if (!tab || R.organizing || document.querySelector('.present')) return; // halamannya sedang tidak terlihat
+    if (tab !== subject()) placeBar(tab.owner ? R.dom.besideHost : R.dom.host);
+    if (!input.value.trim()) {
+      R.openFind();
+      return;
+    }
+    bar.hidden = false;
+    const fresh = tab.find?.query !== input.value;
+    if (fresh) await search(); // berhenti di temuan pertama mulai halaman ini, jadi "berikutnya" sudah tercapai
+    if (tab === subject() && (!fresh || delta < 0)) stepMatch(delta);
+  };
 
   function drawMatches(tab, only = null) {
     for (const page of only ? [only] : tab.view.mounted.values()) {
@@ -607,8 +659,10 @@
   R.on('text', (tab, i) => {
     const page = tab.view.mounted.get(i);
     if (page) drawSelection(tab, page);
-    if (tab.looksScanned === undefined && i === 0) {
-      tab.looksScanned = R.textNow(tab, 0).length === 0 && tab.info.pageCount > 0 && !tab.info.hasForm;
+    // Tanpa teks tersimpan berarti halamannya baru saja berubah; penilaiannya menunggu teks yang baru.
+    const first = tab.looksScanned === undefined && i === 0 ? R.textNow(tab, 0) : null;
+    if (first) {
+      tab.looksScanned = first.length === 0 && tab.info.pageCount > 0 && !tab.info.hasForm;
       if (tab.looksScanned) R.text(tab, Math.min(1, tab.info.pageCount - 1)).then((lines) => {
         tab.looksScanned = lines.length === 0;
         if (tab === R.current()) R.renderNotices();
@@ -617,16 +671,26 @@
   });
   R.on('change', (tab, { structure }) => {
     if (structure) clearSelection(tab);
-    if (tab.find) search();
+    for (const look of R.looksOf(tab)) if (look.find) search(null, look, look.owner || look !== subject());
   });
   R.on('host', () => {
     const tab = R.current();
+    if (tab !== subject()) return; // bilahnya sedang di sisi samping
     bar.hidden = !tab?.find;
     if (tab?.find) {
       input.value = tab.find.query;
       showCount(tab);
     }
   });
+  // Sisi samping dibuka, ditutup, atau berganti isi. `swapped`: tempat membaca sisi utama ikut bertukar.
+  R.on('beside', (swapped) => {
+    if (!swapped && R.dom.host.contains(bar)) return;
+    if (!R.side) R.dom.host.append(bar);
+    // Temuannya ikut dokumennya pindah sisi, jadi bilahnya juga: tanpa bilah, sorotannya tidak bisa ditutup.
+    else if (!subject()?.find) for (const look of [R.current(), R.side.peek]) if (look?.find) (look.owner ? R.dom.besideHost : R.dom.host).append(bar);
+    bar.hidden = !subject()?.find;
+    if (!bar.hidden) placeBar(bar.parentNode);
+  });
 
-  Object.assign(R, { clearSelection, linkAt, caretAt });
+  Object.assign(R, { clearSelection, drawSelection, drawMatches, linkAt, caretAt, linkHint, follow });
 })();

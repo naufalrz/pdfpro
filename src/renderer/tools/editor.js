@@ -5,7 +5,7 @@
   const api = window.pdfApi;
   const O = S.editObjects;
   const { kit, showToast } = S;
-  const { el, icon, iconButton, menu, announce, clamp, baseName } = S.ui;
+  const { el, icon, iconButton, menu, announce, clamp, baseName, dialog } = S.ui;
   const { textOf, tidy, splice, styleAt, common } = S.runs;
 
   const MM = 25.4 / 72;
@@ -63,7 +63,7 @@
     const texts = words.pages?.[0]?.paragraphs || [];
     const list = [...(pictures.images || []).map((g) => O.fromImage(pageIndex, g)), ...texts.map((p) => O.fromParagraph(pageIndex, p))];
     for (const b of list) t.originals.set(b.id, b);
-    t.read.set(pageIndex, { list, scanned: words.ok && !texts.length && list.some((b) => b.background), error: words.error || pictures.error || '' });
+    t.read.set(pageIndex, { list, scanned: words.ok && !texts.length && list.some((b) => b.background), error: words.error || pictures.error || '', stuck: [words.code, pictures.code].includes('PAGE_STUCK') });
     const page = t.viewer.mounted.get(pageIndex);
     if (page) t.boxes.drawPage(page);
     showPage(t);
@@ -215,16 +215,31 @@
     t.sync();
   }
 
+  /** Isi dan ukuran ketikan yang sedang terbuka di kotak `b`, seperti yang akan dipakai begitu selesai mengetik. */
+  function typedSoFar(t, { view, room }, b) {
+    const page = pageOf(t, b);
+    const size = view.measure();
+    const full = !b.origin && !b.sized && size.width >= room - 0.5;
+    return {
+      words: { runs: view.runs, align: view.align, lineHeight: view.lineHeight, sized: b.sized || full },
+      box: { wNorm: b.sized || !isSingleLine(t, b) ? b.wNorm : Math.max(b.origin ? b.wNorm : 0, size.width / page.width), hNorm: size.height / page.height },
+      blank: !view.text.trim(),
+    };
+  }
+
+  /** Yang benar-benar akan ditulis: kotak yang sudah kosong lagi bukan pekerjaan yang perlu disimpan. */
+  const hasEdits = (t) => t.boxes.boxes.some(O.isVisible) || Boolean(t.live?.view.changed);
+
   /** Selesai mengetik: hasilnya menjadi satu langkah di riwayat. */
   function stopText(t) {
     const { live } = t;
     if (!live) return;
     const { id, view } = live;
     const b = t.boxes.get(id);
-    const size = live.doc === t.doc && b ? view.measure() : null;
+    const typed = live.doc === t.doc && b ? typedSoFar(t, live, b) : null;
     t.live = null;
     t.hiding.delete(id);
-    if (!size) {
+    if (!typed) {
       view.destroy();
       view.root.remove();
       return;
@@ -232,9 +247,7 @@
     const page = pageOf(t, b);
     const node = t.boxes.nodes.get(id);
     const mounted = t.viewer.mounted.get(b.pageIndex);
-    const full = !b.origin && !b.sized && size.width >= live.room - 0.5;
-    const words = { runs: view.runs, align: view.align, lineHeight: view.lineHeight, sized: b.sized || full };
-    const blank = !view.text.trim();
+    const { words, box, blank } = typed;
     view.destroy();
     if (mounted && node && !blank) {
       // Ketikan tetap terlihat sampai mesin selesai menggambar halaman.
@@ -243,7 +256,6 @@
       curtain.append(view.root);
       mounted.overlay.append(curtain);
     } else view.root.remove();
-    const box = { wNorm: b.sized || !isSingleLine(t, b) ? b.wNorm : Math.max(b.origin ? b.wNorm : 0, size.width / page.width), hNorm: size.height / page.height };
     if (id === DRAFT) {
       t.boxes.boxes = t.boxes.boxes.filter((x) => x !== b);
       t.boxes.redraw();
@@ -258,7 +270,7 @@
       });
     } else t.boxes.refresh(id);
     repaint(t);
-    t.setDirty(t.boxes.boxes.length > 0);
+    t.setDirty(hasEdits(t));
     t.sheet.show();
     t.sync();
   }
@@ -301,11 +313,16 @@
     const { width: W, height: H } = t.viewer.pages[s.page];
     const base = { ...t.style[s.act], pageIndex: s.page, rotation: 0 };
     if (s.act === 'pen') {
-      const xs = s.points.map((p) => p.x);
-      const ys = s.points.map((p) => p.y);
-      const [x, y] = [Math.min(...xs), Math.min(...ys)];
-      const [w, h] = [Math.max(...xs) - x, Math.max(...ys) - y];
-      return { ...base, xNorm: x, yNorm: y, wNorm: w, hNorm: h, points: s.points.map((p) => [w ? (p.x - x) / w : 0, h ? (p.y - y) / h : 0]) };
+      // Sekali klik menjadi titik. Kotaknya paling sedikit setebal goresannya: yang tanpa lebar tidak bisa diklik atau diubah ukurannya.
+      const span = (values, length) => {
+        const [low, high] = [Math.min(...values), Math.max(...values)];
+        const size = Math.max(high - low, Math.max(1, base.weight) / length);
+        return [clamp((low + high - size) / 2, 0, 1 - size), size];
+      };
+      const [x, w] = span(s.points.map((p) => p.x), W);
+      const [y, h] = span(s.points.map((p) => p.y), H);
+      const dash = s.points.length > 1 ? base.dash : 'solid'; // titik tidak bisa putus-putus
+      return { ...base, dash, xNorm: x, yNorm: y, wNorm: w, hNorm: h, points: s.points.map((p) => [(p.x - x) / w, (p.y - y) / h]) };
     }
     if (!s.moved) {
       const size = done && CLICK_SIZE[s.act];
@@ -332,6 +349,14 @@
   function paperAt(t, b) {
     const page = t.viewer.mounted.get(b.pageIndex);
     return page ? O.paperOf(O.cut(page, b, pageOf(t, b))) : '#ffffff';
+  }
+
+  /** Jari menggambar dengan alat gambar dan menarik tepi potongan. Teks baru cukup diketuk, jadi dengan alat Teks jari tetap menggulir. */
+  function finger(t, { target, x, y }) {
+    if (t.crop) return S.nearHandle(t.crop.node.querySelectorAll('.bx-h'), { x, y }, t.crop.node) || (t.crop.node.contains(target) ? { use: 'tool' } : null);
+    if (t.state !== 'ready' || !t.previewing || isBarred(t) || t.act === 'select' || t.act === 'find') return null;
+    if (t.boxes.selection.has(t.boxes.boxOf(target)?.id)) return null;
+    return t.act === 'text' ? { use: 'page', zoom: false } : { use: 'tool', freehand: t.act === 'pen' };
   }
 
   function press(t, e) {
@@ -423,7 +448,7 @@
   // ---------------------------------------------------------------------------
   // Gambar
   // ---------------------------------------------------------------------------
-  const IMAGE_FILE = /\.(png|jpe?g|bmp|gif|tiff?)$/i;
+  const IMAGE_FILE = /\.(png|jpe?g|bmp|gif|tiff?|webp|hei[cf])$/i;
 
   /** Ukuran gambar dalam piksel. Format yang tidak dikenal Chromium (TIFF) ditanyakan ke mesin. */
   async function sizeOf(t, path) {
@@ -448,7 +473,9 @@
   async function placeImages(t, paths, at = middle(t)) {
     const { doc } = t;
     const made = [];
-    for (const [i, path] of paths.entries()) {
+    for (const [i, picked] of paths.entries()) {
+      const path = await S.pictureFile(picked);
+      if (!path) continue;
       const size = await sizeOf(t, path);
       if (t.doc !== doc) return;
       if (!size) {
@@ -477,7 +504,8 @@
   /** Gambar pengganti memakai tempat gambar lama, tanpa mengubah perbandingan sisinya. */
   async function replaceImage(t) {
     const [b] = t.boxes.selected();
-    const [path] = await api.pickFiles({ title: 'Pilih Gambar Pengganti', filters: kit.IMAGES });
+    const [picked] = await api.pickFiles({ title: 'Pilih Gambar Pengganti', filters: kit.IMAGES });
+    const path = picked && (await S.pictureFile(picked));
     if (!path || !t.boxes.get(b.id)) return;
     const size = await sizeOf(t, path);
     if (!size) {
@@ -575,6 +603,11 @@
       draw();
     });
     node.addEventListener('pointerup', () => (grab = null));
+    node.addEventListener('pointercancel', () => {
+      if (grab) Object.assign(view, grab.view);
+      grab = null;
+      draw();
+    });
     draw();
     page.overlay.append(node);
     t.crop = { id: b.id, box, node, view, page: size };
@@ -1153,7 +1186,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Menyimpan
+  // Menyimpan dan keluar. Sesudah keduanya, dokumennya terbuka di pembaca di halaman yang tadi dikerjakan.
   // ---------------------------------------------------------------------------
   function settle(t) {
     stopText(t);
@@ -1162,22 +1195,207 @@
   const allEdits = (t) => O.toEdits(t.boxes.boxes, t.viewer.pages);
   const problemOf = (t) => {
     if (isBarred(t)) return 'Dokumen ini tidak boleh diubah.';
-    return t.boxes.boxes.length || t.live?.view.changed ? '' : 'Belum ada yang diubah.';
+    return hasEdits(t) ? '' : 'Belum ada yang diubah.';
   };
 
-  async function saveCopy(t) {
-    if (t.busy || t.state !== 'ready') return;
-    settle(t);
-    const problem = problemOf(t);
-    if (problem) {
-      showToast(problem, 'info');
-      return;
-    }
-    const outputPath = await t.saveAs('_edit');
-    if (outputPath) await t.work(() => write(t, outputPath));
+  /**
+   * @param unsaved dokumen yang sama juga punya perubahan yang belum disimpan di pembaca
+   * @returns 'old' menimpa file yang sedang diedit, 'new' menulis file lain, null bila batal menyimpan
+   */
+  const askTarget = (doc, unsaved) =>
+    dialog({
+      title: 'Simpan hasil edit',
+      width: 500,
+      body: unsaved
+        ? el('p.dlg-text', {}, `Di Pembaca, "${doc.fileName}" juga punya perubahan yang belum disimpan. Kalau file lamanya ditimpa, perubahan di Pembaca itu hilang. Simpan sebagai file baru supaya keduanya tetap ada.`)
+        : el('p.dlg-text', {}, `Timpa "${doc.fileName}" dengan hasil edit ini, atau simpan sebagai file baru dan biarkan file lamanya seperti semula?`),
+      actions: [
+        { label: 'Batal', value: null },
+        { label: 'Timpa File Lama', value: 'old', danger: unsaved },
+        { label: 'Simpan sebagai File Baru', value: 'new', primary: true },
+      ],
+    });
+
+  /** Nama untuk file barunya. Perubahan yang belum disimpan di pembaca tidak ikut tertimpa. null = batal. */
+  async function pickCopy(t) {
+    const filePath = await t.saveAs('_edit');
+    const open = filePath && (await S.reader.unsavedTab(filePath));
+    if (!open) return filePath;
+    showToast(`"${open.fileName}" sedang terbuka di Pembaca dan perubahannya di sana belum disimpan. Simpan dulu di sana, atau pilih nama lain.`, 'warning');
+    return null;
   }
 
-  const write = async (t, outputPath) => t.follow(await t.job('applyCanvasEdits', { ...t.source, edits: allEdits(t), outputPath }));
+  // Ctrl+S dan menutup aplikasi bisa datang selagi pertanyaannya masih tampil: jawabannya cukup sekali.
+  const save = (t, options) => (t.saving ||= writeEdits(t, options).finally(() => (t.saving = null)));
+
+  /**
+   * @param as langsung ke file baru, tanpa ditanya (Simpan Sebagai)
+   * @param closing aplikasinya sedang ditutup, jadi hasilnya tidak perlu ditampilkan
+   */
+  async function writeEdits(t, { as = false, closing = false } = {}) {
+    const { doc } = t;
+    if (!allEdits(t).length) return null; // ketikan yang dihapus lagi
+    // File yang sudah berubah di disk tidak ditawarkan untuk ditimpa.
+    await t.checkDisk();
+    if (t.doc !== doc) return null;
+    const known = Boolean(doc.outdated);
+    const isOwn = (filePath) => filePath.toLowerCase() === doc.filePath.toLowerCase();
+    const unsaved = await S.reader.unsavedTab(doc.filePath);
+    const revision = unsaved?.info.revision;
+    if (t.doc !== doc || t.refuseWhileBusy()) return null; // drive yang lambat menjawab memberi waktu untuk memulai hal lain
+    const target = as || known ? 'new' : await askTarget(doc, Boolean(unsaved));
+    const copyPath = target === 'new' && t.doc === doc ? await pickCopy(t) : null;
+    if (!target || (target === 'new' && !copyPath) || t.doc !== doc || t.refuseWhileBusy()) return null;
+    const res = await t.work(async () => {
+      let outputPath = copyPath || doc.filePath;
+      if (doc.outdated && !known && isOwn(outputPath)) {
+        showToast(`"${doc.fileName}" baru saja diubah program lain, jadi tidak ditimpa. Pilih nama untuk file barunya.`, 'warning');
+        outputPath = await pickCopy(t);
+      }
+      if (!outputPath) return null;
+      // Yang disimpan di pembaca atau program lain selagi hasilnya disiapkan tidak ditimpa.
+      const expected = isOwn(outputPath) && !doc.outdated && doc.mtimeMs ? { size: doc.fileSize, mtimeMs: doc.mtimeMs } : null;
+      const done = await t.job('applyCanvasEdits', { ...t.source, edits: allEdits(t), outputPath, expected });
+      if (!done.ok) return done;
+      // Hanya yang tadi disebut di pertanyaannya yang boleh hilang.
+      await t.record(done, doc.filePath, { discard: target === 'old' && unsaved && isOwn(outputPath) ? revision : null });
+      return { ...done, silent: true };
+    });
+    if (!res?.ok) return res;
+    if (closing) {
+      // Kalau penutupannya ternyata batal, hasilnya tetap ada di antara tab pembaca.
+      await S.reader.open(res.outputPath, { password: doc.password, page: t.viewer.current, activate: false });
+      await t.clear({ sure: true });
+    } else await leave(t, res.outputPath);
+    await report(res);
+    return res;
+  }
+
+  /** Peringatan mesin menyebut halaman yang perlu dilihat lagi, jadi tetap tampil sampai ditutup. */
+  async function report(res) {
+    const done = `"${baseName(res.outputPath)}" tersimpan. ${res.editCount} perubahan di ${res.pagesModified} halaman.`;
+    const show = () => api.showInFolder(res.outputPath);
+    const warnings = [...new Set(res.warnings || [])];
+    if (!warnings.length) return showToast(done, 'success', { action: ['Tampilkan di Folder', show] });
+    return dialog({
+      title: 'Tersimpan, tetapi ada yang perlu diperiksa',
+      width: 520,
+      body: [el('p.dlg-text', {}, done), el('ul.dlg-list', {}, warnings.map((w) => el('li', {}, w)))],
+      actions: [
+        {
+          label: 'Tampilkan di Folder',
+          run: () => {
+            show();
+            return false;
+          },
+        },
+        { label: 'Tutup', value: null, primary: true },
+      ],
+    });
+  }
+
+  /** Tinggalkan alat ini. Perubahan yang belum disimpan ikut dibuang; pemanggil yang menanyakannya. */
+  async function leave(t, filePath = t.doc.filePath) {
+    const R = S.reader;
+    const at = t.viewer.position();
+    // Pengguna yang sudah pindah ke tempat lain selagi hasilnya ditulis tidak ditarik kembali, dan yang sedang membaca tidak digeser.
+    const reading = R.isVisible() && R.active;
+    const show = t.visible || (R.isVisible() && (!reading || (reading.state !== 'open' && reading === R.findTab(filePath))));
+    const opened = R.open(filePath, { password: t.doc.password, page: at.page, activate: show }); // tampilannya berpindah seketika
+    await t.clear({ sure: true });
+    const tab = await opened;
+    if (show && tab?.state === 'open') tab.view.restore(at);
+  }
+
+  async function quit(t) {
+    if (t.state !== 'ready' || t.refuseWhileBusy()) return;
+    const { doc } = t;
+    settle(t);
+    if (t.dirty) {
+      const choice = await dialog({
+        title: 'Keluar dari Edit PDF?',
+        width: 460,
+        body: el('p.dlg-text', {}, `Perubahan Anda di "${doc.fileName}" belum disimpan.`),
+        actions: [
+          { label: 'Lanjut Mengedit', value: null },
+          { label: 'Buang Perubahan', value: 'discard', danger: true },
+          { label: 'Simpan', value: 'save', primary: true },
+        ],
+      });
+      if (t.doc !== doc) return; // sudah disimpan lewat pertanyaan saat menutup aplikasi
+      if (choice === 'save') await t.execute();
+      if (choice !== 'discard') return;
+    }
+    await leave(t);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Draf untuk pemulihan
+  //
+  // Nomor objek asli berasal dari pembacaan halaman, jadi hanya berlaku untuk isi file yang sama. Karena itu ciri setiap
+  // objek asli yang diubah ikut dicatat, dan perubahannya hanya dipasang pada objek dengan ciri yang persis sama.
+  // ---------------------------------------------------------------------------
+  const markOf = (b) => ({ kind: b.kind, page: b.pageIndex, text: isText(b) ? textOf(b.runs) : '', at: [b.xNorm, b.yNorm, b.wNorm, b.hNorm].map((v) => Math.round(v * 1e4)), rotation: Math.round((b.rotation || 0) * 10), pixels: b.pixels || null, print: b.print || null });
+
+  /** Semua kotak yang sudah diubah, termasuk ketikan yang masih terbuka. */
+  function boxesSoFar(t) {
+    const list = t.boxes.boxes.filter((b) => b.id !== DRAFT);
+    const { live } = t;
+    const b = live?.view.changed && t.boxes.get(live.id);
+    if (!b) return list;
+    const { words, box, blank } = typedSoFar(t, live, b);
+    const now = { ...b };
+    if (blank) now.gone = true;
+    else {
+      O.fit(now, { ...O.place(now), ...box }, pageOf(t, b));
+      Object.assign(now, words);
+    }
+    const rest = list.filter((x) => x.id !== b.id);
+    if (live.id === DRAFT) delete now.id;
+    return blank && !b.origin ? rest : [...rest, now];
+  }
+
+  function draftOf(t, pack) {
+    const originals = {};
+    const boxes = boxesSoFar(t).map(({ art, ...b }) => {
+      for (const id of [b.origin && b.id, art?.from]) if (id && t.originals.has(id)) originals[id] = markOf(t.originals.get(id));
+      if (!art) return { ...b, art };
+      const { pending, ...plain } = art;
+      return { ...b, art: pack(plain) };
+    });
+    return boxes.length ? { boxes, originals } : null;
+  }
+
+  function describeBox(b) {
+    const text = isText(b) ? ` "${textOf(b.runs).trim().replace(/\s+/g, ' ').slice(0, 60)}"` : '';
+    const what = `${NAMES[b.kind].toLowerCase()}${text}`;
+    return `Halaman ${b.pageIndex + 1}: ${b.gone ? `penghapusan ${what}` : b.origin ? `perubahan pada ${what}` : `${what} yang ditambahkan`}`;
+  }
+
+  async function restoreDraft(t, { boxes, originals }, unpack) {
+    const { doc } = t;
+    for (const page of new Set(Object.values(originals).map((mark) => mark.page))) if (page < doc.pageCount && !t.read.has(page)) await readPage(t, page);
+    if (t.doc !== doc) return [];
+    const found = new Map(); // id di draf → id objek yang sama di dokumen ini
+    for (const [id, mark] of Object.entries(originals)) {
+      const twins = (t.read.get(mark.page)?.list || []).filter((b) => same(markOf(b), mark));
+      const twin = twins.find((b) => b.id === id) || (twins.length === 1 ? twins[0] : null);
+      if (twin) found.set(id, twin.id);
+    }
+    const lost = [];
+    const made = [];
+    for (const { art, ...b } of boxes) {
+      const plain = art && unpack(art);
+      const from = plain?.from && !plain.dataUrl ? found.get(plain.from) : null;
+      if (b.pageIndex >= doc.pageCount || (b.origin && !found.has(b.id)) || (art && !plain) || (plain?.from && !plain.dataUrl && !from)) {
+        lost.push(describeBox(b));
+        continue;
+      }
+      made.push({ ...b, ...(b.origin ? { id: found.get(b.id) } : {}), ...(art === undefined ? {} : { art: from ? { ...plain, from } : plain }) });
+    }
+    if (made.length) t.boxes.restore(made);
+    return lost;
+  }
 
   S.tool('editor', {
     startTitle: 'Pilih PDF yang akan diubah',
@@ -1241,7 +1459,7 @@
         onChange() {
           fetchArt(t);
           repaint(t);
-          t.setDirty(t.boxes.boxes.length > 0);
+          t.setDirty(hasEdits(t));
           t.hideResult();
           t.sheet.show();
           t.sync();
@@ -1277,7 +1495,10 @@
       t.dom.tools.append(t.undoButton, t.redoButton);
 
       t.viewer
-        .on('mount', () => readPages(t))
+        .on('mount', ({ index }) => {
+          if (t.read.get(index)?.stuck) t.read.delete(index); // bisa sudah dilepas dari pembaca
+          readPages(t);
+        })
         .on('unmount', (page) => {
           if (t.live?.pageIndex === page.index) stopText(t);
           if (t.crop?.box.pageIndex === page.index) stopCrop(t, t.doc !== null);
@@ -1291,7 +1512,8 @@
           }
           land(t, page);
         })
-        .on('zoom', () => t.live?.view.settle());
+        .on('zoom', () => t.live?.view.settle())
+        .finger((f) => finger(t, f));
       const { root } = t.viewer;
       root.addEventListener('pointerdown', (e) => press(t, e), true);
       root.addEventListener('pointermove', (e) => pull(t, e));
@@ -1327,7 +1549,7 @@
       t.pageInfo = el('div.tl-sec.fm-sheet', { hidden: true });
       return [kit.section('', t.palette, t.hint), t.finder.node, t.sheet.cropping, t.sheet.node, t.pageInfo];
     },
-    actions: (t) => (t.copyButton = el('button.btn', { type: 'button', onclick: () => saveCopy(t) }, 'Simpan Sebagai')),
+    actions: (t) => el('button.btn', { type: 'button', title: 'Kembali ke dokumennya tanpa mengedit lagi', onclick: () => quit(t) }, 'Keluar Edit'),
 
     opened(t) {
       Object.assign(t, { live: null, crop: null, stroke: null, keys: new Map(), read: new Map(), originals: new Map() });
@@ -1345,7 +1567,13 @@
     },
     hidden: (t) => settle(t),
     settle,
+    draft: draftOf,
+    restore: (t, data, { unpack }) => restoreDraft(t, data, unpack),
     page: (t) => showPage(t),
+    retried(t, pageIndex) {
+      t.read.delete(pageIndex);
+      readPages(t);
+    },
     loaded: (t, { find }) => find !== undefined && t.state === 'ready' && openFinder(t, find),
 
     /** Gambar yang dilepas di halaman ditempelkan di tempat itu; PDF dibuka seperti biasa. */
@@ -1367,7 +1595,9 @@
       }
     },
     find: (t, text = '') => openFinder(t, text),
-    saveAs: (t) => saveCopy(t),
+    save,
+    saveAs: (t) => t.execute({ as: true }),
+    quit,
     print(t) {
       settle(t);
       S.openPrintDialog({ filePath: t.source.filePath, fileName: t.doc.fileName, password: t.doc.password, pageCount: t.doc.pageCount, currentPage: t.viewer.current + 1, permissions: t.doc.permissions, edits: allEdits(t) });
@@ -1378,14 +1608,13 @@
       boxes.disabled = !previewing || Boolean(t.crop) || isBarred(t);
       t.viewer.root.classList.toggle('ed-off', !previewing);
       t.palette.classList.toggle('off', !previewing || isBarred(t));
-      if (t.copyButton) t.copyButton.disabled = t.state !== 'ready' || Boolean(problemOf(t));
       t.undoButton.disabled = !(live ? live.view.past.length : boxes.past.length);
       t.redoButton.disabled = !(live ? live.view.future.length : boxes.future.length);
     },
     runLabel: 'Simpan',
     problem: problemOf,
     note(t) {
-      const list = t.boxes.boxes.filter((b) => b.id !== DRAFT);
+      const list = t.boxes.boxes.filter((b) => b.id !== DRAFT && O.isVisible(b));
       return list.length ? `${list.length} objek berubah di ${new Set(list.map((b) => b.pageIndex)).size} halaman` : '';
     },
     async preview(t, { pageIndex, maxEdge }) {
@@ -1395,13 +1624,6 @@
       if (res.ok) measureTexts(t, pageIndex, res.boxes || {}, keyOf(edits));
       return res;
     },
-    async run(t) {
-      settle(t);
-      if (!allEdits(t).length) return null;
-      const outputPath = await t.ownPath('_edit');
-      return outputPath ? write(t, outputPath) : null;
-    },
-    describe: (t, res) => `${res.editCount} perubahan di ${res.pagesModified} halaman`,
   });
 
   function openFinder(t, text) {

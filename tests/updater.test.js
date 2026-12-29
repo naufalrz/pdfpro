@@ -84,7 +84,7 @@ releaseDate: '2026-12-20T08:00:00.000Z'
       const dir = fs.mkdtempSync(path.join(tmpDir, 'manual-'));
       let quits = 0;
       const app = { isPackaged: false, getVersion: () => '3.0.0', getPath: () => dir, quit: () => quits++ };
-      const controller = updater.createUpdaterController(app, () => null);
+      const controller = updater.createUpdaterController(app, () => null, { publicKeys: [] }); // dengan tanda tangan: update-signature.test.js
       const exe = path.join(dir, 'PDF-Studio-Pro-Setup.exe');
       assert.match(controller.prepareInstall(exe).error, /tidak ditemukan/);
       fs.writeFileSync(exe, '<html>halaman masuk jaringan hotel</html>');

@@ -11,7 +11,8 @@
 // ============================================================================
 (() => {
   'use strict';
-  const { el, clamp } = window.pdfStudio.ui;
+  const S = window.pdfStudio;
+  const { el, clamp } = S.ui;
 
   const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
   const SNAP_PX = 5;
@@ -62,6 +63,7 @@
       this.disabled = false;
       const { root } = view;
       view.on('mount', (page) => this.drawPage(page)).on('zoom', () => this.selected().forEach((b) => this.nodes.has(b.id) && this.dress(b.id, this.nodes.get(b.id)))).on('scroll', () => this.drag?.last && this.move(this.drag.last));
+      view.finger((f) => this.finger(f));
       root.addEventListener('pointerdown', (e) => this.down(e));
       root.addEventListener('pointermove', (e) => this.move(e));
       root.addEventListener('pointerup', (e) => this.up(e));
@@ -117,6 +119,16 @@
       this.selection.clear();
       this.redraw();
       this.options.onSelect?.([]);
+    }
+
+    /** Pasang isi draf sebagai satu langkah yang bisa diurungkan. Nomor kotak baru dilanjutkan dari sana, supaya tidak ada dua kotak bernama sama. */
+    restore(boxes) {
+      for (const { id } of boxes) nextId = Math.max(nextId, Number(/^b(\d+)$/.exec(id)?.[1] || 0) + 1);
+      this.checkpoint();
+      this.boxes = boxes.map((b) => ({ ...b, id: b.id ?? `b${nextId++}` }));
+      this.redraw();
+      this.select([]);
+      this.changed('restore');
     }
 
     add(input, { select = true } = {}) {
@@ -343,6 +355,26 @@
     // -------------------------------------------------------------------------
     boxOf(target) {
       return this.get(target.closest?.('.bx')?.dataset.id);
+    }
+
+    /**
+     * Jari di atas kotak menggesernya, di dekat pegangan menariknya, dan di tempat kosong menggambar bila alatnya sedang menggambar.
+     * Selain itu jari menggulir. Objek asli halaman memenuhi seluruh kertas, jadi baru bisa digeser setelah dipilih.
+     */
+    finger({ target, x, y }) {
+      if (this.disabled) return null;
+      const box = this.boxOf(target);
+      if (this.selection.size === 1) {
+        const [id] = this.selection;
+        const node = this.nodes.get(id);
+        const handle = node?.isConnected && S.nearHandle(node.querySelectorAll(':scope > .bx-h'), { x, y }, node, box && box.id !== id);
+        if (handle) return handle;
+      }
+      if (box) {
+        const original = this.options.latent?.get(box.id) && !this.selection.has(box.id);
+        return this.options.movable(box) && !original ? { use: 'tool', menu: true } : { use: 'page', zoom: false };
+      }
+      return this.maker ? { use: 'tool' } : null;
     }
 
     size(box) {
@@ -745,5 +777,5 @@
     }
   }
 
-  window.pdfStudio.BoxLayer = BoxLayer;
+  S.BoxLayer = BoxLayer;
 })();

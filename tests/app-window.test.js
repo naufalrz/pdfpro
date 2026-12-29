@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { windowBounds } = require('../src/main/window-bounds');
 const { createSettingsStore } = require('../src/main/settings-store');
+const { scalesFor, scaleFor, themeOf, backgroundOf } = require('../src/main/appearance');
 
 let passed = 0;
 let total = 0;
@@ -63,6 +64,28 @@ test('catatan ukuran yang rusak diabaikan', () => {
   assert.equal(windowBounds({ x: 10, y: 10, width: 30, height: 20 }, [FULL_HD]).width, 960);
 });
 
+test('ukuran tampilan: hanya yang menyisakan jendela yang bisa dipakai di layar itu', () => {
+  assert.deepEqual(scalesFor(FULL_HD), [1, 1.15, 1.3, 1.5]);
+  assert.deepEqual(scalesFor(LAPTOP), [1, 1.15, 1.3, 1.5]);
+  assert.deepEqual(scalesFor(LAPTOP_125), [1, 1.15, 1.3]);
+  assert.deepEqual(scalesFor(area(800, 440)), [1], '100% selalu ada, sekecil apa pun layarnya');
+  assert.equal(scaleFor(1.5, FULL_HD), 1.5);
+  assert.equal(scaleFor(1.5, LAPTOP_125), 1.3, 'yang terbesar yang masih muat');
+});
+
+test('ukuran tampilan dan tema yang rusak kembali ke bawaan', () => {
+  for (const bad of [undefined, null, 'besar', NaN, 0, -2, {}]) assert.equal(scaleFor(bad, FULL_HD), 1, String(bad));
+  assert.equal(scaleFor(9, FULL_HD), 1.5);
+  assert.equal(scaleFor(1.2, FULL_HD), 1.15);
+  assert.deepEqual(['light', 'dark', 'system', undefined, 'merah', 5].map(themeOf), ['light', 'dark', 'system', 'system', 'system', 'system']);
+});
+
+test('latar jendela sebelum halamannya tampil sewarna dengan temanya', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'styles.css'), 'utf8');
+  const [light, dark] = css.match(/--bg-app: #[0-9a-f]{6}/g).map((line) => line.slice(-7));
+  assert.deepEqual([backgroundOf(false), backgroundOf(true)], [light, dark]);
+});
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-window-test-'));
 try {
   const file = path.join(dir, 'settings.json');
@@ -82,6 +105,23 @@ try {
     assert.deepEqual(store.listRecent().map((r) => r.path), ['C:/a.pdf']);
     assert.deepEqual(store.get().openTabs, [{ path: 'C:/b.pdf', page: 3 }]);
     assert.equal(store.get().reopenTabs, false);
+  });
+
+  test('pengaturan sampai di disk dulu, baru menggantikan file lama', () => {
+    const store = open('{"authorName": "Lama"}');
+    const { fsyncSync, renameSync } = fs;
+    const steps = [];
+    fs.fsyncSync = (fd) => (steps.push('disk'), fsyncSync(fd));
+    fs.renameSync = (from, to) => (steps.push('ganti'), renameSync(from, to));
+    try {
+      store.set({ authorName: 'Baru' });
+      store.flush();
+    } finally {
+      Object.assign(fs, { fsyncSync, renameSync });
+    }
+    assert.deepEqual(steps, ['disk', 'ganti']);
+    assert.equal(createSettingsStore(file).get().authorName, 'Baru');
+    assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
   });
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });

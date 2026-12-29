@@ -4,7 +4,7 @@
   const S = window.pdfStudio;
   const R = S.reader;
   const api = window.pdfApi;
-  const { kit, showToast } = S;
+  const { kit, showToast, formatBytes } = S;
   const { el, icon, iconButton, baseName, dirName } = S.ui;
 
   const FEW_ROWS = 4; // baris per file sebelum "Tampilkan lainnya"
@@ -41,6 +41,36 @@
   }
   const pickFolder = async (t) => addPlaces(t, await api.pickFiles({ title: 'Pilih Folder yang Dicari', folder: true }));
   const pickFiles = async (t) => addPlaces(t, await api.pickFiles({ title: 'Pilih PDF yang Dicari', filters: kit.PDFS, multi: true }));
+
+  // ---------------------------------------------------------------------------
+  // Isi file yang diingat di antara pencarian
+  // ---------------------------------------------------------------------------
+  const KEPT = 'Teks file yang sudah dicari disimpan terenkripsi di folder data aplikasi di komputer ini, kecuali file yang terkunci password, dan dihapus bila 30 hari tidak dipakai.';
+  const NOT_KEPT = 'Belum bisa dipakai: Windows di komputer ini tidak menyediakan enkripsinya, jadi isi file tidak disimpan.';
+
+  function memoryOptions(t) {
+    const remember = kit.check('Ingat isi file agar pencarian berikutnya cepat', true);
+    const change = async (task) => {
+      try {
+        await task();
+      } catch {
+        showToast('Simpanan isi file belum terhapus semua karena sedang dipakai program lain. Coba lagi sebentar lagi.', 'warning');
+      }
+      showMemory(t);
+    };
+    remember.input.addEventListener('change', () => change(() => api.setSearchCache(remember.value)));
+    const empty = kit.button('Kosongkan', 'trash', () => change(() => api.clearSearchCache()), { title: 'Hapus isi file yang sudah disimpan' });
+    t.memory = { remember, empty, note: kit.hint(KEPT) };
+    return [remember, t.memory.note, el('div.tl-chips', {}, empty)];
+  }
+  async function showMemory({ memory: { remember, empty, note } }) {
+    const { on, available, bytes } = await api.getSearchCache();
+    remember.value = on && available;
+    remember.input.disabled = !available;
+    note.textContent = available ? KEPT : NOT_KEPT;
+    empty.disabled = !bytes;
+    empty.lastChild.textContent = bytes ? `Kosongkan (${formatBytes(bytes)})` : 'Kosongkan';
+  }
 
   // ---------------------------------------------------------------------------
   // Daftar hasil
@@ -120,8 +150,7 @@
     const { tool } = S.tools.batch;
     S.switchView('batch');
     tool.build();
-    await tool.take(t.report.noText.map((f) => f.filePath));
-    tool.hook('prepare', ['ocr']);
+    await tool.hook('receive', { files: t.report.noText, actions: ['ocr'] });
   }
 
   function summary(t) {
@@ -192,15 +221,16 @@
       return [
         kit.section('Yang dicari', words, el('div.tl-checks', {}, whole, exact), more),
         kit.section('Dicari di', places, el('div.tl-chips', {}, kit.button('Tambah Folder', 'folder', () => pickFolder(t)), kit.button('Tambah File', 'plus', () => pickFiles(t)), openDocs), inside),
+        kit.section('Pencarian berikutnya', ...memoryOptions(t)),
       ];
     },
 
     stage(t) {
       t.sheet = { root: el('div.sf-sheet'), head: el('div.sf-sum'), notes: el('div.sf-notes'), list: el('div.sf-list') };
       api.getSettings().then(async (settings) => {
-        const kept = [];
-        for (const place of Array.isArray(settings.searchPlaces) ? settings.searchPlaces : []) if ((await api.statFile(place)).ok) kept.push(place);
-        if (kept.length) addPlaces(t, kept);
+        const last = Array.isArray(settings.searchPlaces) ? settings.searchPlaces : [];
+        const found = await Promise.all(last.map((place) => api.statFile(place, { quick: true })));
+        addPlaces(t, last.filter((_, i) => found[i].ok || found[i].away));
       });
       drawSheet(t);
       return t.sheet.root;
@@ -209,6 +239,7 @@
     shown(t) {
       t.form.openDocs.hidden = !R.tabs.length;
       t.form.words.input.focus();
+      showMemory(t);
     },
 
     /** Dipanggil dari pembaca: `query` menjadi kata awal, dan folder dokumennya dipakai bila belum ada tempat pilihan. */
@@ -222,8 +253,13 @@
 
     async take(t, paths) {
       const fits = [];
-      for (const p of paths) if (S.kindOf(p) === 'pdf' || (await api.statFile(p)).isDirectory) fits.push(p);
-      if (fits.length < paths.length) showToast('Hanya folder dan file PDF yang bisa dicari.', 'warning');
+      let away = null;
+      for (const p of paths) {
+        const stat = S.kindOf(p) === 'pdf' ? null : await api.statFile(p);
+        if (!stat || stat.isDirectory) fits.push(p);
+        else if (stat.away) away = stat;
+      }
+      if (fits.length < paths.length) showToast(away ? away.error : 'Hanya folder dan file PDF yang bisa dicari.', 'warning');
       addPlaces(t, fits);
       return true;
     },
@@ -249,6 +285,7 @@
       const res = await t.job('searchFiles', { ...t.asked, places: t.places, passwords: form.password.value ? [form.password.value] : [] });
       const last = t.running;
       t.running = null;
+      showMemory(t);
       if (res.ok) {
         addResults(t, res.files);
         t.report = res;

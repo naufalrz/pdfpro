@@ -23,20 +23,20 @@ const { settleAppearances } = require('./pdf-forms-engine');
 const { getMuPDF, destroyQuietly, finiteOr, normOr, clamp, num, failure } = core;
 const generateKeyPair = promisify(crypto.generateKeyPair);
 
-/** Galat yang pesannya sudah layak dibaca pengguna; `code` dipakai UI untuk mengambil tindakan. */
+/** Galat yang pesannya sudah layak dibaca pengguna; `code` dipakai UI untuk mengambil tindakan, `cause` = sebab aslinya untuk log. */
 class SignError extends Error {
-  constructor(code, message) {
-    super(message);
+  constructor(code, message, cause = null) {
+    super(message, cause ? { cause } : undefined);
     this.name = 'SignError';
     this.code = code;
   }
 }
 
 /**
- * Kehabisan memori ("malloc (… bytes) failed" dari MuPDF) bukan bukti bahwa dokumen rusak atau berubah. Blok catch yang
- * menyimpulkan sesuatu tentang isi dokumen meneruskan galat ini lebih dulu.
+ * Kehabisan memori bukan bukti bahwa dokumen rusak atau berubah. Blok catch yang menyimpulkan sesuatu tentang isi dokumen
+ * meneruskan galat ini lebih dulu. Akses di luar memori WASM ikut dihitung: tanda tangan tidak boleh divonis dari MuPDF yang sudah kacau.
  */
-const isOutOfMemory = (err) => /\b(?:m|c|re)alloc\b|\bENOMEM\b|out of memory|memory access out of bounds|allocation failed/i.test(err?.message || '');
+const isOutOfMemory = (err) => core.isOutOfMemory(err) || /memory access out of bounds/i.test(err?.message || '');
 const passOutOfMemory = (err) => {
   if (isOutOfMemory(err)) throw err;
 };
@@ -51,7 +51,7 @@ function readUserFile(filePath, label, code) {
   } catch (err) {
     passOutOfMemory(err);
     if (err?.code === 'ERR_FS_FILE_TOO_LARGE') throw new SignError('TOO_LARGE', `${label} ini lebih besar dari 2 GB, jadi tidak bisa diproses.`);
-    throw new SignError(code, `${label} tidak bisa dibaca. Pastikan drive-nya tersambung dan file itu tidak sedang dikunci program lain.`);
+    throw new SignError(code, `${label} tidak bisa dibaca. Pastikan drive-nya tersambung dan file itu tidak sedang dikunci program lain.`, err);
   }
 }
 const readPdfFile = (filePath) => readUserFile(filePath, 'File PDF', 'INVALID');
@@ -63,7 +63,8 @@ function saveResult(outputPath, fallbackPath, bytes) {
     target = core.resolveSavePath(outputPath, fallbackPath);
     core.writeFileAtomically(target, bytes);
   } catch (err) {
-    throw new SignError('WRITE_FAILED', describeWriteProblem(target, err));
+    if (err?.keptPath) throw err; // pesannya menyebut letak hasil yang selamat
+    throw new SignError('WRITE_FAILED', describeWriteProblem(target, err), err);
   }
   return { outputPath: target, outputFileName: path.basename(target), outputSize: bytes.length };
 }
@@ -78,7 +79,7 @@ function describeWriteProblem(target, err) {
   }
   const name = path.basename(target);
   if (existing?.isDirectory()) return `Sudah ada folder bernama "${name}" di tempat itu. Simpan dengan nama lain.`;
-  if (existing && /sedang dibuka/i.test(err?.message || '')) return `"${name}" tidak bisa diganti karena sedang dibuka aplikasi lain atau hanya-baca. Tutup file itu, atau simpan dengan nama lain.`;
+  if (existing && /tidak bisa ditulis karena/.test(err?.message || '')) return err.message;
   return `Hasil tidak bisa disimpan di "${path.dirname(target)}". Pastikan drive-nya tersambung, foldernya boleh ditulisi, dan nama filenya sah serta tidak terlalu panjang.`;
 }
 
@@ -654,7 +655,7 @@ function buildChain(leaf, pool, isAnchor = () => false) {
 }
 
 // ---------------------------------------------------------------------------
-// Kepercayaan: penyimpanan sertifikat Windows bila tersedia, ditambah daftar bawaan Node.
+// Kepercayaan: penyimpanan sertifikat Windows bila tersedia, daftar bawaan Node, dan PSrE Induk Indonesia.
 // ---------------------------------------------------------------------------
 let systemRoots = null;
 
@@ -671,6 +672,41 @@ function loadSystemRoots() {
   return systemRoots;
 }
 
+let nationalSource = require('./psre-indonesia');
+let national = null;
+
+/**
+ * Sertifikat induk Indonesia dan penerbit di bawahnya: { roots, issuers: [{ cert, label }], withdrawn: nomor seri → tanggal }.
+ * Hanya `roots` yang menjadi jangkar. Sertifikat yang sidik jarinya tidak cocok dengan daftarnya dianggap tidak ada.
+ */
+function nationalAuthorities() {
+  if (!national) {
+    const load = ({ pem, sha256, label = '' }) => certificatesFromPem(pem).filter((cert) => fingerprintOf(cert) === sha256).map((cert) => ({ cert, label }));
+    national = {
+      roots: load(nationalSource.root).map(({ cert }) => cert),
+      issuers: nationalSource.issuers.flatMap(load),
+      withdrawn: new Map(nationalSource.withdrawn.map(({ serial, since }) => [plainSerial(serial), new Date(since)])),
+    };
+  }
+  return national;
+}
+
+/** Ganti daftar bawaan dengan induk dan penerbit buatan sendiri; hanya untuk pengujian. */
+function useNationalSource(source) {
+  nationalSource = source || require('./psre-indonesia');
+  national = null;
+}
+
+const plainSerial = (hex) => hex.toLowerCase().replace(/^(00)+(?=..)/, '');
+const knownRoots = () => [...loadSystemRoots(), ...nationalAuthorities().roots];
+/** Penerbit yang hanya menyambung rantai bila dokumen atau penyimpanan sertifikatnya tidak lengkap; tidak dipercaya dengan sendirinya. */
+const linkingIssuers = () => nationalAuthorities().issuers.map(({ cert }) => cert);
+/** Kapan PSrE Induk Indonesia mencabut penerbit ini, atau undefined. */
+function withdrawnSince({ issuerRaw, serial }) {
+  const { roots, withdrawn } = nationalAuthorities();
+  return roots.some((root) => root.subjectRaw.equals(issuerRaw)) ? withdrawn.get(plainSerial(serial.toString('hex'))) : undefined;
+}
+
 function certificatesFromPem(text) {
   const out = [];
   for (const m of String(text).matchAll(/-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----([\s\S]*?)-----END/g)) {
@@ -682,10 +718,10 @@ function certificatesFromPem(text) {
 
 /** Baca .cer/.crt/.pem/.p7b berisi satu atau beberapa sertifikat publik. */
 function readCertificateFile(filePath) {
-  const bytes = fs.readFileSync(filePath);
-  const head = bytes.subarray(0, 4096).toString('latin1');
-  if (/-----BEGIN (TRUSTED |X509 )?CERTIFICATE/.test(head)) return certificatesFromPem(bytes.toString('latin1'));
-  const pem = /-----BEGIN PKCS7-----([\s\S]*?)-----END/.exec(bytes.toString('latin1'));
+  const bytes = readUserFile(filePath, 'File sertifikat', 'CERT_NOT_FOUND');
+  const text = bytes.toString('latin1'); // dicari di seluruh isi: OpenSSL menulis keterangan berhalaman-halaman sebelum sertifikatnya
+  if (/-----BEGIN (TRUSTED |X509 )?CERTIFICATE/.test(text)) return certificatesFromPem(text);
+  const pem = /-----BEGIN PKCS7-----([\s\S]*?)-----END/.exec(text);
   const raw = pem ? Buffer.from(pem[1], 'base64') : bytes;
   const cert = tryParseCertificate(raw);
   if (cert) return [cert];
@@ -702,14 +738,33 @@ const normalizeFingerprint = (text) => String(text || '').toLowerCase().replace(
 /**
  * Nilai kepercayaan identitas pada waktu `at`. `purpose` = EKU yang wajib ada (mis. stempel waktu),
  * `event` = kejadian pada waktu itu untuk kalimat masa berlaku (mis. "dokumen ditandatangani").
- * status: 'trusted' | 'self-signed' | 'untrusted-issuer' | 'expired' | 'invalid-chain' | 'wrong-usage'
+ * status: 'trusted' | 'self-signed' | 'untrusted-issuer' | 'expired' | 'invalid-chain' | 'wrong-usage' | 'withdrawn-issuer'
+ * psre: penerbit di bawah PSrE Induk Indonesia yang menerbitkannya, atau ''
  */
-function evaluateTrust(leaf, pool, { at, trustedCerts = [], trustedFingerprints = [], useSystemRoots = true, purpose = null, event = '' }) {
+function evaluateTrust(leaf, pool, options) {
+  const verdict = judgeTrust(leaf, pool, options);
+  return { ...verdict, psre: verdict.trusted ? nationalIssuerOf(leaf, pool, options) : '' };
+}
+
+/**
+ * Nama penerbit yang terdaftar di PSrE Induk Indonesia. Dinilai tersendiri dengan sertifikat induk itu sebagai satu-satunya jangkar,
+ * supaya hanya terisi bila rantainya sungguh terbukti sampai ke sana, apa pun yang juga dipercayai pengguna.
+ */
+function nationalIssuerOf(leaf, pool, { at, purpose, trustedCerts = [] }) {
+  const { roots, issuers } = nationalAuthorities();
+  // Penerbit yang diimpor pengguna di sini hanya penyambung: penerbit resmi yang lebih baru dari daftar bawaan tetap dikenali.
+  const { trusted, chain } = judgeTrust(leaf, [...pool, ...trustedCerts], { at, purpose, trustedCerts: roots, useSystemRoots: false });
+  if (!trusted || chain.length < 3) return '';
+  const issuer = chain[chain.length - 2];
+  return issuers.find(({ cert }) => cert.der.equals(issuer.der))?.label || [certName(issuer), dnValue(issuer.subject, 'O')].filter(Boolean).join(', ');
+}
+
+function judgeTrust(leaf, pool, { at, trustedCerts = [], trustedFingerprints = [], useSystemRoots = true, purpose = null, event = '' }) {
   const trustedKeys = new Set([...trustedFingerprints.map(normalizeFingerprint), ...trustedCerts.map(fingerprintOf)].filter(Boolean));
-  const roots = useSystemRoots ? loadSystemRoots() : [];
+  const roots = useSystemRoots ? knownRoots() : [];
   const pinned = (c) => trustedKeys.has(fingerprintOf(c));
   const isAnchor = (c) => pinned(c) || roots.some((r) => r.der.equals(c.der));
-  const chain = buildChain(leaf, [...trustedCerts, ...roots, ...pool], isAnchor);
+  const chain = buildChain(leaf, [...trustedCerts, ...roots, ...pool, ...linkingIssuers()], isAnchor);
   const top = chain[chain.length - 1];
   const result = (status, detail) => ({ status, trusted: status === 'trusted', detail, chain });
 
@@ -723,15 +778,21 @@ function evaluateTrust(leaf, pool, { at, trustedCerts = [], trustedFingerprints 
   if (pinned(leaf)) return result('trusted', 'Sertifikat ini ada di daftar yang Anda percayai.');
   if (isSelfSigned(leaf) && !isAnchor(leaf)) return result('self-signed', 'Sertifikat dibuat sendiri, bukan diterbitkan otoritas sertifikat.');
   if (!isAnchor(top)) return result('untrusted-issuer', `Penerbit "${certIssuerName(top)}" tidak ada di daftar otoritas tepercaya komputer ini.`);
+  const cancelled = chain.slice(1).find(withdrawnSince);
+  if (cancelled) return result('withdrawn-issuer', `Sertifikat penerbit "${certName(cancelled)}" sudah dicabut PSrE Induk Indonesia sejak ${dateOnly(withdrawnSince(cancelled))}.`);
   // Jangkar dipercaya apa adanya; perantara di bawahnya harus benar-benar otoritas sertifikat.
   const intermediates = chain.slice(1, -1);
   const servesPurpose = (c) => (purpose ? !c.extKeyUsage || c.extKeyUsage.some((u) => u === purpose || u === 'any') : isMeantForDocuments(c));
   const bad = intermediates.find((c, i) => !c.isCA || (c.keyUsage && !c.keyUsage.includes('keyCertSign')) || c.pathLength < i || !servesPurpose(c));
   if (bad) return result('invalid-chain', `"${certName(bad)}" bukan otoritas sertifikat yang sah untuk rantai ini.`);
-  const expired = intermediates.find((c) => !isValidAt(c, at));
+  // Penerbit yang diimpor pengguna boleh menjadi jangkar, tetapi masa berlakunya tetap dihitung kecuali ia sertifikat induk.
+  const expired = chain.slice(1).find((c) => !isValidAt(c, at) && (c !== top || !isSelfSigned(c)));
   if (expired) return result('expired', `Sertifikat penerbit "${certName(expired)}" tidak berlaku ${event ? `ketika ${event}` : 'saat ini'}.`);
   return result('trusted', `Diterbitkan oleh otoritas tepercaya "${certName(top)}".`);
 }
+
+/** Bagian penilaian yang dikirim ke layar. */
+const trustReport = ({ status, trusted, detail, psre }) => ({ status, trusted, detail, psre });
 
 const certName = (cert) => dnValue(cert.subject, 'CN') || dnValue(cert.subject, 'O') || dnText(cert.subject);
 const certIssuerName = (cert) => dnValue(cert.issuer, 'CN') || dnValue(cert.issuer, 'O') || dnText(cert.issuer);
@@ -1212,7 +1273,7 @@ async function inspectCertificate(payload) {
       ok: true,
       certInfo: identity.info,
       chain: trust.chain.map(certificateInfo),
-      trust: { status: trust.status, trusted: trust.trusted, detail: trust.detail },
+      trust: trustReport(trust),
       identities: identity.identities.map((i) => certificateInfo(i.cert)),
       ...(warnings.length ? { warnings } : {}),
     };
@@ -1255,6 +1316,91 @@ function loadUserTrust(certPaths, fingerprints, warnings) {
   return { trustedCerts, trustedFingerprints };
 }
 
+// ---------------------------------------------------------------------------
+// Penerbit yang diimpor pengguna: satu salinan per sertifikat di folder data aplikasi, bernama sidik jarinya. Disalin supaya
+// tetap terpakai sesudah file asalnya dipindahkan atau USB-nya dicabut. Penyimpanan sertifikat Windows tidak disentuh.
+// ---------------------------------------------------------------------------
+const ISSUER_FILE = /^[0-9a-f]{64}\.cer$/;
+
+function issuerPath(name = '') {
+  const dir = process.env.PDFPRO_ISSUERS_DIR;
+  if (!dir) throw new SignError('NO_STORE', 'Tempat menyimpan penerbit yang diimpor tidak tersedia. Mulai ulang aplikasi, lalu coba lagi.');
+  return path.join(dir, name);
+}
+
+/** Sertifikat penerbit di sebuah file. Sertifikat pribadi yang ikut di dalamnya dilewati: memercayainya sebagai penerbit tidak ada artinya. */
+function readIssuerFile(filePath) {
+  const found = readCertificateFile(filePath);
+  const name = path.basename(String(filePath));
+  if (!found.length) throw new SignError('CERT_INVALID', `"${name}" tidak berisi sertifikat yang bisa dibaca. Minta file .crt, .cer, .pem, atau .p7b dari lembaga penerbitnya.`);
+  const issuers = [...new Map(found.filter((c) => c.isCA).map((c) => [fingerprintOf(c), c])).values()];
+  if (!issuers.length) throw new SignError('NOT_ISSUER', `"${name}" berisi sertifikat milik "${certName(found[0])}", bukan milik lembaga penerbit. Untuk memercayai satu penanda tangan saja, pilih "Percayai Sertifikat Ini" di menu tanda tangannya.`);
+  return issuers;
+}
+
+/** Isi file penerbit sebelum disetujui pengguna. `known` = sudah dikenal aplikasi atau komputer ini, jadi tidak perlu diimpor. */
+async function inspectIssuerFile(payload) {
+  try {
+    const known = new Set([...knownRoots(), ...linkingIssuers()].map(fingerprintOf));
+    return { ok: true, items: readIssuerFile(payload?.filePath).map((cert) => ({ ...certificateInfo(cert), known: known.has(fingerprintOf(cert)) })) };
+  } catch (err) {
+    return friendlyFailure(err, 'File sertifikat ini gagal dibaca. Minta file yang baru dari lembaga penerbitnya.');
+  }
+}
+
+/** Simpan penerbit yang sidik jarinya sudah disetujui pengguna; isi lain di file itu tidak ikut. */
+async function importIssuers(payload) {
+  const { filePath, fingerprints = [] } = payload || {};
+  try {
+    const approved = new Set(asList(fingerprints).map(normalizeFingerprint));
+    const chosen = readIssuerFile(filePath).filter((cert) => approved.has(fingerprintOf(cert)));
+    if (!chosen.length) throw new SignError('FILE_CHANGED', 'Isi file itu tidak sama lagi dengan yang tadi ditampilkan. Pilih filenya sekali lagi.');
+    for (const cert of chosen) saveResult(issuerPath(`${fingerprintOf(cert)}.cer`), '', cert.der);
+    return { ok: true, items: chosen.map(certificateInfo) };
+  } catch (err) {
+    return friendlyFailure(err, 'Penerbit ini gagal disimpan. Coba lagi.');
+  }
+}
+
+/**
+ * Penerbit yang sudah diimpor. `filePath` untuk trustedCertPaths. File yang isinya bukan sertifikat dengan sidik jari itu diabaikan;
+ * yang sedang tidak bisa dibaca diberitahukan di `warnings` dan tidak menghalangi penerbit lainnya.
+ */
+async function listIssuers() {
+  try {
+    const dir = issuerPath();
+    const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => ISSUER_FILE.test(name)) : [];
+    let unread = 0;
+    const items = names.flatMap((name) => {
+      const filePath = path.join(dir, name);
+      try {
+        const [cert] = readCertificateFile(filePath);
+        return cert && `${fingerprintOf(cert)}.cer` === name ? [{ ...certificateInfo(cert), filePath }] : [];
+      } catch (err) {
+        passOutOfMemory(err);
+        core.reportError('pdf-digital-sign-engine', err);
+        unread++;
+        return [];
+      }
+    });
+    const warnings = unread ? [`${unread} penerbit yang pernah Anda impor sedang tidak bisa dibaca, jadi tanda tangan darinya belum dianggap terpercaya. Mulai ulang aplikasi, lalu coba lagi.`] : [];
+    return withWarnings({ ok: true, items: items.sort((a, b) => a.subjectCN.localeCompare(b.subjectCN, 'id')) }, warnings);
+  } catch (err) {
+    return friendlyFailure(err, 'Daftar penerbit yang diimpor gagal dibaca. Mulai ulang aplikasi, lalu coba lagi.');
+  }
+}
+
+async function removeIssuer(payload) {
+  try {
+    const name = `${normalizeFingerprint(payload?.fingerprint)}.cer`;
+    if (!ISSUER_FILE.test(name)) throw new SignError('INVALID_INPUT', 'Pilih penerbit yang akan dihapus dari daftarnya.');
+    fs.rmSync(issuerPath(name), { force: true });
+    return { ok: true };
+  } catch (err) {
+    return friendlyFailure(err, 'Penerbit ini belum bisa dihapus. Tutup program lain yang mungkin memakainya, lalu coba lagi.');
+  }
+}
+
 // ============================================================================
 // 6. SERTIFIKAT DI PENYIMPANAN WINDOWS (termasuk kartu pintar dan token USB)
 // ============================================================================
@@ -1268,8 +1414,8 @@ function runPowerShell(script, input = '', timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     const child = execFile(exe, ['-NoProfile', '-NonInteractive', '-Command', full], { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
       if (!err) resolve(stdout.trim());
-      else if (err.killed) reject(new SignError('WINDOWS_STORE', 'Windows tidak menjawab tepat waktu. Ulangi, lalu selesaikan jendela PIN atau izin yang muncul.'));
-      else reject(new SignError('WINDOWS_STORE', 'Penyimpanan sertifikat Windows tidak bisa dibaca di komputer ini. Gunakan file .pfx/.p12 sebagai gantinya.'));
+      else if (err.killed) reject(new SignError('WINDOWS_STORE', 'Windows tidak menjawab tepat waktu. Ulangi, lalu selesaikan jendela PIN atau izin yang muncul.', err));
+      else reject(new SignError('WINDOWS_STORE', 'Penyimpanan sertifikat Windows tidak bisa dibaca di komputer ini. Gunakan file .pfx/.p12 sebagai gantinya.', err));
     });
     child.stdin.on('error', () => {}); // proses berhenti lebih dulu; galatnya sudah ditangani di atas
     child.stdin.end(input);
@@ -1320,11 +1466,11 @@ function windowsSigner(select, { pss = false } = {}) {
     const code = Number(value) >>> 0;
     if (code === 0x800704c7 || code === 0x8010006e) throw new SignError('SIGN_CANCELLED', 'Penandatanganan dibatalkan di jendela Windows.');
     if (code === 0x8010006b || code === 0x8010006c) throw new SignError('PIN_WRONG', 'PIN kartu atau token salah, atau sudah diblokir. Dokumen belum ditandatangani.');
-    throw new SignError('WINDOWS_STORE', 'Windows tidak bisa memakai kunci sertifikat ini. Pasang kartu pintar atau token-nya, lalu coba lagi.');
+    throw new SignError('WINDOWS_STORE', 'Windows tidak bisa memakai kunci sertifikat ini. Pasang kartu pintar atau token-nya, lalu coba lagi.', new Error(`Windows menolak, kode 0x${code.toString(16).toUpperCase().padStart(8, '0')}`));
   };
 }
 
-const windowsIdentity = (cert, others) => ({ cert, info: certificateInfo(cert), chain: buildChain(cert, [...others, ...loadSystemRoots()]), pssOnly: publicKeyFromSpki(cert.spki).pssOnly });
+const windowsIdentity = (cert, others) => ({ cert, info: certificateInfo(cert), chain: buildChain(cert, [...others, ...knownRoots(), ...linkingIssuers()]), pssOnly: publicKeyFromSpki(cert.spki).pssOnly });
 
 async function loadWindowsIdentity(fingerprint) {
   const { own, others } = await readWindowsStore();
@@ -1341,13 +1487,15 @@ async function loadWindowsIdentity(fingerprint) {
 }
 
 /** Daftar sertifikat pribadi di Windows yang bisa dipilih untuk menandatangani; yang siap pakai di urutan atas. */
-async function listWindowsCertificates() {
+async function listWindowsCertificates(payload) {
+  const { trustedCertPaths = [] } = payload || {};
   try {
     const { own, others } = await readWindowsStore();
+    const userTrust = loadUserTrust(trustedCertPaths, [], []); // berkas penerbit yang bermasalah diberitahukan saat dokumen diperiksa
     const certificates = own.map((cert) => {
-      const trust = evaluateTrust(cert, others, { at: new Date() });
+      const trust = evaluateTrust(cert, others, { at: new Date(), ...userTrust });
       const usable = canSignDocuments(cert) && isMeantForDocuments(cert) && isValidAt(cert, new Date());
-      return { ...certificateInfo(cert), usable, trust: { status: trust.status, trusted: trust.trusted, detail: trust.detail }, warnings: certificateWarnings(cert) };
+      return { ...certificateInfo(cert), usable, trust: trustReport(trust), warnings: certificateWarnings(cert) };
     });
     return { ok: true, certificates: certificates.sort((a, b) => Number(b.usable) - Number(a.usable)) };
   } catch (err) {
@@ -1553,6 +1701,7 @@ function requestTimestamp({ url, username = '', password = '', timeoutMs = 20000
         address,
         {
           method: 'POST',
+          agent: false, // sambungan dokumen sebelumnya bisa sudah ditutup server selagi proses ini sibuk, lalu gagal saat dipakai ulang
           ...(username && mayHaveLogin(address) ? { auth: `${username}:${password}` } : {}),
           headers: { 'Content-Type': 'application/timestamp-query', Accept: 'application/timestamp-reply', 'Content-Length': query.length },
         },
@@ -1653,20 +1802,12 @@ const nameOf = (obj) => (obj.isName() ? obj.asName() : '');
 const textOf = (obj) => (obj.isString() ? obj.asString() : '');
 const listOf = (obj) => (obj.isArray() ? Array.from({ length: obj.length }, (_, i) => obj.get(i)) : []);
 
-/** Buka berkas pengguna. Modul inti menyebut semua kegagalan membuka "file rusak", jadi sebab lain dipastikan dulu. */
-function openSource(mupdf, filePath, password) {
+/** Buka berkas pengguna. Modul inti menyebut berkas yang tidak terbaca "file rusak", jadi sebab itu dipastikan dulu. */
+function openSource(mupdf, filePath, password, options) {
   try {
-    return core.openAuthenticatedPdf(mupdf, filePath, password);
+    return core.openAuthenticatedPdf(mupdf, filePath, password, options);
   } catch (err) {
-    if (err.code !== 'INVALID') throw err;
-    const bytes = readPdfFile(filePath);
-    let probe = null;
-    try {
-      probe = new mupdf.Buffer(bytes);
-    } catch (cause) {
-      passOutOfMemory(cause);
-    }
-    destroyQuietly(probe);
+    if (err.code === 'INVALID') readPdfFile(filePath);
     throw err;
   }
 }
@@ -2442,6 +2583,7 @@ function normalizeTimestamp(timestamp) {
 function friendlyFailure(err, fallback) {
   if (err instanceof SignError || err instanceof core.PdfOpenError) return failure(err, fallback);
   if (err instanceof UnsupportedAlgorithm) return { ok: false, code: 'UNSUPPORTED', error: err.message };
+  core.reportError('pdf-digital-sign-engine', err);
   if (isOutOfMemory(err)) return { ok: false, code: 'OUT_OF_MEMORY', error: 'Memori tidak cukup untuk memproses dokumen ini. Tutup dokumen lain atau mulai ulang aplikasi, lalu coba lagi.' };
   return { ok: false, error: fallback };
 }
@@ -4176,15 +4318,6 @@ function hasForeignTail(bytes, end) {
 // ============================================================================
 // 13. VERIFIKASI
 // ============================================================================
-/** "D:20261216093000+07'00'" → Date, atau null. */
-function parsePdfDate(text) {
-  const m = /^(?:D:)?(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?\s*(Z|[+-])?(\d{2})?'?(\d{2})?/.exec(String(text || ''));
-  if (!m) return null;
-  let t = Date.UTC(+m[1], +(m[2] || 1) - 1, +(m[3] || 1), +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
-  if (m[7] === '+' || m[7] === '-') t -= (m[7] === '-' ? -1 : 1) * (+(m[8] || 0) * 60 + +(m[9] || 0)) * 60000;
-  return Number.isNaN(t) ? null : new Date(t);
-}
-
 /**
  * Rentang byte yang ditandatangani beserta isi /Contents. Keduanya dibaca dari berkas mentah:
  * celah di antara rentang hanya boleh berisi heksadesimal, supaya tidak ada data yang bisa diselipkan.
@@ -4481,7 +4614,7 @@ function verifyOne(mupdf, pdfDoc, { field, sigDict, range, after, index, bytes, 
     validTo: '',
     certInfo: null,
     chain: [],
-    trust: { status: 'unknown', trusted: false, detail: '' },
+    trust: { status: 'unknown', trusted: false, detail: '', psre: '' },
     subFilter,
     signatureAlgorithm: '',
     digestAlgorithm: '',
@@ -4517,7 +4650,7 @@ function verifyOne(mupdf, pdfDoc, { field, sigDict, range, after, index, bytes, 
   const stampTrust = timestamp?.valid ? trustOf(timestamp.cert, timestamp.certificates, timestamp.time, 'timeStamping') : null;
   s.timestamp = timestampReport(timestamp, stampTrust);
 
-  const claimed = check.signingTime || parsePdfDate(s.signDate);
+  const claimed = check.signingTime || core.parsePdfDate(s.signDate);
   const signedAt = timestamp?.valid ? timestamp.time : claimed;
   if (signedAt) Object.assign(s, { signedAt: signedAt.toISOString(), signedAtSource: timestamp?.valid ? 'timestamp' : 'signer-clock' });
 
@@ -4532,7 +4665,7 @@ function verifyOne(mupdf, pdfDoc, { field, sigDict, range, after, index, bytes, 
       validFrom: info.validFrom,
       validTo: info.validTo,
       chain: verdict.chain.map(certificateInfo),
-      trust: { status: verdict.status, trusted: verdict.trusted, detail: verdict.detail },
+      trust: trustReport(verdict),
     });
     addCertificateNotes(s, cert, check, signedAt);
   }
@@ -4540,6 +4673,8 @@ function verifyOne(mupdf, pdfDoc, { field, sigDict, range, after, index, bytes, 
   s.changesAfterSigning = judgeChanges(after.changes, locks, field.name);
   s.changesAllowed = s.changesAfterSigning.every((c) => c.allowed);
   concludeSignature(s, check, range.problem || after.problem);
+  // Sertifikat asli bisa disalin ke tanda tangan palsu, jadi nama penerbitnya tidak ditampilkan di tanda tangan yang tidak sah.
+  if (!s.status.startsWith('valid')) s.trust.psre = '';
   s.intact = s.signatureValid && !after.problem && s.changesAllowed && s.changesAfterSigning.every((c) => HARMLESS_CHANGES.has(c.kind));
   s.error = s.intact ? null : s.statusText;
   return s;
@@ -4647,7 +4782,7 @@ async function verifyDigitalSignatures(payload, onProgress) {
   try {
     onProgress?.({ current: 0, total: 1, stage: 'verify', message: 'Memeriksa tanda tangan digital…' });
     const mupdf = await getMuPDF();
-    destroyQuietly(openSource(mupdf, filePath, password)); // galat password/berkas yang seragam
+    destroyQuietly(openSource(mupdf, filePath, password, { fromDisk: true })); // galat password/berkas yang seragam
     const warnings = [];
     const result = verifyBytes(mupdf, readPdfFile(filePath), password, { ...loadUserTrust(trustedCertPaths, trustedFingerprints, warnings), useSystemRoots });
     onProgress?.({ current: 1, total: 1, stage: 'verify', message: 'Selesai' });
@@ -4934,7 +5069,7 @@ async function listSignatureFields(payload) {
   let pdfDoc = null;
   try {
     const mupdf = await getMuPDF();
-    pdfDoc = openSource(mupdf, filePath, password);
+    pdfDoc = openSource(mupdf, filePath, password, { fromDisk: true });
     const all = signatureFields(pdfDoc);
     const locks = all.filter(isSigned).map((f) => readSignatureLocks(f.dict.get('V')).fieldLock);
     const pages = mapAnnotationPages(pdfDoc);
@@ -4954,7 +5089,9 @@ async function listSignatureFields(payload) {
         locked: !isSigned(f) && locks.some((l) => isFieldLocked(l, f.name)),
       };
     });
-    return { ok: true, fields, pageCount: pdfDoc.countPages() };
+    const pageCount = pdfDoc.countPages();
+    core.confirmRead(pdfDoc);
+    return { ok: true, fields, pageCount };
   } catch (err) {
     return friendlyFailure(err, 'Kolom tanda tangan gagal dibaca karena isi PDF ini tidak bisa diproses.');
   } finally {
@@ -5130,6 +5267,10 @@ module.exports = {
   generateSelfSignedP12,
   inspectCertificate,
   listWindowsCertificates,
+  inspectIssuerFile,
+  importIssuers,
+  listIssuers,
+  removeIssuer,
   signPdfWithCertificate,
   previewSeal,
   verifyDigitalSignatures,
@@ -5138,5 +5279,5 @@ module.exports = {
   removeSignature,
   extractSignedRevision,
   // Blok penyusun untuk pengujian (membuat CA, server stempel waktu, dan tanda tangan format lain).
-  _internal: { der, readAsn1, OID, DIGEST_OID, attribute, buildCms, localSigner, loadIdentity, issueCertificate, buildPkcs12, writeSignedRevision, newSignatureDictionary, newSignatureField, markSignaturesExist, generateKeyPair, windowsSigner, DAY_MS },
+  _internal: { der, readAsn1, OID, DIGEST_OID, attribute, buildCms, localSigner, loadIdentity, issueCertificate, buildPkcs12, useNationalSource, writeSignedRevision, newSignatureDictionary, newSignatureField, markSignaturesExist, generateKeyPair, windowsSigner, DAY_MS },
 };

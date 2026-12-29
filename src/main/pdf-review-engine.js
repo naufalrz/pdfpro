@@ -40,7 +40,8 @@ function useLib(mupdf) {
 
 /** Kegagalan untuk pengguna: pesan yang memang ditulis untuknya diteruskan, pesan teknis MuPDF/Node tidak. */
 function fail(err, message) {
-  const known = err instanceof core.PdfOpenError || ['ReviewError', 'AnnotError'].includes(err?.name) || /\b(tidak|sedang|penuh|sudah)\b/i.test(String(err?.message || ''));
+  const known = err instanceof core.PdfOpenError || core.isOutOfMemory(err) || ['ReviewError', 'AnnotError'].includes(err?.name) || /\b(tidak|sedang|penuh|sudah)\b/i.test(String(err?.message || ''));
+  if (!known) core.reportError('pdf-review-engine', err);
   return known ? core.failure(err, message) : { ok: false, error: message };
 }
 

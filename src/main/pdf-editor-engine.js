@@ -17,6 +17,7 @@ const crypto = require('node:crypto');
 const core = require('./pdf-core');
 const fontCatalog = require('./font-catalog');
 const scanText = require('./pdf-scan-text');
+const { skipEmptyMatch } = require('./pdf-text-layer');
 
 const { getMuPDF, destroyQuietly, clamp, finiteOr, normOr, hexToRgb01, rgb01ToHex, SCAN_PATCH_KEY } = core;
 
@@ -4826,6 +4827,19 @@ function describeImages(model, bounds, pageIndex) {
   return out;
 }
 
+/** Sidik isi gambar: letak dan ukurannya saja tidak membedakan foto yang diganti dengan foto lain. */
+function printOfImage({ inline, xo, container }) {
+  let raw = null;
+  try {
+    raw = inline ? null : xo.readRawStream();
+    return crypto.createHash('sha1').update(raw ? raw.asUint8Array() : container.bytes.subarray(inline.dataStart, inline.dataEnd)).digest('base64');
+  } catch {
+    return ''; // gambar rusak
+  } finally {
+    destroyQuietly(raw);
+  }
+}
+
 /** Gambar sebaris menjadi XObject biasa supaya bisa dibaca MuPDF. */
 function inlineToStream(pdfDoc, entry) {
   const { dict, dataStart, dataEnd } = entry.inline;
@@ -5003,6 +5017,7 @@ function closeSession(doc) {
 function failed(err, fallback) {
   const message = String(err?.message || '');
   const technical = !message || !/^["A-Z]/.test(message) || ['TypeError', 'RangeError', 'ReferenceError', 'RuntimeError', 'SyntaxError'].includes(err?.name) || (err?.code && /^E[A-Z]+$/.test(err.code));
+  if (technical) core.reportError('pdf-editor-engine', err);
   return core.failure(technical ? { code: err?.code, message: /memory|grow|alloc/i.test(message) ? `${fallback} Memori tidak cukup untuk dokumen ini.` : fallback } : err, fallback);
 }
 
@@ -5094,7 +5109,7 @@ async function listPageImages({ filePath, password = '', pageIndex = 0 } = {}) {
     const idx = doc.checkPage(pageIndex);
     page = doc.pdf.loadPage(idx);
     const model = doc.model(page, idx, true);
-    return { ok: true, pageIndex: idx, images: describeImages(model, page.getBounds(), idx).map((x) => x.info) };
+    return { ok: true, pageIndex: idx, images: describeImages(model, page.getBounds(), idx).map((x) => ({ ...x.info, print: printOfImage(x.entry) })) };
   } catch (err) {
     return failed(err, 'Gagal membaca gambar di halaman ini.');
   } finally {
@@ -5196,9 +5211,13 @@ async function previewEdits({ filePath, password, edits, previewPageIndex, previ
   }
 }
 
-/** Terapkan suntingan. Kotak norm + `rotation` selalu berarti: kotak tegak yang diputar searah jarum jam di titik tengahnya. */
+/**
+ * Terapkan suntingan. `expected` { size, mtimeMs }: file tujuan hanya ditimpa bila masih yang itu; yang disimpan pihak lain selagi
+ * hasilnya disiapkan tidak boleh hilang.
+ * Kotak norm + `rotation` selalu berarti: kotak tegak yang diputar searah jarum jam di titik tengahnya.
+ */
 async function applyCanvasEdits(payload = {}, onProgress) {
-  const { filePath, password = '', outputPath = null, previewOnly = false } = payload;
+  const { filePath, password = '', outputPath = null, expected = null, previewOnly = false } = payload;
   const edits = Array.isArray(payload.edits) ? payload.edits.filter(Boolean) : [];
   if (previewOnly) return previewEdits({ ...payload, password, edits });
   if (!edits.length) return { ok: false, error: 'Belum ada perubahan (teks/anotasi/gambar) untuk disimpan.' };
@@ -5230,7 +5249,7 @@ async function applyCanvasEdits(payload = {}, onProgress) {
     }
     doc.bank.finish();
     warnings.push(...doc.bank.warnings());
-    const saved = core.savePdfDocument(doc.pdf, { outputPath, fallbackPath: core.siblingPath(filePath, '_edited') });
+    const saved = core.savePdfDocument(doc.pdf, { outputPath, expected, fallbackPath: core.siblingPath(filePath, '_edited') });
     return {
       ok: true,
       ...saved,
@@ -5283,7 +5302,7 @@ function findInParagraph(p, re) {
   re.lastIndex = 0;
   for (let m = re.exec(p.text); m; m = re.exec(p.text)) {
     if (m[0]) out.push({ index: m.index, text: m[0], groups: m });
-    else re.lastIndex++;
+    else skipEmptyMatch(re, p.text);
   }
   return out;
 }

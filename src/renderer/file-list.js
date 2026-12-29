@@ -10,7 +10,9 @@
   const { el, icon, iconButton, menu, paintCanvas, clamp, baseName, dirName } = S.ui;
 
   const extOf = (filePath) => (/\.([^.\\/]+)$/.exec(filePath)?.[1] || '').toLowerCase();
-  const IMAGES = new Set(['png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff', 'webp']);
+  const IMAGES = new Set(['png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff', 'webp', 'heic', 'heif']);
+  // Tidak bisa digambar Chromium dengan benar: HEIC sama sekali tidak, WebP tanpa memperhatikan arah fotonya.
+  const CONVERTED = new Set(['webp', 'heic', 'heif']);
   const OFFICE = new Set(['doc', 'docx', 'rtf', 'odt', 'txt', 'md', 'html', 'htm', 'xls', 'xlsx', 'csv', 'ods', 'ppt', 'pptx', 'odp']);
   /** Jenis file menurut ekstensinya: 'pdf' | 'image' | 'office' | null. */
   const kindOf = (filePath) => {
@@ -22,8 +24,49 @@
   /** Alamat file lokal yang aman dipakai sebagai src gambar. */
   const fileUrl = (filePath) => `file:///${filePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A/, '$1:')}`;
 
+  /** Lokasi gambar yang bisa dibaca mesin PDF; WebP dan HEIC diubah dulu. null = tidak bisa, dan sebabnya sudah disampaikan. */
+  async function pictureFile(filePath) {
+    const slow = setTimeout(() => showToast(`Membuka ${baseName(filePath)}`, 'info'), 700);
+    const res = await api.preparePicture({ filePath });
+    clearTimeout(slow);
+    if (!res.ok) showToast(`${baseName(filePath)}: ${res.error}`, 'error');
+    return res.ok ? res.filePath : null;
+  }
+
+  /** Semua PDF di folder dan file ini, urut menurut nama. null = dibatalkan atau tidak bisa, dan sebabnya sudah disampaikan. */
+  async function findPdfs(places) {
+    const res = await api.collectPdfsFromPaths(places);
+    if (!res.ok) {
+      if (!res.cancelled) showToast(res.error, 'error');
+      return null;
+    }
+    if (res.away.length) {
+      showToast(`${baseName(res.away[0]) || res.away[0]} sedang tidak terjangkau. Periksa jaringan atau drive-nya, lalu coba lagi.`, 'warning');
+      if (!res.files.length) return null;
+    }
+    if (res.tooMany) showToast(`Folder itu berisi lebih dari ${res.files.length.toLocaleString('id')} PDF. Hanya sejumlah itu yang diambil, urut menurut nama. Untuk sisanya, pilih folder di dalamnya satu per satu.`, 'warning');
+    return res.files;
+  }
+
+  /**
+   * Alat membaca isi yang ada di disk, jadi file yang sedang dibuka di pembaca dan perubahannya belum disimpan ditanyakan dulu.
+   * Mengembalikan file yang jadi dipakai.
+   */
+  async function askUnsaved(paths) {
+    const R = S.reader;
+    const kept = [];
+    for (const p of paths) {
+      const tab = R.tabs.find((t) => t.state === 'open' && t.filePath.toLowerCase() === p.toLowerCase());
+      if (!tab || (await R.withSavedFile(tab))) kept.push(p);
+    }
+    return kept;
+  }
+
   const CHECKS_AT_ONCE = 2;
+  const MAX_UNDO = 100;
   let nextItem = 1;
+  const newItem = (filePath, password = '') => ({ id: nextItem++, filePath, fileName: baseName(filePath), folder: dirName(filePath), origin: originOf(filePath), kind: kindOf(filePath), password, state: 'reading', pageCount: null, size: null });
+  let previews = Promise.resolve(); // gambar kecil dibuat satu per satu, supaya tidak menahan pekerjaan yang baru dijalankan
 
   class FileList {
     /**
@@ -31,6 +74,7 @@
      *   accept       ['pdf','image','office']
      *   reorder      urutan penting dan bisa diubah
      *   unique       file yang sama tidak dimasukkan dua kali
+     *   keepsAll     file yang terkunci atau bermasalah tidak menahan pekerjaannya, karena alatnya menyebut file itu di hasilnya
      *   adders       cara lain menambah file: [[ikon, keterangan, jalankan]]
      *   extra(item)  isian tambahan di baris (misalnya rentang halaman)
      *   detail(item) teks tambahan di bawah nama file
@@ -38,9 +82,12 @@
      */
     constructor(options) {
       this.options = { accept: ['pdf'], reorder: true, unique: false, onChange() {}, ...options };
-      this.items = [];
+      this.items = []; // selalu diganti utuh, tidak pernah diubah isinya: catatan Urungkan dan pekerjaan yang berjalan memegang daftar lama
       this.queue = [];
       this.checking = 0;
+      this.searching = 0; // folder yang isinya masih dicari
+      this.past = []; // langkah yang bisa diurungkan: { before, after }
+      this.future = [];
       this.summary = el('div.fl-sum');
       this.list = el(`div.fl${this.options.reorder ? '.sortable' : ''}`, { role: 'list' });
       const sort = iconButton('settings', 'Urutkan', () => this.sortMenu(sort), { text: 'Urutkan', hidden: !this.options.reorder });
@@ -55,7 +102,7 @@
           (this.options.adders || []).map(([name, title, run]) => iconButton(name, title, run)),
           iconButton('folder', 'Tambah semua file di sebuah folder', () => this.pickFolder(), { text: 'Tambah Folder', hidden: !this.options.accept.includes('pdf') }),
           iconButton('plus', 'Tambah file', () => this.pick(), { text: 'Tambah File' }),
-          iconButton('trash', 'Kosongkan daftar', () => this.clear())
+          iconButton('trash', 'Kosongkan daftar', () => this.empty())
         ),
         this.list
       );
@@ -67,67 +114,166 @@
     // -------------------------------------------------------------------------
     filters() {
       const { accept } = this.options;
-      const groups = { pdf: ['pdf'], image: [...IMAGES].filter((e) => e !== 'webp'), office: [...OFFICE] };
+      const groups = { pdf: ['pdf'], image: [...IMAGES], office: [...OFFICE] };
       const all = accept.flatMap((kind) => groups[kind]);
       const named = { pdf: 'Dokumen PDF', image: 'Gambar', office: 'Word, Excel, PowerPoint, teks' };
       return accept.length === 1 ? [{ name: named[accept[0]], extensions: all }] : [{ name: 'Semua yang didukung', extensions: all }, ...accept.map((kind) => ({ name: named[kind], extensions: groups[kind] }))];
     }
 
     async pick() {
-      await this.add(await api.pickFiles({ title: 'Pilih File', filters: this.filters(), multi: true }));
+      await this.add(await askUnsaved(await api.pickFiles({ title: 'Pilih File', filters: this.filters(), multi: true })));
     }
 
     async pickFolder() {
-      const files = await api.pickPdfFolder();
-      if (files.length) await this.add(files);
+      const picked = await api.pickFiles({ title: 'Pilih Folder Berisi PDF', folder: true });
+      const files = picked.length ? await this.whileSearching(() => findPdfs(picked)) : null;
+      if (files?.length) await this.add(await askUnsaved(files));
+      else if (files) showToast('Tidak ada file PDF yang bisa diambil dari folder itu.', 'info');
     }
 
-    /** Tambahkan path; folder dibuka isinya. Mengembalikan jumlah yang masuk. */
-    async add(paths, { at = this.items.length } = {}) {
-      const files = [];
-      for (const p of paths || []) {
-        if (kindOf(p)) files.push(p);
-        else if ((await api.statFile(p)).isDirectory) files.push(...(await api.collectPdfsFromPaths([p])));
-        else files.push(p);
+    /** Selama folder masih dibaca, daftarnya belum lengkap dan belum boleh diproses (lihat problem). */
+    async whileSearching(task) {
+      this.searching++;
+      this.options.onChange();
+      try {
+        return await task();
+      } finally {
+        this.searching--;
+        this.options.onChange();
       }
+    }
+
+    /** File apa adanya, folder diganti isinya. null = dibatalkan. */
+    async gather(paths) {
+      const files = [];
+      for (const p of paths) {
+        const stat = kindOf(p) ? null : await api.statFile(p);
+        if (stat?.away) showToast(`${baseName(p) || p}: ${stat.error}`, 'warning');
+        else if (!stat?.isDirectory) files.push(p);
+        else {
+          const found = await findPdfs([p]);
+          if (!found) return null;
+          files.push(...(await askUnsaved(found)));
+        }
+      }
+      return files;
+    }
+
+    /** Tambahkan path; folder dibuka isinya. `passwords`: Map path → password yang sudah diketahui. Mengembalikan jumlah yang masuk. */
+    async add(paths = [], { at = this.items.length, passwords = null } = {}) {
+      const files = paths.every(kindOf) ? paths : await this.whileSearching(() => this.gather(paths));
+      if (!files) return 0;
       const known = new Set(this.items.map((i) => i.filePath.toLowerCase()));
       const fits = files.filter((p) => this.options.accept.includes(kindOf(p)) || originOf(p)); // halaman web yang baru diambil berupa PDF
       const fresh = fits.filter((p) => !this.options.unique || (!known.has(p.toLowerCase()) && known.add(p.toLowerCase())));
       const skipped = files.length - fits.length;
       if (skipped) showToast(skipped === 1 ? `"${baseName(files.find((p) => !fits.includes(p)))}" bukan jenis file yang didukung di sini.` : `${skipped} file dilewati karena jenisnya tidak didukung di sini.`, 'warning');
       else if (fits.length && !fresh.length) showToast('File itu sudah ada di daftar.', 'info');
-      const added = fresh.map((filePath) => ({ id: nextItem++, filePath, fileName: baseName(filePath), folder: dirName(filePath), origin: originOf(filePath), kind: kindOf(filePath), password: '', state: 'reading', pageCount: null, size: null }));
-      this.items.splice(at, 0, ...added);
+      const added = fresh.map((filePath) => newItem(filePath, passwords?.get(filePath)));
+      this.items = [...this.items.slice(0, at), ...added, ...this.items.slice(at)];
       this.render();
       for (const item of added) this.check(item);
       return added.length;
     }
 
+    /** Ganti susunan daftar dan catat yang lama untuk Urungkan. Mengembalikan catatannya, atau null bila tidak ada yang berubah. */
+    change(after) {
+      const before = this.items;
+      if (after.length === before.length && after.every((item, i) => item === before[i])) return null;
+      const step = { before, after };
+      this.past = [...this.past, step].slice(-MAX_UNDO);
+      this.future = [];
+      this.items = after;
+      this.render();
+      return step;
+    }
+
+    /** Ganti file dengan file lain di tempat yang sama. `find(item)` memberi { filePath, password } penggantinya. Mengembalikan jumlahnya. */
+    swap(find) {
+      const known = new Set(this.items.map((i) => i.filePath.toLowerCase()));
+      const added = [];
+      let count = 0;
+      const after = this.items.flatMap((item) => {
+        const next = find(item);
+        if (!next) return [item];
+        count++;
+        if (known.has(next.filePath.toLowerCase())) return []; // penggantinya sudah ditambahkan sendiri
+        added.push(newItem(next.filePath, next.password));
+        return added.slice(-1);
+      });
+      this.change(after);
+      for (const item of added) this.check(item);
+      return count;
+    }
+
     remove(item) {
       const at = this.items.indexOf(item);
-      if (at < 0) return;
-      this.items.splice(at, 1);
-      this.render();
+      const focused = item.node?.contains(document.activeElement);
+      this.change(this.items.filter((i) => i !== item));
+      // Dengan papan ketik, beberapa file bisa dihapus berturut-turut tanpa mencari barisnya lagi.
+      if (focused) (this.items[at] || this.items.at(-1))?.node.lastElementChild.focus();
     }
 
     clear() {
-      this.items = [];
       this.queue = [];
-      this.render();
+      return this.change([]);
+    }
+
+    /** Tombol Kosongkan: sekali tekan bisa menghapus daftar panjang yang sudah disusun, jadi jalan kembalinya langsung ditawarkan. */
+    empty() {
+      const { length } = this.items;
+      const step = this.clear();
+      if (!step) return;
+      const back = () => {
+        if (!this.past.includes(step)) showToast('Daftar itu sudah tidak bisa dikembalikan.', 'info');
+        while (this.past.includes(step)) this.undo();
+      };
+      showToast(`${length} file dikeluarkan dari daftar. File aslinya tidak dihapus.`, 'info', { action: ['Urungkan', back] });
     }
 
     move(from, to) {
       const at = to > from ? to - 1 : to;
-      if (at === from || at < 0 || at >= this.items.length) return;
-      this.items.splice(at, 0, this.items.splice(from, 1)[0]);
+      if (from < 0 || at < 0 || at >= this.items.length) return; // from < 0: barisnya keburu diurungkan selagi diseret
+      const rest = this.items.filter((_, i) => i !== from);
+      this.change([...rest.slice(0, at), this.items[from], ...rest.slice(at)]);
+    }
+
+    /** File yang ditambahkan sesudah langkah itu tetap ada, di urutan paling belakang. */
+    travel(from, to, side) {
+      const step = from.pop();
+      if (!step) return;
+      to.push(step);
+      const list = step[side];
+      const known = new Set([...step.before, ...step.after]);
+      const paths = new Set(this.options.unique ? list.map((i) => i.filePath.toLowerCase()) : []);
+      const later = this.items.filter((i) => !known.has(i) && !paths.has(i.filePath.toLowerCase()));
+      const back = list.filter((i) => !this.items.includes(i));
+      this.items = [...list, ...later];
+      for (const item of back) item.busy = false;
       this.render();
+      for (const item of back) {
+        if (item.state === 'reading') this.check(item); // dihapus sebelum sempat diperiksa
+        else this.showPicture(item);
+      }
+    }
+
+    undo() {
+      this.travel(this.past, this.future, 'before');
+    }
+
+    redo() {
+      this.travel(this.future, this.past, 'after');
+    }
+
+    /** Lupakan langkah-langkah ini (bawaannya semua): sesudah pekerjaan selesai, daftar sebelum itu tidak perlu muncul lagi. */
+    forget(steps = [...this.past, ...this.future]) {
+      const kept = (list) => list.filter((step) => !steps.includes(step));
+      this.past = kept(this.past);
+      this.future = kept(this.future);
     }
 
     sortMenu(anchor) {
-      const by = (compare) => () => {
-        this.items.sort(compare);
-        this.render();
-      };
+      const by = (compare) => () => this.change([...this.items].sort(compare));
       const name = (a, b) => a.fileName.localeCompare(b.fileName, 'id', { numeric: true });
       menu(anchor, [
         { label: 'Nama, A ke Z', action: by(name) },
@@ -135,7 +281,7 @@
         { label: 'Tanggal, terlama dulu', action: by((a, b) => (a.mtimeMs || 0) - (b.mtimeMs || 0)) },
         { label: 'Tanggal, terbaru dulu', action: by((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0)) },
         '-',
-        { label: 'Balik Urutan', action: () => { this.items.reverse(); this.render(); } },
+        { label: 'Balik Urutan', action: () => this.change([...this.items].reverse()) },
       ]);
     }
 
@@ -162,21 +308,51 @@
     async inspect(item) {
       const stat = await api.statFile(item.filePath);
       Object.assign(item, { size: stat.size ?? null, mtimeMs: stat.mtimeMs });
-      if (!stat.ok) Object.assign(item, { state: 'error', error: 'File tidak ditemukan.' });
+      if (!stat.ok) Object.assign(item, { state: 'error', error: stat.error });
       else if (item.kind !== 'pdf') item.state = 'ok';
       else {
         const res = await api.probePdf({ filePath: item.filePath, password: item.password, thumbEdge: 88 });
         const { thumb, ...info } = res;
         if (res.ok) Object.assign(item, { state: 'ok', pageCount: res.pageCount, info, error: '' });
         else if (res.code === 'PASSWORD_REQUIRED' || res.code === 'PASSWORD_WRONG') Object.assign(item, { state: 'locked', error: item.password ? 'Password salah.' : '' });
-        else Object.assign(item, { state: 'error', error: res.error });
+        else Object.assign(item, { state: 'error', error: res.error, again: ['OUT_OF_MEMORY', 'PAGE_STUCK'].includes(res.code) });
         if (thumb) item.thumb = paintCanvas(el('canvas'), thumb);
       }
       if (this.items.includes(item)) {
         this.renderRow(item);
         this.renderSummary();
         this.options.onChange();
+        this.showPicture(item);
       }
+    }
+
+    /** Gambar kecil WebP atau HEIC dari proses utama: { ok, dataUrl, width, height } atau { ok: false, error }. null = tidak perlu, atau filenya keburu dihapus. */
+    async preview(item) {
+      if (!CONVERTED.has(extOf(item.filePath))) return null;
+      const make = () => (this.items.includes(item) ? api.previewPicture({ filePath: item.filePath }) : null);
+      item.preview ||= previews = previews.then(make, make);
+      const res = await item.preview;
+      if (!res) item.preview = null; // diminta lagi bila filenya dikembalikan
+      return res;
+    }
+
+    async showPicture(item) {
+      if (item.state !== 'ok' || item.thumb) return;
+      const res = await this.preview(item);
+      if (!res || !this.items.includes(item)) return;
+      if (!res.ok) this.reject(item, res);
+      else {
+        item.thumb = el('img', { src: res.dataUrl, alt: '', draggable: false });
+        this.renderRow(item);
+      }
+    }
+
+    /** Periksa sekali lagi file yang gagal diperiksa karena memori habis. */
+    recheck(item) {
+      Object.assign(item, { state: 'reading', again: false });
+      this.renderRow(item);
+      this.options.onChange();
+      this.check(item);
     }
 
     /** Coba satu password untuk semua file yang masih terkunci. */
@@ -187,10 +363,16 @@
       }
     }
 
-    /** Tampilkan hasil kerja di baris file: { ok, text, outputPath }. */
+    /** Tampilkan hasil kerja di baris file: { ok, text, outputPath, skipped }; `skipped` = sengaja tidak dikerjakan, jadi bukan kesalahan. */
     setResult(item, result) {
       item.result = result;
       this.renderRow(item);
+    }
+
+    /** File ini ditolak mesin: jelaskan di barisnya, atau minta passwordnya. */
+    reject(item, { error, code }) {
+      if (code === 'PASSWORD_REQUIRED' || code === 'PASSWORD_WRONG') this.lock(item, item.password ? 'Password salah.' : 'Dokumen ini berpassword.');
+      else this.setResult(item, { ok: false, text: error });
     }
 
     /** Tandai file yang sedang dikerjakan. */
@@ -215,9 +397,13 @@
     /** Alasan daftar belum bisa diproses, atau ''. */
     problem({ min = 1 } = {}) {
       const count = (state) => this.items.filter((i) => i.state === state).length;
+      if (this.searching) return 'Mencari PDF di folder';
       if (this.items.length < min) return min > 1 ? `Tambahkan minimal ${min} file.` : 'Tambahkan file dulu.';
       if (count('reading')) return 'Memeriksa file';
+      if (this.options.keepsAll) return '';
       if (count('locked')) return `${count('locked')} file masih terkunci. Isi password di barisnya atau hapus dari daftar.`;
+      const again = this.items.filter((i) => i.state === 'error' && i.again).length;
+      if (again) return `${again} file belum bisa diperiksa karena memori tidak cukup. Tutup dokumen lain, lalu pilih Periksa Lagi di barisnya.`;
       if (count('error')) return `${count('error')} file bermasalah. Hapus dari daftar untuk melanjutkan.`;
       return '';
     }
@@ -249,7 +435,7 @@
       const picture =
         (item.busy && el('span.spinner')) ||
         item.thumb ||
-        (item.kind === 'image' ? el('img', { src: fileUrl(item.filePath), loading: 'lazy', alt: '', draggable: false, onerror: (e) => e.target.replaceWith(icon('image', 18)) }) : item.state === 'reading' ? el('span.spinner') : icon(item.state === 'locked' ? 'lock' : item.state === 'error' ? 'warning' : 'file', 18));
+        (item.kind === 'image' && !CONVERTED.has(extOf(item.filePath)) ? el('img', { src: fileUrl(item.filePath), loading: 'lazy', alt: '', draggable: false, onerror: (e) => e.target.replaceWith(icon('image', 18)) }) : item.state === 'reading' ? el('span.spinner') : icon(item.state === 'locked' ? 'lock' : item.state === 'error' ? 'warning' : item.kind === 'image' ? 'image' : 'file', 18));
       const node = el(
         `div.fl-row.${item.state}`,
         { role: 'listitem', dataset: { id: item.id } },
@@ -273,10 +459,10 @@
           'div.fl-main',
           {},
           el('div.fl-name', { title: item.filePath }, item.fileName),
-          el('div.fl-info', { title: item.origin ? '' : item.folder }, parts.join(' · ')),
+          el('div.fl-info', { title: parts.join(' · ') }, parts.join(' · ')),
           item.state === 'locked' ? this.passwordRow(item) : null,
-          item.state === 'error' ? el('div.fl-bad', {}, item.error) : null,
-          item.result ? el(item.result.ok ? 'div.fl-good' : 'div.fl-bad', {}, item.result.text) : null
+          item.state === 'error' ? this.errorRow(item) : null,
+          item.result ? el(item.result.ok ? 'div.fl-good' : item.result.skipped ? 'div.fl-info.fl-why' : 'div.fl-bad', {}, item.result.text) : null
         ),
         item.result?.outputPath
           ? el(
@@ -286,7 +472,7 @@
               iconButton('folder', 'Tampilkan di folder', () => api.showInFolder(item.result.outputPath))
             )
           : null,
-        item.state === 'ok' && !item.result ? this.options.extra?.(item) : null,
+        item.state === 'ok' && !item.result?.ok ? this.options.extra?.(item) : null,
         iconButton('close', 'Hapus dari daftar', () => this.remove(item))
       );
       item.node = node;
@@ -294,11 +480,19 @@
       return node;
     }
 
+    /** File yang gagal diperiksa karena memori habis tidak bermasalah; pemeriksaannya cukup diulang. */
+    errorRow(item) {
+      const text = el('div.fl-bad', {}, item.error);
+      if (!item.again) return text;
+      return el('div.fl-pass', {}, text, el('button.btn.btn-sm', { type: 'button', onclick: () => this.recheck(item) }, 'Periksa Lagi'));
+    }
+
     passwordRow(item) {
-      const input = el('input.input', { type: 'password', placeholder: 'Password file ini', 'aria-label': `Password ${item.fileName}`, value: item.password, autocomplete: 'off' });
+      const input = el('input.input', { type: 'password', placeholder: 'Password file ini', 'aria-label': `Password ${item.fileName}`, value: item.typed ?? item.password, autocomplete: 'off', oninput: () => (item.typed = input.value) }); // ketikannya tetap ada bila barisnya digambar ulang atau dikembalikan
       const submit = () => {
         if (!input.value) return;
         item.password = input.value;
+        item.typed = undefined;
         item.state = 'reading';
         this.renderRow(item);
         this.check(item);
@@ -326,6 +520,8 @@
         marker.remove();
         drag = null;
       };
+      // Jari menggulir daftarnya; barisnya diseret lewat pegangan nomor, atau di mana saja sesudah ditekan lama.
+      S.fingers(this.list, { rule: ({ target }) => ({ use: 'page', lift: this.options.reorder && target.closest('.fl-row') }) });
       // Seluruh baris bisa diseret, kecuali isian dan tombol di dalamnya.
       this.list.addEventListener('pointerdown', (e) => {
         const row = this.options.reorder && e.target.closest('.fl-row');
@@ -355,9 +551,11 @@
           glide();
         }
       });
-      this.list.addEventListener('pointerup', () => {
+      this.list.addEventListener('pointerup', (e) => {
         if (!drag) return;
-        const { item, slot } = drag;
+        const { item } = drag;
+        // Tempat jatuhnya dihitung dari titik dilepas: penandanya digambar per bingkai, jadi bisa tertinggal dari gerakan yang cepat.
+        const slot = drag.slot === null ? null : slotAt(e.clientY);
         end();
         if (slot !== null) this.move(this.items.indexOf(item), clamp(slot, 0, this.items.length));
       });
@@ -365,5 +563,5 @@
     }
   }
 
-  Object.assign(S, { FileList, kindOf, fileUrl });
+  Object.assign(S, { FileList, kindOf, fileUrl, findPdfs, pictureFile, askUnsaved });
 })();

@@ -135,6 +135,9 @@ async function runTests() {
       assert.equal(old.superseded, true);
       assert.equal(ok(fresh).truncated, true);
       assert.ok(fresh.totalMatches >= 1000);
+      // Dokumen yang tampil di dua sisi punya dua kolom cari; yang satu tidak menghentikan yang lain.
+      const sides = await Promise.all([doc.raw('sessionSearch', { query: 'dat' }), doc.raw('sessionSearch', { query: 'data', seat: 'samping' })]);
+      for (const found of sides) assert.ok(ok(found).totalMatches >= 1000);
     });
 
     await test('Gambar mini, potongan Snapshot, dan nomor halaman di luar dokumen', async () => {
@@ -178,6 +181,58 @@ async function runTests() {
       assert.equal(await inkAt(), false);
       await doc.call('sessionLayer', { index: 0, visible: true });
       assert.equal(await inkAt(), true);
+    });
+
+    await test('Baris bertag judul membawa peringkatnya; isi biasa, kaki halaman, dan dokumen tanpa tag tidak', async () => {
+      const part = (tag, id, text) => `/${tag} <</MCID ${id}>> BDC ${text} EMC `;
+      const content =
+        `/Artifact BMC ${line('Kepala halaman', 56, 810, 9)} EMC ` +
+        part('H1', 0, line('Judul Bab', 56, 760, 20) + line('yang panjang', 56, 736, 20)) +
+        part('P', 1, line('Isi paragraf', 56, 700, 12)) +
+        part('Span', 2, line('1.1', 56, 660, 14)) +
+        part('Span', 3, line('Latar Belakang', 79, 660, 14)) +
+        line('Kaki halaman', 56, 30, 9);
+      const tagged = makePdf('bertag.pdf', [{ content }, { content }], 'compress', (doc) => {
+        const root = doc.addObject({ Type: 'StructTreeRoot', RoleMap: { Subjudul: 'H2' } });
+        const make = (S, P, K) => doc.addObject({ Type: 'StructElem', S, P, Pg: doc.findPage(0), ...(K === undefined ? {} : { K }) });
+        const [title, body, second] = [make('H1', root, 0), make('P', root, 1), make('Subjudul', root)];
+        const [number, name] = [make('Span', second, 2), make('Span', second, 3)];
+        second.put('K', doc.addObject([number, name]));
+        root.put('K', doc.addObject([title, body, second]));
+        root.put('ParentTree', doc.addObject({ Nums: [0, doc.addObject([title, body, number, name])] }));
+        doc.findPage(0).put('StructParents', 0); // halaman kedua sengaja tidak terhubung ke pohon tag
+        core.getCatalog(doc).put('StructTreeRoot', root);
+      });
+      const doc = await open(tagged);
+      const headingsOf = async (reader, pageIndex) => (await reader.call('sessionTextLayer', { pageIndex })).lines.map((l) => [l.words.map((w) => w.t).join(' '), l.heading?.level, l.heading?.id]);
+      assert.deepEqual(await headingsOf(doc, 0), [
+        ['Kepala halaman', undefined, undefined],
+        ['Judul Bab', 1, 0],
+        ['yang panjang', 1, 0],
+        ['Isi paragraf', undefined, undefined],
+        ['1.1 Latar Belakang', 2, 1],
+        ['Kaki halaman', undefined, undefined],
+      ]);
+      assert.ok((await headingsOf(doc, 1)).every(([, level]) => level === undefined));
+      assert.ok((await headingsOf(await open(book), 0)).every(([, level]) => level === undefined));
+    });
+
+    await test('Tag yang bersarang sangat dalam tidak merusak mesin PDF; judulnya saja yang tidak ditandai', async () => {
+      const nested = (name, deep) =>
+        makePdf(name, [{ content: `/H1 <</MCID 0>> BDC ${line('Judul Bab', 56, 760, 20)} EMC` }], 'compress', (doc) => {
+          const root = doc.addObject({ Type: 'StructTreeRoot' });
+          let above = root;
+          for (let i = 0; i < deep; i++) above = doc.addObject({ Type: 'StructElem', S: 'Div', P: above });
+          const title = doc.addObject({ Type: 'StructElem', S: 'H1', P: above, K: 0 });
+          const leaf = doc.addObject({ Limits: [0, 0], Nums: [0, doc.addObject([title])] });
+          root.put('ParentTree', doc.addObject({ Kids: [leaf] })); // dokumen besar membagi pohonnya seperti ini
+          doc.findPage(0).put('StructParents', 0);
+          core.getCatalog(doc).put('StructTreeRoot', root);
+        });
+      const first = async (file) => (await (await open(file)).call('sessionTextLayer', { pageIndex: 0 })).lines[0];
+      assert.equal((await first(nested('wajar.pdf', 30))).heading?.level, 1);
+      const deep = await first(nested('dalam.pdf', 300)); // sebanyak ini MuPDF menulis di luar tumpukannya
+      assert.deepEqual([deep.words.map((w) => w.t).join(' '), deep.heading], ['Judul Bab', undefined]);
     });
 
     console.log(`\nHasil: ${passed}/${total} pengujian sisi baca pembaca lulus!\n`);

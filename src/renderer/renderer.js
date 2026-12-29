@@ -6,6 +6,27 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
 
+  // ---------------------------------------------------------------------------
+  // Catatan galat
+  // ---------------------------------------------------------------------------
+  const logged = []; // waktu catatan terakhir; galat yang berulang di setiap gambar layar tidak boleh membanjiri proses utama
+  /** Galat di jendela hanya terlihat di konsol, jadi proses utama ikut mencatatnya di log komputer ini. */
+  function logError(err, where = 'jendela') {
+    while (logged.length && Date.now() - logged[0] > 60000) logged.shift();
+    if (logged.length >= 20) return;
+    logged.push(Date.now());
+    try {
+      window.pdfApi.logError({ where, name: String(err?.name || ''), message: String(err?.message ?? err).slice(0, 2000), stack: String(err?.stack || '').slice(0, 8000) });
+    } catch {
+      // mencatat galat tidak boleh menambah galat
+    }
+  }
+  window.addEventListener('error', (e) => {
+    if (/^ResizeObserver loop/.test(e.message)) return; // hanya penundaan satu gambar layar
+    logError(e.error || { name: 'Error', message: e.message, stack: `    at ${e.filename}:${e.lineno}:${e.colno}` });
+  });
+  window.addEventListener('unhandledrejection', (e) => logError(e.reason));
+
   function formatBytes(bytes) {
     if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
     if (bytes < 1024) return `${Math.round(bytes)} B`;
@@ -53,16 +74,13 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Tema
+  // Tema (lihat theme.js). Tombol di bilah kiri memilih kebalikan dari yang sedang terlihat.
   // ---------------------------------------------------------------------------
-  const THEME_KEY = 'pdf-unlocker-theme'; // nama lama dipertahankan supaya pilihan pengguna tidak hilang
-  function applyTheme(theme) {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem(THEME_KEY, theme);
-    $('label-theme').textContent = theme === 'dark' ? 'Terang' : 'Gelap';
-  }
-  $('btn-theme-toggle').addEventListener('click', () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
-  applyTheme(localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light');
+  const isDark = () => document.documentElement.dataset.theme === 'dark';
+  const labelTheme = () => ($('label-theme').textContent = isDark() ? 'Terang' : 'Gelap');
+  $('btn-theme-toggle').addEventListener('click', () => window.pdfApi.setSettings({ theme: isDark() ? 'light' : 'dark' }));
+  new MutationObserver(labelTheme).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+  labelTheme();
 
   // ---------------------------------------------------------------------------
   // Perpindahan tampilan
@@ -83,7 +101,7 @@
     for (const panel of document.querySelectorAll('.view-panel')) panel.classList.toggle('active', panel.id === `view-${view}`);
     document.dispatchEvent(new CustomEvent('app:view', { detail: view }));
   }
-  for (const item of document.querySelectorAll('.nav-item')) item.addEventListener('click', () => switchView(item.dataset.view));
+  for (const item of document.querySelectorAll('.nav-item')) item.addEventListener('click', () => window.pdfStudio.chooseTool(item.dataset.view));
 
-  window.pdfStudio = { switchView, markNav, showToast, formatBytes };
+  window.pdfStudio = { switchView, markNav, showToast, formatBytes, logError };
 })();

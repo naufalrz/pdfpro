@@ -1,5 +1,6 @@
-// Menu aplikasi. Setiap butir hanya mengirim aksi ke jendela; tampilan yang aktif yang menanganinya.
-function buildMenuTemplate({ sendMenuAction, showAbout }) {
+// Menu aplikasi. Hampir setiap butir hanya mengirim aksi ke jendela; tampilan yang aktif yang menanganinya.
+// Butir bantuan dikerjakan proses utama, supaya tetap bisa dipakai saat jendelanya sendiri yang bermasalah.
+function buildMenuTemplate({ sendMenuAction, showAbout, openLogFolder, copyDiagnostics }) {
   const act = (label, action, accelerator, payload = null) => ({ label, ...(accelerator ? { accelerator } : {}), click: () => sendMenuAction(action, payload) });
   const view = (label, name) => act(label, 'switch-view', null, name);
   const line = { type: 'separator' };
@@ -43,7 +44,7 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
         act('Cari di Banyak File...', 'find-files', 'CmdOrCtrl+Shift+F'),
         line,
         act('Edit Teks & Gambar', 'send-to-editor', 'CmdOrCtrl+E'),
-        act('Isi & Tanda Tangan', 'send-to-sign'),
+        act('Tanda Tangan Gambar', 'send-to-sign'),
         act('Tambah ke Daftar Isi', 'add-bookmark', 'CmdOrCtrl+B'),
         act('Sensor Permanen', 'switch-view', null, 'redact'),
       ],
@@ -61,6 +62,9 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
         act('Gulir Menerus', 'layout-continuous'),
         act('Dua Halaman', 'layout-two'),
         line,
+        act('Belah Dokumen Ini / Tutup Samping', 'split-view', 'CmdOrCtrl+\\'),
+        act('Buka Tab Lain di Samping...', 'split-other'),
+        line,
         act('Halaman Pertama', 'first-page', 'CmdOrCtrl+Home'),
         act('Halaman Terakhir', 'last-page', 'CmdOrCtrl+End'),
         act('Ke Halaman...', 'goto-page', 'CmdOrCtrl+G'),
@@ -69,6 +73,8 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
         line,
         act('Panel Samping', 'toggle-side-panel', 'F4'),
         act('Bacakan Teks', 'read-aloud', 'CmdOrCtrl+Shift+V'),
+        act('Baca Kode QR di Halaman Ini', 'read-qr'),
+        act('Baca Kode QR di Area', 'read-qr-area'),
         act('Mode Presentasi', 'presentation', 'F5'),
         act('Halaman Gelap', 'toggle-night-page'),
         act('Tema Terang / Gelap', 'toggle-theme', 'CmdOrCtrl+Shift+D'),
@@ -83,7 +89,7 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
         line,
         {
           label: 'Susun Halaman',
-          submenu: [view('Gabung File', 'merge'), view('Pisah & Ekstrak', 'split'), view('Atur Halaman', 'organize'), view('Potong & Ukuran Halaman', 'page-tools'), view('Watermark, Header & Nomor', 'watermark'), view('Nomor Bates', 'bates')],
+          submenu: [view('Gabungkan File', 'merge'), view('Pisah & Ekstrak', 'split'), view('Atur Halaman', 'organize'), view('Potong & Ukuran Halaman', 'page-tools'), view('Watermark, Header & Nomor', 'watermark'), view('Nomor Bates', 'bates')],
         },
         {
           label: 'Edit & Komentar',
@@ -91,12 +97,12 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
         },
         {
           label: 'Konversi',
-          submenu: [view('Buat PDF', 'create'), view('Ekspor PDF', 'convert'), view('Kenali Teks (OCR)', 'ocr'), view('Kompres PDF', 'compress')],
+          submenu: [view('Buat PDF', 'create'), view('Ekspor PDF', 'convert'), view('Kenali Teks (OCR)', 'ocr'), view('Rapikan Hasil Scan', 'tidy-scan'), view('Kompres PDF', 'compress')],
         },
         {
           label: 'Keamanan & Tanda Tangan',
           submenu: [
-            view('Buka Kunci', 'unlock'),
+            view('Buka Kunci PDF', 'unlock'),
             view('Proteksi Password', 'protect'),
             view('Sensor Permanen', 'redact'),
             view('Metadata & Data Tersembunyi', 'metadata'),
@@ -109,6 +115,7 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
         view('Aksesibilitas', 'access'),
         view('Proses Banyak File', 'batch'),
         view('Cari di Banyak File', 'search'),
+        view('Kumpulkan Data ke Excel', 'collect'),
       ],
     },
     {
@@ -116,6 +123,9 @@ function buildMenuTemplate({ sendMenuAction, showAbout }) {
       submenu: [
         act('Pintasan Keyboard', 'show-shortcuts', 'F1'),
         act('Periksa Pembaruan...', 'open-updater'),
+        line,
+        { label: 'Buka Folder Log', click: openLogFolder },
+        { label: 'Salin Info Diagnostik', click: copyDiagnostics },
         line,
         { label: 'Tentang PDF Studio Pro', click: showAbout },
       ],

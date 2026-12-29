@@ -6,8 +6,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const electron = require('electron');
-const { start } = require('./app');
+const { start, ROOT } = require('./app');
 const { makePdf, textsOf } = require('./files');
+const signer = require(path.join(ROOT, 'src', 'main', 'pdf-digital-sign-engine.js'));
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-uji-gabung-'));
 const at = (name) => path.join(tmp, name);
@@ -35,6 +36,15 @@ async function run() {
       mouse('mouseMove', from.map((v, k) => v + ((to[k] - v) * i) / 8), { modifiers: ['leftButtonDown'] });
     }
     await sleep(80);
+    mouse('mouseUp', to);
+    await sleep(250);
+  };
+  /** Sentakan cepat: tombol dilepas sebelum layar sempat digambar di tempat tujuannya. */
+  const flick = async (from, to) => {
+    mouse('mouseDown', from);
+    mouse('mouseMove', [from[0], from[1] + 9], { modifiers: ['leftButtonDown'] });
+    await sleep(80);
+    mouse('mouseMove', to, { modifiers: ['leftButtonDown'] });
     mouse('mouseUp', to);
     await sleep(250);
   };
@@ -87,6 +97,10 @@ async function run() {
     assert.deepEqual(await names(), ['Bab 10', 'Bab 1', 'Bab 2']);
     await drag(await row(0), await row(1, 0.9));
     assert.deepEqual(await names(), ['Bab 1', 'Bab 10', 'Bab 2']);
+    await flick(await row(2), await row(0, 0.1));
+    assert.deepEqual(await names(), ['Bab 2', 'Bab 1', 'Bab 10'], 'seretan yang cepat');
+    await flick(await row(0), await row(2, 0.9));
+    assert.deepEqual(await names(), ['Bab 1', 'Bab 10', 'Bab 2'], 'seretan yang cepat');
   });
 
   await step('kiriman berikutnya menanyakan daftar yang belum digabung', async () => {
@@ -115,6 +129,10 @@ async function run() {
     await until(`${t}.board.order.length === 5`, 'urungkan');
     menu('redo');
     await until(`${t}.board.order.length === 3`, 'ulangi');
+    await flick(await cell(2), await cell(0, 0.05));
+    assert.deepEqual(await order(), ['Bab 1:3', 'Bab 1:1', 'Bab 2:1'], 'seretan yang cepat');
+    menu('undo');
+    await until(`${t}.board.order[0].page === 0`, 'urungkan seretan');
   });
 
   await step('gambar dan PDF terkunci ikut di susunan halaman', async () => {
@@ -270,6 +288,53 @@ async function run() {
     assert.deepEqual(await names(), ['Bab 2', 'Bab 1']);
   });
 
+  await step('file bertanda tangan ditandai di daftar, dan penggabungannya baru jalan setelah disetujui', async () => {
+    const id = { certPath: at('andi.p12'), certPassword: 'uji12345' };
+    assert.equal((await signer.generateSelfSignedP12({ commonName: 'Andi Wijaya', password: id.certPassword, outputPath: id.certPath })).ok, true);
+    const signed = at('Kontrak ttd.pdf');
+    assert.equal((await signer.signPdfWithCertificate({ filePath: two, ...id, outputPath: signed })).ok, true);
+    const original = fs.readFileSync(signed);
+    const marks = () => page(`return [...document.querySelectorAll('#view-merge .fl-row')].map((n) => /Bertanda tangan digital/.test(n.querySelector('.fl-info').textContent))`);
+    await page(`${t}.board.on && ${t}.board.reset()`);
+    await fresh([one, signed]);
+    assert.deepEqual(await marks(), [false, true]);
+    // Pertanyaannya sama di susunan per file dan per halaman. "Kembali" tidak membuat file dan tidak menanyakan tempat menyimpan.
+    for (const arrange of ['Per File', 'Per Halaman']) {
+      if (arrange === 'Per Halaman') {
+        await click(await button(arrange, '#view-merge'));
+        await until(`${t}.board.order.length === 5 && !${t}.board.loading`, 'halaman siap');
+      }
+      const out = at(`hasil ${arrange}.pdf`);
+      answers.save.push(out);
+      await click(await button('Gabungkan', '#view-merge'));
+      await until(`document.querySelector('.modal')`, `pertanyaan (${arrange})`);
+      const text = await dialogText();
+      for (const part of [/Kontrak ttd\.pdf/, /tidak berlaku lagi/, /e-Meterai, BSrE/, /File aslinya tidak diubah/]) assert.match(text, part);
+      assert.doesNotMatch(text, /Bab 1\.pdf/);
+      await click(await button('Kembali', '.modal'));
+      await until(`!${t}.busy`, 'kembali ke daftar');
+      assert.deepEqual([answers.save.length, fs.existsSync(out), await names()], [1, false, ['Bab 1', 'Kontrak ttd']]);
+      await click(await button('Gabungkan', '#view-merge'));
+      await until(`document.querySelector('.modal')`, `pertanyaan lagi (${arrange})`);
+      await click(await button('Tetap Gabungkan', '.modal'));
+      await until(`${t}.merged && !${t}.busy`, 'penggabungan');
+      assert.equal((await textsOf(out)).length, 5);
+      assert.match(await page(`return document.querySelector('#view-merge .tl-result').innerText`), /tidak berlaku lagi di file gabungan/);
+    }
+    // Nama file aslinya sendiri dipilih sebagai tempat menyimpan: ditolak, juga bila huruf besar-kecilnya berbeda.
+    answers.save.push(signed.toUpperCase());
+    await click(await button('Gabungkan', '#view-merge'));
+    await until(`document.querySelector('.modal')`, 'pertanyaan (nama file asli)');
+    await click(await button('Tetap Gabungkan', '.modal'));
+    await until(`!${t}.busy && /"Kontrak ttd\\.pdf" adalah file asli yang bertanda tangan digital, jadi tidak ditimpa/.test(document.querySelector('#view-merge .tl-result').innerText)`, 'penolakan');
+    assert.ok(original.equals(fs.readFileSync(signed)), 'file aslinya berubah');
+    await page(`${t}.board.reset()`);
+    await fresh([one, ten]);
+    answers.save.push(at('tanpa ttd.pdf'));
+    await click(await button('Gabungkan', '#view-merge'));
+    await until(`${t}.merged && !${t}.busy`, 'digabung tanpa pertanyaan');
+  });
+
   await step('foto diseret lewat gambarnya, di daftar file dan di susunan halaman', async () => {
     // Gambar bawaannya bisa diseret Windows sendiri, dan itu menggagalkan seretan aplikasi. Di sini seretan Windows dicatat lalu dibatalkan.
     await page(`window.seretanWindows = []; window.addEventListener('dragstart', (e) => { window.seretanWindows.push(e.target.nodeName); e.preventDefault(); }, true)`);
@@ -285,6 +350,27 @@ async function run() {
     await drag(await point('#view-merge .th-box img'), await cell(2, 0.95));
     assert.deepEqual(await native(), []);
     assert.deepEqual(await order(), ['Bab 1:1', 'Bab 1:2', 'Foto', 'Bab 1:3', 'Bab 2:1', 'Bab 2:2']);
+  });
+
+  await step('file yang belum terbuka karena memori penuh bisa diperiksa lagi dari susunan halaman', async () => {
+    await fresh([one]);
+    await click(await button('Per Halaman', '#view-merge'));
+    await until(`${t}.board.order.length === 3 && !${t}.board.loading`, 'halaman siap');
+    for (const channel of ['pdf:probe', 'session:open']) {
+      const original = electron.ipcMain._invokeHandlers.get(channel);
+      replace(channel, () => ({ ok: false, code: 'OUT_OF_MEMORY', error: 'Memori tidak cukup untuk memproses dokumen ini. Tutup dokumen lain yang terbuka, lalu coba lagi.' }));
+      try {
+        await page(`await ${t}.take([${q(two)}])`);
+        await until(`/Bab 2\\.pdf: Memori tidak cukup/.test(document.querySelector('#view-merge .mg-note.error')?.textContent)`, `catatan memori penuh (${channel})`);
+        assert.match(await page(`return ${t}.files.problem()`), /belum bisa diperiksa karena memori tidak cukup/);
+      } finally {
+        replace(channel, original);
+      }
+      await click(await button('Periksa Lagi', '#view-merge'));
+      await until(`${t}.board.order.length === 5 && !${t}.board.loading`, `halamannya masuk susunan (${channel})`, 5000);
+      assert.equal(await page(`return ${t}.files.problem()`), '');
+      await page(`${t}.files.remove(${t}.files.items[1])`);
+    }
   });
 
   await step('bilah kiri menciut hanya selagi ada PDF di pembaca', async () => {

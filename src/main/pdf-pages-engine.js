@@ -14,10 +14,10 @@
 //   - resolve() pada aliran bisa membuat datanya tidak ikut tersimpan, lihat cloneDict().
 // ============================================================================
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const core = require('./pdf-core');
+const { readMark, writeMark, programType, programWarning } = require('./zone-mark');
 
 const breathe = () => new Promise(setImmediate);
 
@@ -50,8 +50,8 @@ const FILE_ERRORS = {
 function toFailure(err, action) {
   if (err instanceof PagesError) return { ...core.failure(err, action), ...err.extra };
   if (err instanceof core.PdfOpenError) return core.failure(err, action);
+  core.reportError('pdf-pages-engine', err);
   if (FILE_ERRORS[err?.code]) return { ok: false, error: `${action}. ${FILE_ERRORS[err.code]}`, code: err.code };
-  console.error('[pdf-pages-engine]', err);
   if (/memory|malloc|alloc|array buffer|invalid array length/i.test(String(err?.message))) {
     return { ok: false, error: `${action} karena memori tidak cukup. Tutup dokumen lain, atau proses dokumen ini per bagian.`, code: 'OUT_OF_MEMORY' };
   }
@@ -1843,7 +1843,7 @@ function requirePages(doc, name) {
   throw new PagesError(`"${name}" rusak: tidak ada halaman yang bisa dibaca.`, { code: 'INVALID' });
 }
 
-const openPdf = (mupdf, filePath, password) => requirePages(core.openAuthenticatedPdf(mupdf, filePath, password), path.basename(filePath));
+const openPdf = (mupdf, filePath, password, options) => requirePages(core.openAuthenticatedPdf(mupdf, filePath, password, options), path.basename(filePath));
 
 const quoted = (filePath) => `"${path.basename(String(filePath))}"`;
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -1900,7 +1900,7 @@ function isIntact(mupdf, bytes, password, expected) {
     const { streams, broken } = surveyObjects(doc);
     return doc.countPages() === expected.pages && countAnnots(doc) === expected.annots && streams === expected.streams && broken === expected.broken;
   } catch (err) {
-    console.error('[pdf-pages-engine] pemeriksaan hasil', err);
+    core.reportError('pdf-pages-engine, pemeriksaan hasil', err);
     return false;
   } finally {
     core.destroyQuietly(doc);
@@ -1921,7 +1921,7 @@ function compactBytes(mupdf, bytes, password) {
     buf = doc.saveToBuffer('garbage=2,compress');
     return Buffer.from(buf.asUint8Array());
   } catch (err) {
-    console.error('[pdf-pages-engine] merapatkan file', err);
+    core.reportError('pdf-pages-engine, merapatkan file', err);
     return null;
   } finally {
     core.destroyQuietly(buf, doc);
@@ -2049,8 +2049,8 @@ const isImageFile = (filePath) => IMAGE_EXTENSIONS.has(path.extname(String(fileP
 /** Buka PDF atau gambar sebagai dokumen. Gambar diubah menjadi PDF sementara, lalu dipaskan ke kertas A4. */
 async function openSource(mupdf, { filePath, password = '', imagePageSize = 'a4' }) {
   if (!filePath || !fs.existsSync(filePath)) throw new core.PdfOpenError('NOT_FOUND', 'File tidak ditemukan.');
-  if (!isImageFile(filePath)) return { doc: openPdf(mupdf, filePath, password), warnings: [] };
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-halaman-'));
+  if (!isImageFile(filePath)) return { doc: openPdf(mupdf, filePath, password, { fromDisk: true }), warnings: [] };
+  const workDir = core.makeWorkDir('halaman');
   try {
     const result = await require('./pdf-optimize-engine').imagesToPdf({
       imagePaths: [filePath],
@@ -2076,7 +2076,7 @@ async function openSource(mupdf, { filePath, password = '', imagePageSize = 'a4'
     }
     return { doc, warnings: result.warnings || [] };
   } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
+    core.removeWorkDir(workDir);
   }
 }
 
@@ -2150,6 +2150,7 @@ async function mergePdfs({ items = [], addBookmarks = true, imagePageSize = 'a4'
           const added = appendDocument(base, src, { bookmarkTitle: title }).notes;
           found.tagsMixed ||= added.tagsMixed;
           mergeNotes(notes, added);
+          core.confirmRead(src);
         } else {
           const root = core.getCatalog(src);
           root.delete('Collection'); // tanpa ini hasil gabungan terbuka sebagai portofolio dan halamannya tersembunyi
@@ -2160,7 +2161,7 @@ async function mergePdfs({ items = [], addBookmarks = true, imagePageSize = 'a4'
         files.push({ fileName: name, filePath, firstPage, pageCount: pages.length });
         if (!base) [base, src] = [src, null];
       } catch (err) {
-        throw blameFile(err, filePath, { itemIndex: i });
+        throw blameFile(core.readTrouble(src) || err, filePath, { itemIndex: i });
       } finally {
         core.destroyQuietly(src);
       }
@@ -2195,7 +2196,7 @@ async function mergePdfs({ items = [], addBookmarks = true, imagePageSize = 'a4'
     onProgress?.({ current: items.length + 1, total: items.length + 1, stage: 'save', message: 'Selesai' });
     return { ok: true, ...saved, totalPages: base.countPages(), sourceCount: items.length, files };
   } catch (err) {
-    return toFailure(err, action);
+    return toFailure(core.readTrouble(base) || err, action);
   } finally {
     core.destroyQuietly(base);
   }
@@ -2212,24 +2213,29 @@ function mergeNotes(into, from) {
 // 12. PISAH
 // ============================================================================
 /**
- * Pembuat potongan. Setiap potongan dibangun dari salinan baru dokumen asal di memori. Biayanya sebanding
- * dengan jumlah halaman sumber, jadi dokumen panjang dipotong kasar dulu menjadi seksi, lalu potongan
- * diambil dari seksi itu; tanpa ini memisah 1.000 halaman satu per satu memakan waktu hampir satu menit.
+ * Pembuat potongan. Setiap potongan dibangun dari dokumen asal yang dibuka lagi dari disk; `stat` memastikan filenya
+ * masih yang sama. Biayanya sebanding dengan jumlah halaman sumber, jadi dokumen panjang dipotong kasar dulu menjadi
+ * seksi, lalu potongan diambil dari seksi itu; tanpa ini memisah 1.000 halaman satu per satu memakan waktu hampir satu menit.
  */
-function createPartBuilder(mupdf, filePath, password, total) {
-  const source = new mupdf.Buffer(fs.readFileSync(filePath));
+function createPartBuilder(mupdf, filePath, password, total, stat) {
+  const openWhole = () => core.openPdfSource(mupdf, core.diskSource(filePath, stat), password);
   const notes = newNotes();
   let section = null;
   let signed = false;
-  const cut = (buffer, pages, finish) => {
-    const doc = mupdf.Document.openDocument(buffer, 'application/pdf');
+  const openSection = () => {
+    const doc = mupdf.Document.openDocument(section.buffer, 'application/pdf');
+    if (doc.needsPassword() || password) doc.authenticatePassword(String(password));
+    return doc;
+  };
+  const cut = (open, pages, finish) => {
+    const doc = open();
     try {
-      if (doc.needsPassword() || password) doc.authenticatePassword(String(password));
-      core.healPageTree(doc);
       signed = flattenSignatures(doc) || signed;
       dropUsageRights(doc);
       mergeNotes(notes, restructurePages(doc, pages).notes);
       return finish(doc);
+    } catch (err) {
+      throw core.readTrouble(doc) || err;
     } finally {
       core.destroyQuietly(doc);
     }
@@ -2241,7 +2247,7 @@ function createPartBuilder(mupdf, filePath, password, total) {
     const size = Math.max(to - from, Math.ceil(Math.sqrt(total * (to - from))));
     if (size * 3 > total) return false;
     const end = Math.min(total, from + size);
-    const bytes = cut(source, range(from, end), (doc) => serializeVerified(mupdf, doc, password, { allowIncremental: false }).bytes);
+    const bytes = cut(openWhole, range(from, end), (doc) => serializeVerified(mupdf, doc, password, { allowIncremental: false }).bytes);
     section = { from, to: end, buffer: new mupdf.Buffer(bytes) };
     return true;
   };
@@ -2252,14 +2258,14 @@ function createPartBuilder(mupdf, filePath, password, total) {
         return serializeVerified(mupdf, doc, password, { allowIncremental: false }).bytes;
       };
       return useSection(Math.min(...pages), Math.max(...pages) + 1)
-        ? cut(section.buffer, pages.map((p) => p - section.from), finish)
-        : cut(source, pages, finish);
+        ? cut(openSection, pages.map((p) => p - section.from), finish)
+        : cut(openWhole, pages, finish);
     },
     warnings: () => [
       ...(signed ? ['Tanda tangan digital tidak berlaku lagi di hasil pemisahan; hanya gambarnya yang tersisa.'] : []),
       ...notesToWarnings(notes),
     ],
-    destroy: () => core.destroyQuietly(section?.buffer, source),
+    destroy: () => core.destroyQuietly(section?.buffer),
   };
 }
 
@@ -2367,7 +2373,8 @@ async function splitPdf(
   let parts = null;
   try {
     const mupdf = await core.getMuPDF();
-    source = openPdf(mupdf, filePath, password);
+    source = openPdf(mupdf, filePath, password, { fromDisk: true });
+    const { stat } = core.sourceOf(source);
     refuseDynamicForm(source, quoted(filePath));
     const total = source.countPages();
     const baseName = core.safeFileName(path.basename(filePath, path.extname(filePath)));
@@ -2376,6 +2383,7 @@ async function splitPdf(
     const limit = Math.trunc(core.finiteOr(maxBytes, 0));
     if (!groups && limit < 1) throw new PagesError('Tentukan ukuran maksimum setiap file.');
     const attachmentCount = readTree(core.getCatalog(source).get('Names', 'EmbeddedFiles'), 'Names').length;
+    core.confirmRead(source);
     core.destroyQuietly(source);
     source = null;
 
@@ -2403,7 +2411,7 @@ async function splitPdf(
       files.push({ ...entry, firstPage: pages[0] + 1, lastPage: pages[pages.length - 1] + 1 });
     };
 
-    parts = createPartBuilder(mupdf, filePath, password, total);
+    parts = createPartBuilder(mupdf, filePath, password, total, stat);
     const build = (pages) => parts.build(pages, { includeAttachments });
     const report = (done, all) => onProgress?.({ current: done, total: all, stage: 'split', message: `Membuat file ${files.length + 1}` });
     if (groups) {
@@ -2440,7 +2448,7 @@ async function splitPdf(
     return { ok: true, outputMode: 'zip', zipPath: target, zipSize: zipBytes.length, fileCount: files.length, files, ...extra };
   } catch (err) {
     written.forEach(deleteQuietly); // sebagian file yang tertinggal mudah disangka hasil lengkap
-    return toFailure(err, 'PDF gagal dipisah');
+    return toFailure(core.readTrouble(source) || err, 'PDF gagal dipisah');
   } finally {
     parts?.destroy();
     core.destroyQuietly(source);
@@ -2501,7 +2509,7 @@ async function organizePages({ filePath, password = '', operations = [], outputP
   try {
     if (!Array.isArray(operations) || !operations.length) throw new PagesError('Minimal 1 halaman harus dipertahankan sebelum menyimpan.');
     const mupdf = await core.getMuPDF();
-    doc = openPdf(mupdf, filePath, password);
+    doc = openPdf(mupdf, filePath, password, { fromDisk: true });
     refuseDynamicForm(doc, quoted(filePath));
     const total = doc.countPages();
     const plan = checkOperations(operations, total);
@@ -2545,13 +2553,14 @@ async function organizePages({ filePath, password = '', operations = [], outputP
           return index;
         });
         const adopted = adoptPages(doc, src, wanted, { label: quoted(group.filePath), pagesOnly: true });
+        core.confirmRead(src);
         warnings.push(...adopted.warnings);
         mergeNotes(notes, adopted.notes);
         group.items.forEach(({ item }, k) => {
           item.index = adopted.firstPage + k;
         });
       } catch (err) {
-        throw blameFile(err, group.filePath);
+        throw blameFile(core.readTrouble(src) || err, group.filePath);
       } finally {
         core.destroyQuietly(src);
       }
@@ -2597,7 +2606,7 @@ async function organizePages({ filePath, password = '', operations = [], outputP
     onProgress?.({ current: step + 2, total: step + 2, stage: 'save', message: 'Selesai' });
     return { ok: true, ...saved, pageCount: result.length };
   } catch (err) {
-    return toFailure(err, 'Susunan halaman gagal disimpan');
+    return toFailure(core.readTrouble(doc) || err, 'Susunan halaman gagal disimpan');
   } finally {
     core.destroyQuietly(doc);
   }
@@ -2629,7 +2638,7 @@ async function getPageThumbnails({ filePath, password = '', thumbMaxEdge = 220, 
   let doc = null;
   try {
     const mupdf = await core.getMuPDF();
-    doc = openPdf(mupdf, filePath, password);
+    doc = openPdf(mupdf, filePath, password, { fromDisk: true });
     const total = doc.countPages();
     const wanted = Array.isArray(pageIndexes) ? pageIndexes : range(0, total);
     const outside = wanted.find((i) => !Number.isInteger(i) || i < 0 || i >= total);
@@ -2642,6 +2651,7 @@ async function getPageThumbnails({ filePath, password = '', thumbMaxEdge = 220, 
       onProgress?.({ current: done + 1, total: wanted.length, stage: 'render', message: `Halaman ${index + 1}` });
       await breathe();
     }
+    core.confirmRead(doc);
     return { ok: true, filePath, fileName: path.basename(filePath), totalPages: total, pageCount: total, pages };
   } catch (err) {
     return toFailure(err, 'Gambar mini halaman gagal dibuat');
@@ -2676,7 +2686,8 @@ function renderThumbnail(mupdf, doc, index, edge, label) {
     const dataUrl = jpeg.length < png.length ? `data:image/jpeg;base64,${jpeg.toString('base64')}` : `data:image/png;base64,${png.toString('base64')}`;
     return { ...entry, width: Math.round(width), height: Math.round(height), rotation: rotationOf(pageObj), dataUrl };
   } catch (err) {
-    console.error('[pdf-pages-engine] gambar mini halaman', index + 1, err);
+    if (core.isOutOfMemory(err)) throw err; // Periksa Dokumen menghitung halaman yang gagal sebagai halaman rusak
+    core.reportError('pdf-pages-engine, gambar mini', err);
     return { ...entry, width: 595, height: 842, rotation: 0, dataUrl: null, error: `Halaman ${index + 1} rusak dan tidak bisa ditampilkan.` };
   } finally {
     core.destroyQuietly(pix, page);
@@ -3589,7 +3600,7 @@ function readAttachment({ spec, read, info }) {
     const sameContent = nil(checksum) || !checksum.isString() || crypto.createHash('md5').update(bytes).digest().equals(Buffer.from(checksum.asByteString()));
     return { bytes, intact: sameSize && sameContent };
   } catch (err) {
-    console.error('[pdf-pages-engine] lampiran', info.name, err);
+    core.reportError('pdf-pages-engine, lampiran', err, info);
     return null;
   }
 }
@@ -3597,8 +3608,9 @@ function readAttachment({ spec, read, info }) {
 /**
  * Simpan lampiran ke disk. Dengan `name`: satu lampiran ke `outputPath` (atau ke `outputDir`).
  * Tanpa `name`: semua lampiran (atau yang ada di `names`) ke `outputDir`.
+ * Bila ada yang bisa menjalankan program, tidak satu pun ditulis (RISKY_FILE) sampai dipanggil lagi dengan `confirmed`.
  */
-async function extractAttachment({ filePath, password = '', name = null, names = null, outputPath = null, outputDir = null } = {}, onProgress) {
+async function extractAttachment({ filePath, password = '', name = null, names = null, outputPath = null, outputDir = null, confirmed = false } = {}, onProgress) {
   let doc = null;
   const written = [];
   try {
@@ -3608,6 +3620,11 @@ async function extractAttachment({ filePath, password = '', name = null, names =
     if (!found.length) throw new PagesError('Dokumen ini tidak punya lampiran.', { code: 'ATTACHMENT_NOT_FOUND' });
     const single = name !== null && name !== undefined && name !== '';
     const wanted = single ? findAttachments(found, [String(name)]) : Array.isArray(names) && names.length ? findAttachments(found, names.map(String)) : found;
+    // Nama yang dirapikan bisa berakhir lain dari nama aslinya: "laporan.exe/" ditulis sebagai "laporan.exe".
+    const risky = wanted.map(({ info }) => (programType(info.fileName) ? info.fileName : safeAttachmentName(info.fileName)));
+    const warning = confirmed ? null : programWarning(risky) || programWarning([path.basename(outputPath || '')]);
+    if (warning) throw new PagesError(warning, { code: 'RISKY_FILE' });
+    const zoneMark = readMark(filePath);
     const targetDir = outputDir || (single ? path.dirname(filePath) : path.join(path.dirname(filePath), `${core.safeFileName(path.basename(filePath, path.extname(filePath)))}_lampiran`));
     const warnings = [];
     const files = [];
@@ -3617,6 +3634,7 @@ async function extractAttachment({ filePath, password = '', name = null, names =
       if (content) {
         if (!content.intact) warnings.push(`Isi "${info.fileName}" tidak cocok dengan catatan di dalam PDF; file itu mungkin rusak.`);
         const target = writeOutput(single ? outputPath : null, path.join(targetDir, safeAttachmentName(info.fileName)), content.bytes);
+        writeMark(target, zoneMark);
         if (!(single && outputPath)) written.push(target);
         files.push({ name: info.name, fileName: path.basename(target), outputPath: target, size: content.bytes.length });
       } else warnings.push(`Lampiran "${info.fileName}" rusak, jadi tidak bisa disimpan.`);

@@ -109,7 +109,9 @@ const ok = (r) => {
 
   await test('penandaan otomatis: susunan lengkap, rupa dan teks setiap halaman tetap sama', async () => {
     const outputPath = p('bertag.pdf');
-    const r = ok(await fixAccessibility({ filePath: richFile, outputPath, autoTag: true, title: 'Laporan Produksi', language: 'id-ID' }));
+    const early = [];
+    const r = ok(await fixAccessibility({ filePath: richFile, outputPath, autoTag: true, title: 'Laporan Produksi', language: 'id-ID' }, ({ saved }) => early.push([fs.existsSync(outputPath), Boolean(saved)])));
+    assert.ok(early.some(([written]) => written) && early.every(([written, saved]) => written === saved), 'sejak filenya tertulis tidak bisa dibatalkan lagi');
     assert.deepEqual(looks(outputPath), looks(richFile));
     const { names, tags, doc } = tagsIn(outputPath);
     for (const [name, n] of Object.entries({ H1: 1, H2: 1, L: 1, LI: 2, Table: 1, TR: 3, TH: 3, TD: 6, Figure: 1, Link: 1, Form: 1 })) assert.equal(names.filter((x) => x === name).length, n, name);

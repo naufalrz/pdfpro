@@ -726,6 +726,38 @@ async function runTests() {
     }
   });
 
+  await test('Pindaian yang diberi nomor halaman: isinya tetap dikenali, nomornya tidak ganda, dan sampul bergambar dibiarkan', async () => {
+    const id = path.join(path.dirname(require.resolve('../src/main/pdf-to-office-engine')), 'pdf-ocr-engine.js');
+    const saved = require.cache[id];
+    const full = 'q 595 0 0 842 0 0 cm /Im Do Q';
+    const numbered = makePdf('pindai bernomor.pdf', [
+      { image: photo, ops: [full, T(280, 40, 10, 'Halaman 7')] },
+      { image: photo, ops: [full, T(60, 700, 24, 'Profil Usaha')] },
+    ]);
+    const box = (text, x, y, w) => ({ text, confidence: 90, xNorm: x / 595, yNorm: 1 - (y + 9) / 842, wNorm: w / 595, hNorm: 11 / 842 });
+    const line = (...words) => ({ ...words[0], text: words.map((w) => w.text).join(' '), words });
+    const seen = [
+      [line(box('Kuitansi', 60, 700, 45), box('pembayaran', 110, 700, 60), box('sewa', 175, 700, 25)), line(box('Halaman', 281, 40, 38), box('7', 321, 40, 5))],
+      [line(box('Profil', 60, 704, 60), box('Usaha', 126, 704, 64)), line(box('LOGO', 400, 300, 40))],
+    ];
+    let page = 0;
+    require.cache[id] = { exports: { recognizePage: async () => ({ lines: seen[page++] }) }, loaded: true, id, filename: id };
+    try {
+      const { res, text, zip } = await word(numbered, { ocr: 'ind+eng' });
+      assert.match(text, /Kuitansi pembayaran sewa/);
+      assert.equal(text.split('Halaman 7').length, 2, text);
+      assert.ok(text.includes('Profil Usaha') && !text.includes('LOGO'), text);
+      assert.ok(res.warnings.some((w) => /^Teks halaman 1 berasal dari pengenalan gambar/.test(w)), res.warnings.join('|'));
+      assert.ok(Object.keys(zip.files).some((n) => /^word\/media\/./.test(n)), 'gambar sampulnya tetap ada');
+    } finally {
+      if (saved) require.cache[id] = saved;
+      else delete require.cache[id];
+    }
+    const { res } = await word(numbered);
+    assert.deepEqual(res.scannedPages, []);
+    assert.ok(res.warnings.some((w) => /^Halaman 1, 2 hampir seluruhnya gambar.*OCR/.test(w)), res.warnings.join('|'));
+  });
+
   await test('Rentang halaman, berkas rusak, dan pilihan salah memberi pesan Indonesia yang jelas', async () => {
     const { text, res } = await word(rich, { pageRange: '2' });
     assert.equal(res.pageCount, 1);

@@ -388,6 +388,40 @@ async function main() {
     assert.ok(fs.statSync(out).size < 120000, 'font harus dipangkas');
   });
 
+  await test('9b. File yang berubah selagi hasilnya disiapkan tidak ditimpa', async () => {
+    const f = makePdf('selagi.pdf', [{ ops: LONG }]);
+    const { size, mtimeMs } = fs.statSync(f);
+    const edits = [{ type: 'rect', pageIndex: 0, xNorm: 0.5, yNorm: 0.5, wNorm: 0.1, hNorm: 0.1 }];
+    for (const expected of [{ size: size + 1, mtimeMs }, { size, mtimeMs: mtimeMs - 5000 }]) {
+      const before = fs.readFileSync(f);
+      const res = await editor.applyCanvasEdits({ filePath: f, edits, outputPath: f, expected });
+      assert.deepEqual([res.ok, res.code], [false, 'FILE_CHANGED'], JSON.stringify(res));
+      assert.match(res.error, /^"selagi\.pdf" berubah selagi hasilnya disiapkan, jadi tidak ditimpa/);
+      assert.deepEqual(fs.readFileSync(f), before);
+    }
+    // Disimpan pihak lain tepat selagi file sementaranya ditulis.
+    const { writeFileSync } = fs;
+    const other = Buffer.concat([fs.readFileSync(f), Buffer.from('\n% disimpan pihak lain\n')]);
+    const names = fs.readdirSync(tmpDir);
+    fs.writeFileSync = (target, ...rest) => {
+      writeFileSync(target, ...rest);
+      if (typeof target === 'number') writeFileSync(f, other);
+    };
+    try {
+      const late = await editor.applyCanvasEdits({ filePath: f, edits, outputPath: f, expected: { size, mtimeMs } });
+      assert.deepEqual([late.ok, late.code], [false, 'FILE_CHANGED'], JSON.stringify(late));
+    } finally {
+      fs.writeFileSync = writeFileSync;
+    }
+    assert.deepEqual(fs.readFileSync(f), other);
+    assert.deepEqual(fs.readdirSync(tmpDir), names, 'file sementara tertinggal');
+    const now = fs.statSync(f);
+    const res = await editor.applyCanvasEdits({ filePath: f, edits, outputPath: f, expected: { size: now.size, mtimeMs: now.mtimeMs } });
+    assert.equal(res.ok, true, res.error);
+    const gone = path.join(tmpDir, 'belum ada.pdf');
+    assert.equal((await editor.applyCanvasEdits({ filePath: f, edits, outputPath: gone, expected: { size, mtimeMs } })).ok, true);
+  });
+
   await test('10. Pratinjau tanpa menulis file: kotak hasil benar, berulang, dan file asal tidak tersentuh', async () => {
     const f = makePdf('pratinjau.pdf', [{ ops: LONG }, { ops: 'BT /F1 12 Tf 60 700 Td (Dua) Tj ET' }]);
     const original = fs.readFileSync(f);

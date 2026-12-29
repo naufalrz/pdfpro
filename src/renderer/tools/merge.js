@@ -10,8 +10,30 @@
   const FILE_COLORS = 6;
   const A4 = { width: 595, height: 842 };
   const MAX_UNDO = 100;
+  const UNFINISHED = 2; // daftar yang lebih pendek disusun ulang dalam sekejap, jadi tidak perlu ditanyakan sebelum menutup
 
   const badRange = (item) => Boolean(item.range) && !parseRange(item.range, item.pageCount || 1);
+
+  /** Ditanyakan sebelum file hasil dibuat, karena tanda tangan tidak bisa dikembalikan ke file gabungan. false = kembali ke daftarnya. */
+  async function acceptSignatureLoss(items) {
+    const names = [...new Set(items.filter((i) => i.info?.hasSignatures).map((i) => i.fileName))];
+    return (
+      !names.length ||
+      dialog({
+        title: 'Ada file yang bertanda tangan digital',
+        width: 500,
+        body: [
+          el('ul.dlg-list', {}, names.map((name) => el('li', {}, name))),
+          el('p.dlg-text', {}, 'Di file gabungan, tanda tangannya tidak berlaku lagi dan hanya tersisa gambarnya. Ini termasuk e-Meterai, BSrE, dan tanda tangan elektronik lain yang sejenis.'),
+          el('p.dlg-text', {}, 'File aslinya tidak diubah. Bila tanda tangannya masih diperlukan, kirimkan file asli itu, bukan hasil gabungannya.'),
+        ],
+        actions: [
+          { label: 'Kembali', value: false },
+          { label: 'Tetap Gabungkan', value: true, primary: true },
+        ],
+      })
+    );
+  }
 
   /** Halaman yang diambil dari sebuah PDF, menurut urutan yang diketik ("5, 1-2"), sama seperti di mesin penggabung. */
   function pagesOf({ range, pageCount }) {
@@ -22,6 +44,18 @@
       for (let n = from; from <= to ? n <= to : n >= to; n += from <= to ? 1 : -1) out.add(n - 1);
     }
     return [...out];
+  }
+
+  /**
+   * Halaman yang akan digabungkan, berurutan. Selama tulisannya sama, PDF-nya juga akan sama: daftar yang sudah digabungkan,
+   * diubah, lalu diurungkan tetap terhitung sudah digabungkan.
+   */
+  function contentOf({ board, files }) {
+    const placed = new Set(board.order.map((b) => b.item));
+    // Nomor yang salah ketik dicatat apa adanya: menelusuri "1-99999999999" membuat aplikasinya macet dan tidak bisa ditutup.
+    const taken = (item) => (item.kind !== 'pdf' || !item.pageCount ? [null] : badRange(item) ? [item.range] : pagesOf(item));
+    const rest = files.items.filter((i) => !placed.has(i)).flatMap((item) => taken(item).map((page) => [item.id, page]));
+    return [...board.order.map((b) => [b.item.id, b.page]), ...rest].join(';');
   }
 
   // ---------------------------------------------------------------------------
@@ -75,6 +109,16 @@
       return this.sessions.get(item);
     }
 
+    /** Sesinya hilang bila mesin pembaca dimulai ulang; filenya dibuka lagi, lalu diulang sekali. */
+    async thumbsOf(item, request, again = true) {
+      const info = await this.session(item);
+      if (!info.ok) return info;
+      const res = await api.sessionThumbnails({ ...request, sessionId: info.sessionId });
+      if (!again || (res.code !== 'SESSION_LOST' && res.code !== 'ENGINE_STOPPED')) return res;
+      this.sessions.delete(item);
+      return this.thumbsOf(item, request, false);
+    }
+
     closeSessions() {
       this.turn++; // halaman yang sedang digambar dari sesi ini tidak jadi dipakai
       for (const opening of this.sessions.values()) opening.then((info) => info.ok && api.sessionClose({ sessionId: info.sessionId }));
@@ -85,14 +129,16 @@
     async boxesOf(item) {
       if (item.kind === 'office') return [{ ...this.box(item, null, A4), node: el('div.mg-doc', {}, icon('file', 26), el('span', {}, item.fileName)) }];
       if (item.kind === 'image') {
-        const node = el('img', { src: fileUrl(item.filePath), alt: '', draggable: false });
-        const seen = await node.decode().then(() => true, () => false); // TIFF tidak bisa digambar Chromium
-        const size = seen ? { width: node.naturalWidth, height: node.naturalHeight } : A4;
+        const small = await this.tool.files.preview(item); // hanya ada untuk WebP dan HEIC
+        const node = el('img', { src: small?.dataUrl || fileUrl(item.filePath), alt: '', draggable: false });
+        const seen = small?.ok !== false && (await node.decode().then(() => true, () => false)); // TIFF tidak bisa digambar Chromium
+        const size = seen ? { width: small?.width || node.naturalWidth, height: small?.height || node.naturalHeight } : A4;
         return [{ ...this.box(item, null, size), node: seen ? node : el('div.mg-doc', {}, icon('image', 26), el('span', {}, item.fileName)) }];
       }
       const info = await this.session(item);
       if (!info.ok) {
-        Object.assign(item, { state: 'error', error: info.error });
+        this.sessions.delete(item); // supaya Periksa Lagi benar-benar membukanya sekali lagi
+        Object.assign(item, { state: 'error', error: info.error, again: ['OUT_OF_MEMORY', 'PAGE_STUCK'].includes(info.code) });
         return null;
       }
       return pagesOf(item).map((page) => this.box(item, page, info.pages[page] || A4));
@@ -157,7 +203,6 @@
       });
       grid.cursor = grid.anchor = clamp(grid.selection.size ? Math.min(...grid.selection) : grid.cursor, 0, Math.max(0, order.length - 1));
       grid.rebuild();
-      this.tool.merged = false;
       this.tool.changed();
     }
 
@@ -221,6 +266,13 @@
       showToast(`${gone.size} halaman dikeluarkan. Urungkan dengan Ctrl+Z.`, 'info');
     }
 
+    /** Keluarkan satu file lewat catatan di atas halaman. Yang halamannya sudah tersusun bisa dikembalikan dengan Urungkan. */
+    discard(item) {
+      const order = this.order.filter((b) => b.item !== item);
+      if (order.length < this.order.length) this.arrange(order, { picked: [] });
+      this.tool.files.remove(item);
+    }
+
     async drop(paths, at) {
       const { files } = this.tool;
       const had = new Set(files.items);
@@ -251,13 +303,12 @@
       if (ready.length) return { ok: true, items: ready.map((pageIndex) => ({ pageIndex, node: order[pageIndex].node })) };
       const { item } = order[indexes[0]];
       const mine = indexes.filter((i) => order[i].item === item);
-      const info = await this.session(item);
-      const res = info.ok ? await api.sessionThumbnails({ sessionId: info.sessionId, pageIndexes: mine.map((i) => order[i].page), maxEdge }) : info;
+      const res = await this.thumbsOf(item, { pageIndexes: mine.map((i) => order[i].page), maxEdge });
       if (!res.ok) return { ok: true, items: mine.map((pageIndex) => ({ pageIndex, error: res.error })) };
-      return { ok: true, items: mine.map((pageIndex) => ({ ...res.items.find((t) => t.pageIndex === order[pageIndex].page), pageIndex })) };
+      return { ok: true, items: mine.map((pageIndex) => ({ ...(res.items.find((t) => t.pageIndex === order[pageIndex].page) || { error: true }), pageIndex })) };
     }
 
-    /** File yang belum bisa dipakai: di tampilan ini barisnya tidak terlihat, jadi dilayani di sini. */
+    /** File yang belum bisa dipakai, atau ditolak saat digabungkan: di tampilan ini barisnya tidak terlihat, jadi dilayani di sini. */
     renderNotes() {
       const { files } = this.tool;
       const reading = files.items.filter((i) => i.state === 'reading').length;
@@ -276,15 +327,16 @@
         });
       this.notes.replaceChildren(
         ...files.items
-          .filter((i) => i.state === 'locked' || i.state === 'error')
+          .filter((i) => i.state === 'locked' || i.state === 'error' || i.result)
           .map((item) =>
             el(
-              `div.mg-note.${item.state}`,
+              `div.mg-note.${item.state === 'locked' ? 'locked' : 'error'}`,
               {},
               icon(item.state === 'locked' ? 'lock' : 'warning', 15),
-              el('span', { title: item.filePath }, item.state === 'locked' ? `${item.fileName} dilindungi password.` : `${item.fileName}: ${item.error}`),
+              el('span', { title: item.filePath }, item.state === 'locked' ? `${item.fileName} dilindungi password.` : `${item.fileName}: ${item.result?.text || item.error}`),
               item.state === 'locked' && item.kind === 'pdf' ? el('button.btn.btn-sm', { type: 'button', onclick: () => unlock(item) }, 'Isi Password') : null,
-              el('button.btn.btn-sm', { type: 'button', onclick: () => files.remove(item) }, 'Keluarkan')
+              item.again ? el('button.btn.btn-sm', { type: 'button', onclick: () => files.recheck(item) }, 'Periksa Lagi') : null,
+              el('button.btn.btn-sm', { type: 'button', onclick: () => this.discard(item) }, 'Keluarkan')
             )
           ),
         ...(reading || this.loading ? [el('div.mg-note', {}, el('span.spinner'), el('span', {}, 'Menyiapkan halaman'))] : [])
@@ -311,6 +363,7 @@
         return false;
       }
       this.reset();
+      files.forget(); // selama tampilan ini terbuka, yang diurungkan susunan halamannya
       this.on = true;
       this.show();
       this.reconcile();
@@ -330,6 +383,7 @@
         item.range = pages.length === item.pageCount && pages.every((p, i) => p === i) ? '' : rangeText(pages);
       }
       files.items = [...order, ...files.items.filter((i) => !order.includes(i))];
+      files.forget(); // catatan daftar dari sebelum susunan halamannya diubah sudah tidak cocok
       this.reset();
       files.render();
       return true;
@@ -374,6 +428,8 @@
 
     stage(t) {
       t.board = new PageBoard(t);
+      let done = null; // isi yang terakhir digabungkan
+      Object.defineProperty(t, 'merged', { get: () => done !== null && done === contentOf(t), set: (on) => (done = on ? contentOf(t) : null) });
       t.arrangeBy = segments('Susun urutan', [['files', 'Per File'], ['pages', 'Per Halaman']], 'files', async (key) => {
         if ((key === 'pages') === t.board.on) return;
         if (!(key === 'pages' ? t.board.enter() : await t.board.leave())) t.arrangeBy.set(t.board.on ? 'pages' : 'files');
@@ -383,6 +439,7 @@
       return t.board.root;
     },
 
+    fileDetail: (t, item) => (item.info?.hasSignatures ? 'Bertanda tangan digital' : ''),
     fileExtra(t, item) {
       if (item.kind !== 'pdf' || !(item.pageCount > 1)) return null;
       const input = el('input.input.fl-range', {
@@ -395,7 +452,6 @@
         oninput: () => {
           item.range = input.value.trim();
           input.classList.toggle('bad', badRange(item));
-          t.merged = false;
           t.sync();
         },
       });
@@ -412,14 +468,13 @@
     },
 
     filesChanged(t) {
-      t.merged = false;
       if (t.board.on && !t.files.items.length) t.board.reset();
       t.board.reconcile();
     },
     shown: (t) => t.board.on && t.board.grid.layout(),
     hidden: (t) => t.board.closeSessions(),
-    undo: (t) => t.board.on && t.board.undo(),
-    redo: (t) => t.board.on && t.board.redo(),
+    undo: (t) => (t.board.on ? t.board : t.files).undo(),
+    redo: (t) => (t.board.on ? t.board : t.files).redo(),
     selectAll: (t) => t.board.on && t.board.grid.selectAll(),
 
     runLabel: 'Gabungkan',
@@ -444,10 +499,17 @@
       return `${files.items.length} file, ${pages} halaman${office ? `, ditambah ${office} dokumen Office` : ''}`;
     },
 
+    unfinished: (t) => (t.files.items.length >= UNFINISHED && !t.merged ? `${t.files.items.length} file belum digabungkan` : ''),
+
     async run(t) {
       const { items, pageOrder } = t.board.on ? t.board.payload() : { items: t.files.items };
+      if (!(await acceptSignatureLoss(items))) return null;
       const outputPath = await t.saveAs('', { name: 'gabungan.pdf', from: items[0].filePath });
       if (!outputPath) return null;
+      // Janji "file aslinya tidak diubah" berlaku juga bila pengguna memilih nama file itu: tanda tangannya tidak bisa dibuat ulang.
+      const original = items.find((i) => i.info?.hasSignatures && i.filePath.toLowerCase() === outputPath.toLowerCase());
+      if (original) return { ok: false, error: `"${original.fileName}" adalah file asli yang bertanda tangan digital, jadi tidak ditimpa. Simpan hasil gabungannya dengan nama lain.` };
+      for (const item of items) if (item.result) t.files.setResult(item, null);
       t.merged = true; // diubah selagi menggabung berarti daftar yang sekarang belum digabungkan
       let res = null;
       try {
@@ -460,6 +522,11 @@
         });
       } finally {
         if (!res?.ok) t.merged = false;
+      }
+      const refused = res.failed || (res.filePath && !res.ok ? [res] : []);
+      for (const item of items) {
+        const why = refused.find((f) => f.filePath === item.filePath);
+        if (why) t.files.reject(item, why);
       }
       return res;
     },
@@ -505,7 +572,9 @@
     }
     if (!choice) return;
     if (choice === 'new') {
+      const { merged } = t;
       t.files.clear();
+      if (merged) t.files.forget(); // yang sudah menjadi PDF tidak muncul lagi di daftar baru lewat Ctrl+Z
       t.dom.result.hidden = !unread;
     }
     await t.take(paths);

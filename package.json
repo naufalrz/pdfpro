@@ -8,9 +8,10 @@
     "url": "https://github.com/naufalrz/pdfpro.git"
   },
   "scripts": {
+    "postinstall": "install-electron",
     "start": "electron .",
     "test": "node tests/run.js",
-    "test:ui": "electron tests/ui/smoke.js && electron tests/ui/combine.js && electron tests/ui/safety.js && electron tests/ui/web-page.js",
+    "test:ui": "electron tests/ui/smoke.js && electron tests/ui/edit-save.js && electron tests/ui/combine.js && electron tests/ui/safety.js && electron tests/ui/web-page.js && electron tests/ui/windows.js && electron tests/ui/pictures.js && electron tests/ui/office.js && electron tests/ui/tools.js && electron tests/ui/logs.js && electron tests/ui/updater.js && electron tests/ui/appearance.js && electron tests/ui/batch.js && electron tests/ui/disk.js && electron tests/ui/closing.js && electron tests/ui/drafts.js && electron tests/ui/stuck.js && electron tests/ui/qr.js && electron tests/ui/collect.js && electron tests/ui/large.js && electron tests/ui/touch.js && electron tests/ui/screen-reader.js && electron tests/ui/split.js && electron tests/ui/split-reach.js && electron tests/ui/split-large.js && electron tests/ui/split-restore.js",
     "build:installer": "electron-builder --win nsis --publish never",
     "build:portable": "electron-builder --win portable --publish never",
     "build:all": "electron-builder --win nsis portable --publish never",
@@ -34,15 +35,25 @@
     "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.1",
-    "mammoth": "^1.13.1",
     "mupdf": "^1.28.6",
     "node-forge": "^1.4.5",
     "pptxgenjs": "^4.0.1",
-    "tesseract.js": "^7.0.0"
+    "tesseract.js": "^7.0.0",
+    "zxing-wasm": "3.1.9"
   },
   "devDependencies": {
-    "electron": "^35.0.0",
-    "electron-builder": "^26.18.0"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "mammoth": "^1.13.1"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "^0.12.5",
+      "uuid": "^11.1.1"
+    },
+    "pptxgenjs": {
+      "image-size": "^2.0.3"
+    }
   },
   "build": {
     "appId": "com.local.pdfstudiopro",
@@ -52,10 +63,27 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "electronLanguages": [
+      "id",
+      "en-US"
+    ],
     "files": [
       "src/**/*",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*.map",
+      "!node_modules/docx/dist/!(index.cjs)",
+      "!node_modules/exceljs/dist/**",
+      "!node_modules/mupdf/dist/*.br",
+      "!node_modules/node-forge/dist/**",
+      "!node_modules/pptxgenjs/dist/!(pptxgen.cjs.js)",
+      "!node_modules/tesseract.js/{dist,docs,scripts}/**",
+      "!node_modules/tesseract.js-core/*-lstm.*",
+      "!node_modules/tesseract.js-core/*.wasm.js",
+      "!node_modules/zlibjs/**",
+      "!node_modules/zxing-wasm/dist/{es,full,iife,miniprogram}/**",
+      "!node_modules/zxing-wasm/dist/cjs/{bindings,full,types}/**",
+      "!node_modules/@types/emscripten/**"
     ],
     "extraFiles": [
       {

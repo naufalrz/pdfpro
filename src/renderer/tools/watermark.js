@@ -1,4 +1,4 @@
-// Watermark, latar, header & footer, nomor halaman, dan pencabutan stempel buatan aplikasi ini.
+// Watermark, latar, header & footer, nomor halaman, kode QR, dan pencabutan stempel buatan aplikasi ini.
 (() => {
   'use strict';
   const S = window.pdfStudio;
@@ -33,6 +33,26 @@
     const outputPath = await t.saveAs(suffix);
     return outputPath ? t.job(fn, { ...t.source, ...build(t), outputPath }) : null;
   };
+  /** Tombol yang menyisipkan kode seperti {n} di tempat kursor sebuah kolom teks. */
+  function insertButton(t, input, label, face = {}) {
+    const insert = el(face.text ? 'button.btn.btn-sm' : 'button.tb', {
+      type: 'button',
+      title: 'Sisipkan nomor, tanggal, atau nama file',
+      'aria-label': label,
+      onclick: () =>
+        menu(insert, TOKENS.map(([code, name]) => ({
+          label: name,
+          shortcut: code.length < 12 ? code : '',
+          action: () => {
+            const at = input.selectionStart ?? input.value.length;
+            input.setRangeText(code, at, input.selectionEnd ?? at, 'end');
+            input.focus();
+            t.changed();
+          },
+        }))),
+    }, icon('plus', 14), face.text);
+    return insert;
+  }
   const changedPages = (t, res) => `Terpasang di ${res.pagesModified} halaman`;
 
   // ---------------------------------------------------------------------------
@@ -164,22 +184,7 @@
       const slots = {};
       const rows = SLOTS.map(([band, side, label]) => {
         const input = el('input.input', { type: 'text', spellcheck: false, 'aria-label': label, placeholder: label });
-        const insert = el('button.tb', {
-          type: 'button',
-          title: 'Sisipkan nomor, tanggal, atau nama file',
-          'aria-label': `Sisipkan kode di ${label.toLowerCase()}`,
-          onclick: () =>
-            menu(insert, TOKENS.map(([code, name]) => ({
-              label: name,
-              shortcut: code.length < 12 ? code : '',
-              action: () => {
-                const at = input.selectionStart ?? input.value.length;
-                input.setRangeText(code, at, input.selectionEnd ?? at, 'end');
-                input.focus();
-                t.changed();
-              },
-            }))),
-        }, icon('plus', 14));
+        const insert = insertButton(t, input, `Sisipkan kode di ${label.toLowerCase()}`);
         slots[`${band}-${side}`] = input;
         return el('div.tl-slot', {}, input, insert);
       });
@@ -239,9 +244,81 @@
   header.describe = changedPages;
 
   // ---------------------------------------------------------------------------
+  // Kode QR
+  // ---------------------------------------------------------------------------
+  const LEVELS = [['M', 'Sedang, untuk surat biasa'], ['L', 'Rendah, kotaknya lebih besar'], ['Q', 'Tinggi'], ['H', 'Paling tinggi, untuk lembar yang sering dilipat']];
+  /** Alamat tanpa https:// dibaca ponsel sebagai teks biasa. */
+  const BARE_ADDRESS = /^(www\.|[a-z0-9-]+(\.[a-z0-9-]+)*\.(id|com|net|org|info)(\/|$))\S*$/i;
+  const qr = {
+    label: 'Kode QR',
+    icon: 'qr',
+    runLabel: 'Tambah Kode QR',
+    options(t) {
+      const text = kit.text({ label: 'Alamat, teks, atau nomor dokumen', placeholder: 'https://', rows: 3 });
+      const bare = kit.hint('Awali alamatnya dengan https:// supaya ponsel langsung mengenalinya sebagai alamat.');
+      const caption = kit.text({ label: 'Tulisan di bawah kode', placeholder: 'Boleh dikosongkan' });
+      const isAuto = kit.check('Ukuran otomatis', true, 'Mengikuti panjang isinya, supaya mudah dipindai dari kertas.');
+      const size = kit.number({ label: 'Lebar kode', value: 25, min: 5, max: 500, unit: 'mm' });
+      const about = kit.hint('');
+      const position = kit.anchor({ value: 'bottom-right' });
+      const pages = kit.pages(t, { ends: true });
+      const level = kit.select({ label: 'Ketahanan terhadap noda', options: LEVELS });
+      const margin = kit.number({ label: 'Jarak dari tepi', value: 10, min: 0, max: 500, unit: 'mm' });
+      const offsetX = kit.number({ label: 'Geser ke kanan', value: 0, min: -2000, max: 2000, unit: 'mm' });
+      const offsetY = kit.number({ label: 'Geser ke bawah', value: 0, min: -2000, max: 2000, unit: 'mm' });
+      const replace = kit.check('Ganti kode QR lama dari aplikasi ini', true);
+      t.qr = { text, bare, caption, isAuto, size, about, position, pages, level, margin, offsetX, offsetY, replace };
+      return [
+        kit.section(null, text, bare, el('div.tl-chips', {}, insertButton(t, text.input, 'Sisipkan kode di isi kode QR', { text: 'Sisipkan' })), caption),
+        kit.section('Ukuran dan letak', isAuto, size, about, position),
+        kit.section(null, pages),
+        kit.more('Opsi lanjutan', level, margin, kit.pair(offsetX, offsetY), replace),
+        kit.hint('Kode QR hanya mengantar ke alamat atau teks. Kode ini tidak menggantikan tanda tangan digital.'),
+      ];
+    },
+    sync({ qr: q }) {
+      q.bare.hidden = !BARE_ADDRESS.test(q.text.value.trim());
+      q.size.hidden = q.isAuto.value;
+      if (!q.text.value.trim()) q.about.textContent = '';
+    },
+    problem: ({ qr: q }) => (q.text.value.trim() ? q.pages.problem() : 'Isi alamat atau teks untuk kode QR.'),
+    note: ({ qr: q }) => q.pages.describe(),
+  };
+  const readQr = ({ qr: q }) => ({
+    text: q.text.value,
+    caption: q.caption.value,
+    sizeMm: q.isAuto.value ? null : q.size.value,
+    level: q.level.value,
+    position: q.position.value,
+    margin: q.margin.value,
+    offsetX: q.offsetX.value,
+    offsetY: q.offsetY.value,
+    units: 'mm',
+    pageRange: q.pages.value,
+    replaceExisting: q.replace.value,
+  });
+  const drawQr = preview('applyQrCode', (t) => (qr.problem(t) ? null : readQr(t)));
+  /** Ukuran terkecil bergantung pada isinya, jadi baru diketahui setelah kodenya digambar. */
+  qr.preview = async (t, request) => {
+    const res = await drawQr(t, request);
+    if (res?.ok) {
+      const mm = (value) => `${value.toLocaleString('id-ID')} mm`;
+      t.qr.about.textContent = `${t.qr.isAuto.value ? `Lebarnya ${mm(res.qr.sizeMm)}, sudah termasuk tepi putih. ` : 'Lebar sudah termasuk tepi putih. '}Untuk isi ini paling kecil ${mm(res.qr.minMm)}.`;
+    } else if (res && !res.cancelled) t.qr.about.textContent = '';
+    return res;
+  };
+  qr.run = save('applyQrCode', '_qr', readQr);
+  /** Dokumen panjang hanya diperiksa contohnya, jadi jumlahnya disebut. */
+  qr.describe = (t, res) => {
+    const { checked, unreadable } = res.qr;
+    if (!checked || unreadable.length) return changedPages(t, res);
+    return `${changedPages(t, res)}, dan ${checked < res.pagesModified ? `${checked} di antaranya ` : ''}sudah dicoba dibaca kembali`;
+  };
+
+  // ---------------------------------------------------------------------------
   // Cabut stempel
   // ---------------------------------------------------------------------------
-  const KINDS = { watermark: 'Watermark', background: 'Latar', headerFooter: 'Header & footer', pageNumber: 'Nomor halaman', bates: 'Nomor Bates', signature: 'Tanda tangan gambar' };
+  const KINDS = { watermark: 'Watermark', background: 'Latar', headerFooter: 'Header & footer', pageNumber: 'Nomor halaman', bates: 'Nomor Bates', qrCode: 'Kode QR', signature: 'Tanda tangan gambar' };
   const remove = {
     label: 'Hapus Stempel',
     icon: 'trash',
@@ -284,5 +361,5 @@
   remove.run = save('removeStamps', '_tanpa stempel', readRemove);
   remove.describe = (t, res) => `${res.removedCount} stempel dihapus dari ${res.pagesModified} halaman`;
 
-  S.tool('watermark', { startTitle: 'Pilih PDF yang akan diberi cap atau nomor', modes: { watermark, header, background, remove } });
+  S.tool('watermark', { startTitle: 'Pilih PDF yang akan diberi cap atau nomor', modes: { watermark, header, qr, background, remove } });
 })();

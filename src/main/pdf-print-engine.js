@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const core = require('./pdf-core');
+const { inspectPage, judgeSheets, createSheetWriter, matchesSource } = require('./pdf-print-text');
 
 /** Ukuran kertas potret dalam titik (1/72 inci). */
 const PAPERS = {
@@ -25,6 +26,8 @@ const PAPERS = {
 const GRIDS = { 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4], 9: [3, 3], 16: [4, 4] }; // kolom × baris pada kertas potret
 const MAX_SHEET_PIXELS = 72e6;
 const MAX_PAGE_PIXELS = 150e6; // di atasnya MuPDF kehabisan memori
+const MAX_TEXT_BYTES = 400e6; // PDF lembar dimuat utuh oleh penampil PDF, lalu sekali lagi saat dicetak
+const EXAMPLES = 'misalnya warna tembus pandang atau huruf yang tidak disertakan di filenya';
 const ENLARGED = 2.2; // halaman sampai dua kali luas kertasnya (A3 di A4) masih digambar utuh
 
 /** Kertas otomatis: pakai ukuran baku terdekat (±6 mm) supaya printer mengenalinya. */
@@ -170,6 +173,12 @@ function pixelsOf(pix) {
   return { width: pix.getWidth(), height: pix.getHeight(), comps: pix.getNumberOfComponents(), stride: pix.getStride(), data: pix.getPixels() };
 }
 
+/** Keadaan layer ke-i ('ON' atau 'OFF') di layar (use 'View') atau di kertas (use 'Print'). */
+function layerState(doc, layer, i, use) {
+  const chosen = layer.get('Usage', use, `${use}State`);
+  return chosen.isName() ? chosen.asName() : doc.isLayerVisible(i) ? 'ON' : 'OFF';
+}
+
 /**
  * Adakah layer atau komentar yang di kertas berbeda dengan di layar, misalnya watermark yang hanya muncul saat dicetak?
  * MuPDF hanya menggambarnya dengan benar lewat pagePixmap(), yang selalu sehalaman penuh.
@@ -177,12 +186,8 @@ function pixelsOf(pix) {
 function differsOnPaper(doc, page) {
   const groups = core.getCatalog(doc).get('OCProperties', 'OCGs');
   for (let i = 0; groups.isArray() && i < groups.length; i++) {
-    const usage = groups.get(i).get('Usage');
-    const state = (use) => {
-      const s = usage.get(use, `${use}State`);
-      return s.isName() ? s.asName() : doc.isLayerVisible(i) ? 'ON' : 'OFF';
-    };
-    if (usage.isDictionary() && state('View') !== state('Print')) return true;
+    const layer = groups.get(i);
+    if (layerState(doc, layer, i, 'View') !== layerState(doc, layer, i, 'Print')) return true;
   }
   const PRINT_NOT_VIEW = 4 | 32;
   return [...page.getAnnotations(), ...page.getWidgets()].some((a) => (a.getFlags() & PRINT_NOT_VIEW) === PRINT_NOT_VIEW);
@@ -274,17 +279,20 @@ function drawFrame(sheet, cell, pxPerPt) {
   }
 }
 
-/** Pixmap lembar; `turn` memutar lembar 90° agar semua lembar satu pekerjaan berorientasi sama. */
+/** Ukuran lembar dan isinya; `turn` memutar lembar 90° agar semua lembar satu pekerjaan berorientasi sama. */
+function orientSheet(plan, paper, turn) {
+  const sheetW = plan.landscape ? paper.height : paper.width;
+  const sheetH = plan.landscape ? paper.width : paper.height;
+  if (!turn) return { sheetW, sheetH, cells: plan.cells };
+  // Putar 90° searah jarum jam: (x, y) → (H - y - h, x)
+  const box = (c) => ({ x: sheetH - c.y - c.h, y: c.x, w: c.h, h: c.w });
+  const cells = plan.cells.map((c) => ({ ...c, ...box(c), rotate: c.rotate + 90, clip: c.clip ? box(c.clip) : undefined }));
+  return { sheetW: sheetH, sheetH: sheetW, cells };
+}
+
+/** Pixmap lembar. */
 function renderSheet(mupdf, doc, plan, { paper, pxPerPt, colorSpace, markup, border, turn = false }) {
-  let sheetW = plan.landscape ? paper.height : paper.width;
-  let sheetH = plan.landscape ? paper.width : paper.height;
-  let cells = plan.cells;
-  if (turn) {
-    // Putar 90° searah jarum jam: (x, y) → (H - y - h, x)
-    const box = (c) => ({ x: sheetH - c.y - c.h, y: c.x, w: c.h, h: c.w });
-    cells = cells.map((c) => ({ ...c, ...box(c), rotate: c.rotate + 90, clip: c.clip ? box(c.clip) : undefined }));
-    [sheetW, sheetH] = [sheetH, sheetW];
-  }
+  const { sheetW, sheetH, cells } = orientSheet(plan, paper, turn);
   const width = Math.max(1, Math.round(sheetW * pxPerPt));
   const height = Math.max(1, Math.round(sheetH * pxPerPt));
   const pix = new mupdf.Pixmap(colorSpace, [0, 0, width, height], false);
@@ -301,17 +309,95 @@ function renderSheet(mupdf, doc, plan, { paper, pxPerPt, colorSpace, markup, bor
   }
 }
 
-function openSource(mupdf, { sessionId = null, filePath, password = '' }) {
+/** Nomor lembar untuk pesan: "2", "2 dan 5", atau "2, 5, 7, dan 12 lainnya". */
+function listSheets(numbers) {
+  const shown = numbers.slice(0, 6).map(String);
+  if (numbers.length > shown.length) shown.push(`${numbers.length - shown.length} lainnya`);
+  return shown.length < 3 ? shown.join(' dan ') : `${shown.slice(0, -1).join(', ')}, dan ${shown.at(-1)}`;
+}
+
+/**
+ * Tulis semua lembar ke satu PDF berisi huruf dan garis aslinya. Lembar yang tidak bisa dicetak dengan cara itu dipasang
+ * sebagai gambar. Mengembalikan { bytes, pictures: [{ sheet, reason }] }; tanpa `bytes` bila sebaiknya semuanya gambar.
+ */
+async function writeTextSheets(mupdf, doc, sheets, { common, dpi, landscapeJob, checkStop, onProgress }) {
+  const { paper, markup, border } = common;
+  const comments = markup !== 'document';
+  const groups = core.getCatalog(doc).get('OCProperties', 'OCGs');
+  const printed = new Set();
+  for (let i = 0; groups.isArray() && i < groups.length; i++) if (layerState(doc, groups.get(i), i, 'Print') !== 'OFF') printed.add(groups.get(i).asIndirect());
+  // Syarat gabungan (OCMD) dinilai lain oleh tiap penampil, jadi tidak dipercaya.
+  const isPrinted = (layer) => layer.get('Type').toString() === '/OCG' && printed.has(layer.asIndirect());
+
+  const reports = new Map();
+  for (const { pageIndex } of sheets.flatMap((s) => s.cells)) {
+    if (reports.has(pageIndex)) continue;
+    const page = doc.loadPage(pageIndex);
+    try {
+      reports.set(pageIndex, inspectPage(mupdf, doc, page, { comments, isPrinted }));
+    } finally {
+      core.destroyQuietly(page);
+    }
+    if (reports.size % 20 === 0) {
+      await new Promise(setImmediate);
+      checkStop();
+    }
+  }
+  const reasons = judgeSheets(sheets, reports, paper);
+  const pictures = () => reasons.flatMap((reason, i) => (reason ? [{ sheet: i + 1, reason }] : []));
+  // Bila kebanyakan lembarnya tetap gambar, cara biasa lebih hemat memori dan hasilnya seragam.
+  const pointless = () => pictures().length * 2 > sheets.length;
+  if (pointless()) return { pictures: pictures() };
+
+  const [width, height] = landscapeJob ? [paper.height, paper.width] : [paper.width, paper.height];
+  const writer = createSheetWriter(mupdf, doc, { width, height, comments, border });
+  try {
+    for (let i = 0; i < sheets.length; i++) {
+      checkStop();
+      const turn = sheets[i].landscape !== landscapeJob;
+      if (!reasons[i]) {
+        const { cells } = orientSheet(sheets[i], paper, turn);
+        writer.addSheet(cells);
+        if (!matchesSource(mupdf, doc, writer, cells, { height, comments })) {
+          writer.dropLast();
+          reasons[i] = 'different';
+          if (pointless()) return { pictures: pictures() };
+        }
+      }
+      if (reasons[i]) {
+        const pix = renderSheet(mupdf, doc, sheets[i], { ...common, pxPerPt: dpi / 72, turn });
+        try {
+          writer.addPicture(pix.asJPEG(94, false));
+        } finally {
+          core.destroyQuietly(pix);
+        }
+      }
+      onProgress?.({ current: i + 1, total: sheets.length, message: `Menyiapkan lembar ${i + 1} dari ${sheets.length}` });
+      await new Promise(setImmediate);
+    }
+    const bytes = writer.save({ flat: ![...reports.values()].some((r) => r.count > 0) });
+    return bytes.length > MAX_TEXT_BYTES ? { pictures: pictures() } : { bytes, pictures: pictures() };
+  } finally {
+    writer.destroy();
+  }
+}
+
+function openSource(mupdf, { sessionId = null, dirty = false, filePath, password = '' }) {
   if (sessionId) {
-    const session = require('./pdf-session-engine').getSessionDocument(sessionId);
-    if (session) return { doc: session.doc, pages: session.pages, release() {} };
-    if (!filePath) {
-      const err = new Error('Dokumen perlu dibuka ulang sebelum dicetak.');
+    const { getSessionDocument } = require('./pdf-session-engine');
+    const session = getSessionDocument(sessionId);
+    if (session) {
+      const { doc, pages } = session; // daftar halamannya diganti setiap kali susunannya berubah
+      return { doc, pages, release() {}, isStale: () => getSessionDocument(sessionId)?.pages !== pages };
+    }
+    // File di disk tidak memuat perubahan yang belum disimpan, jadi tidak boleh menggantikan sesinya diam-diam.
+    if (dirty || !filePath) {
+      const err = new Error('Dokumen perlu dibuka ulang karena mesin pembaca sempat berhenti. Tutup jendela cetak ini, lalu cetak lagi.');
       err.code = 'SESSION_LOST';
       throw err;
     }
   }
-  const doc = core.openAuthenticatedPdf(mupdf, filePath, password);
+  const doc = core.openAuthenticatedPdf(mupdf, filePath, password, { fromDisk: true });
   const pages = [];
   for (let i = 0; i < doc.countPages(); i++) {
     const page = doc.loadPage(i);
@@ -324,7 +410,9 @@ function openSource(mupdf, { sessionId = null, filePath, password = '' }) {
 
 /**
  * Pratinjau: { sheetIndex, maxEdge } → satu lembar RGBA + jumlah lembar.
- * Cetak: { outputDir, dpi } → file JPEG per lembar, siap dikirim print-service.
+ * Cetak: { outputDir, dpi } → file JPEG per lembar, siap dikirim print-service. Dengan quality 'text' hasilnya satu PDF
+ *        (`pdf`) berisi huruf aslinya; bila tidak bisa, tetap JPEG disertai alasannya di `warnings`.
+ *        Begitu file `stopFile` ada, penyiapannya berhenti di lembar berikutnya.
  * Opsi: pageMode, pageRange, currentPage, subset, reverse, paperSize, orientation, layout, perSheet,
  *       order, border, scaling, customScale, binding, bookletSide, marginPt, overlapPt, color, markup.
  */
@@ -332,6 +420,7 @@ async function renderPrintSheets(payload = {}, onProgress) {
   let source = null;
   try {
     const mupdf = await core.getMuPDF();
+    if (payload.sessionId) await require('./pdf-session-engine').readySession(payload.sessionId);
     source = openSource(mupdf, payload);
     const { doc, pages } = source;
     const indexes = selectPages(pages.length, payload);
@@ -350,6 +439,7 @@ async function renderPrintSheets(payload = {}, onProgress) {
       const maxEdge = core.clamp(core.finiteOr(payload.maxEdge, 700), 100, 2400);
       const pix = renderSheet(mupdf, doc, plan, { ...common, colorSpace: common.colorSpace, pxPerPt: maxEdge / Math.max(paper.width, paper.height) });
       try {
+        core.confirmRead(doc);
         const n = pix.getNumberOfComponents();
         const src = pix.getPixels();
         const stride = pix.getStride();
@@ -381,6 +471,12 @@ async function renderPrintSheets(payload = {}, onProgress) {
     }
 
     fs.mkdirSync(payload.outputDir, { recursive: true });
+    const checkStop = () => {
+      if (payload.stopFile && fs.existsSync(payload.stopFile)) throw new Error('Pencetakan dibatalkan.');
+      // Pembaca tetap bisa dipakai selagi lembarnya disiapkan; nomor halaman sesudah yang dihapus akan bergeser.
+      core.confirmRead(doc); // gambar yang tidak terbaca dilewati diam-diam; lembar seperti itu tidak boleh sampai ke kertas
+      if (source.isStale?.()) throw Object.assign(new Error('Belum ada yang dicetak karena halaman dokumennya diubah selagi lembarnya disiapkan. Silakan cetak lagi.'), { code: 'DOCUMENT_CHANGED' });
+    };
     const landscapeJob = sheets.filter((s) => s.landscape).length * 2 > sheets.length;
     let dpi = core.clamp(core.finiteOr(payload.dpi, 300), 72, 600);
     const warnings = [];
@@ -392,8 +488,28 @@ async function renderPrintSheets(payload = {}, onProgress) {
     };
     limit(paper.width * paper.height, 'kertasnya');
     if (common.markup === 'all') limit(largestWholePage(doc, sheets, paper) / 2, 'ukuran cetak halamannya');
+    const result = { ok: true, sheetCount: sheets.length, pageCount: indexes.length, landscape: landscapeJob, paper, dpi };
+    if (payload.quality === 'text') {
+      if (payload.layout === 'poster' || common.markup === 'formsOnly') {
+        warnings.push('Poster dan isian formulir saja selalu dicetak sebagai gambar.');
+      } else {
+        const { bytes, pictures } = await writeTextSheets(mupdf, doc, sheets, { common, dpi, landscapeJob, checkStop, onProgress });
+        checkStop();
+        if (bytes) {
+          const pdf = path.join(payload.outputDir, 'lembar.pdf');
+          fs.writeFileSync(pdf, bytes);
+          // Peringatan resolusi hanya berlaku bila ada lembar yang memang berupa gambar.
+          if (pictures.length) warnings.push(`Lembar ${listSheets(pictures.map((p) => p.sheet))} dicetak sebagai gambar karena isinya (${EXAMPLES}) belum bisa dikirim sebagai teks asli.`);
+          return { ...result, pdf, pictures, ...(pictures.length ? { warnings } : {}) };
+        }
+        warnings.push(`Dokumen ini dicetak sebagai gambar seperti biasa karena isinya (${EXAMPLES}) belum bisa dikirim sebagai teks asli.`);
+        result.pictures = pictures;
+      }
+    }
+
     const files = [];
     for (let i = 0; i < sheets.length; i++) {
+      checkStop();
       const pix = renderSheet(mupdf, doc, sheets[i], { ...common, pxPerPt: dpi / 72, turn: sheets[i].landscape !== landscapeJob });
       try {
         const file = path.join(payload.outputDir, `lembar-${String(i + 1).padStart(5, '0')}.jpg`);
@@ -405,7 +521,8 @@ async function renderPrintSheets(payload = {}, onProgress) {
       onProgress?.({ current: i + 1, total: sheets.length, message: `Menyiapkan lembar ${i + 1} dari ${sheets.length}` });
       await new Promise(setImmediate);
     }
-    const result = { ok: true, files, sheetCount: sheets.length, pageCount: indexes.length, landscape: landscapeJob, paper, dpi };
+    checkStop();
+    result.files = files;
     if (warnings.length) result.warnings = warnings;
     return result;
   } catch (err) {

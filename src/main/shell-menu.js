@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { reportError } = require('./error-report');
 
 const PACKAGE = 'PDFStudioPro.Menu';
 const PACKAGE_FAMILY = `${PACKAGE}_x77x46ryg8w4y`;
@@ -17,7 +18,8 @@ const PACKAGES_KEY = 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microso
 // Personalisasi > Menu konteks). Yang belum dinyalakan ada di dalam submenu "App extensions".
 const MENU_CHOICES = 'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ContextMenu';
 const FIRST_WINDOWS_11 = 22000;
-// Sama dengan daftar di build/menu/AppxManifest.xml dan build/installer.nsh.
+// Sama dengan daftar di build/menu/AppxManifest.xml dan build/installer.nsh. WebP dan HEIC tidak ada di paketnya, jadi hanya
+// dipasang installer di menu lama dan tidak pernah disembunyikan dari sini.
 const TYPES = ['pdf', 'doc', 'docx', 'rtf', 'odt', 'xls', 'xlsx', 'ods', 'ppt', 'pptx', 'odp', 'png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff'];
 
 const DECLINED = 41;
@@ -103,7 +105,7 @@ function createShellMenu({ folder, isPackaged, settings, build = Number(os.relea
     if (code === DECLINED) return { ...fail('Izin administrator tidak diberikan, jadi belum ada yang diubah.'), declined: true };
     if (code === NOT_TRUSTED) return fail('Windows tidak menerima sertifikat menu ini. Di komputer kantor, pengaturan admin bisa melarangnya.');
     if (code) {
-      console.error('[menu klik kanan]', detail);
+      reportError('menu klik kanan', detail);
       await run(disableScript()); // jangan sampai perintah di menu lama tetap tersembunyi padahal yang baru tidak jadi terpasang
       return fail('Windows menolak memasang perintah ini. Di komputer kantor, pengaturan admin bisa melarangnya.');
     }
@@ -114,7 +116,7 @@ function createShellMenu({ folder, isPackaged, settings, build = Number(os.relea
   async function disable() {
     const { code, detail } = await run(disableScript());
     if (code) {
-      console.error('[menu klik kanan]', detail);
+      reportError('menu klik kanan', detail);
       return fail('Perintah di menu utama tidak bisa dicopot. Coba lagi setelah komputer dinyalakan ulang.');
     }
     settings.set({ shellMenuFolder: null });

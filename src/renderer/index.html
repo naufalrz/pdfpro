@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
   <title>PDF Studio Pro</title>
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="ui.css" />
   <link rel="stylesheet" href="reader.css" />
   <link rel="stylesheet" href="tools.css" />
+  <link rel="stylesheet" href="adapt.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -100,6 +102,10 @@
           <svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M3 12h18"></path></svg>
           <span>Kenali Teks (OCR)</span>
         </button>
+        <button class="nav-item" data-view="tidy-scan" type="button">
+          <svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 3l1.900 5.100L19 10l-5.100 1.900L12 17l-1.900-5.100L5 10l5.100-1.900zM19 15v4M17 17h4M5 3v4M3 5h4"></path></svg>
+          <span>Rapikan Hasil Scan</span>
+        </button>
         <button class="nav-item" data-view="compress" type="button">
           <svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"></path></svg>
           <span>Kompres PDF</span>
@@ -147,6 +153,10 @@
         <button class="nav-item" data-view="search" type="button">
           <svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3"></path></svg>
           <span>Cari di Banyak File</span>
+        </button>
+        <button class="nav-item" data-view="collect" type="button">
+          <svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 4h18v16H3zM3 10h18M3 15h18M10 4v16"></path></svg>
+          <span>Kumpulkan Data ke Excel</span>
         </button>
 
         <div class="nav-section-label">Lainnya</div>
@@ -197,6 +207,7 @@
       <section class="view-panel" id="view-editor"></section>
       <section class="view-panel" id="view-convert"></section>
       <section class="view-panel" id="view-ocr"></section>
+      <section class="view-panel" id="view-tidy-scan"></section>
       <section class="view-panel" id="view-compress"></section>
       <section class="view-panel" id="view-compare"></section>
       <section class="view-panel" id="view-review"></section>
@@ -208,6 +219,7 @@
       <section class="view-panel" id="view-access"></section>
       <section class="view-panel" id="view-batch"></section>
       <section class="view-panel" id="view-search"></section>
+      <section class="view-panel" id="view-collect"></section>
     </main>
   </div>
 
@@ -216,20 +228,25 @@
   <script src="renderer.js"></script>
   <script src="ui.js"></script>
   <script src="history.js"></script>
+  <script src="touch.js"></script>
   <script src="doc-view.js"></script>
   <script src="page-grid.js"></script>
   <script src="reader.js"></script>
   <script src="reader-text.js"></script>
+  <script src="reader-access.js"></script>
   <script src="reader-extras.js"></script>
+  <script src="reader-codes.js"></script>
   <script src="reader-forms.js"></script>
   <script src="reader-annotate.js"></script>
   <script src="reader-panels.js"></script>
+  <script src="reader-split.js"></script>
   <script src="print-dialog.js"></script>
   <script src="text-editor.js"></script>
   <script src="edit-objects.js"></script>
   <script src="box-layer.js"></script>
   <script src="page-marks.js"></script>
   <script src="file-list.js"></script>
+  <script src="drafts.js"></script>
   <script src="tool-kit.js"></script>
   <script src="signatures.js"></script>
   <script src="tools/organize.js"></script>
@@ -251,12 +268,15 @@
   <script src="tools/create.js"></script>
   <script src="tools/convert.js"></script>
   <script src="tools/ocr.js"></script>
+  <script src="tools/tidy-scan.js"></script>
   <script src="tools/compare.js"></script>
   <script src="tools/production.js"></script>
   <script src="tools/access.js"></script>
   <script src="tools/review.js"></script>
   <script src="tools/batch.js"></script>
   <script src="tools/search.js"></script>
+  <script src="tools/collect.js"></script>
+  <script src="pins.js"></script>
   <script src="home.js"></script>
   <script src="app-dialogs.js"></script>
   <script src="shell.js"></script>

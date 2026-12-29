@@ -8,7 +8,7 @@
   const R = S.reader;
   const api = window.pdfApi;
   const { switchView, showToast } = S;
-  const { el, iconButton } = S.ui;
+  const { el, icon, iconButton, say, progressTrack } = S.ui;
   const $ = (id) => document.getElementById(id);
   const tools = S.tools;
   const activeView = () => document.querySelector('.view-panel.active').id.slice('view-'.length);
@@ -32,10 +32,36 @@
       switchView(view);
       return;
     }
+    // Alat yang masih mengerjakan file lain tidak akan memakai dokumen ini, jadi menyimpannya dulu tidak ada gunanya.
+    const { tool: kit } = tool;
+    if (kit.kind === 'single' && kit.busy && kit.filePath?.toLowerCase() !== R.current().filePath.toLowerCase()) {
+      switchView(view);
+      kit.refuseWhileBusy();
+      return;
+    }
     const file = await R.withSavedFile();
     if (!file) return;
     switchView(view);
     await tool.load(file, options);
+  };
+
+  /**
+   * Pengguna memilih tampilan di bilah kiri, beranda, atau menu. Alat satu file yang masih kosong langsung memakai dokumen
+   * yang sedang dibaca. Yang masih memegang file lain dibiarkan, hanya ditawari; alat untuk banyak file tidak diisi apa pun.
+   */
+  S.chooseTool = async (view) => {
+    const tool = tools[view]?.tool;
+    const tab = R.current();
+    if (!tab || tool?.kind !== 'single' || S.viewAlias[view]) return switchView(view);
+    const same = tool.filePath?.toLowerCase() === tab.filePath.toLowerCase();
+    if (same) await R.settle(tab);
+    // File yang sama tetap dibuka lagi bila kata sandinya sudah diketahui pembaca, atau bila perubahannya di pembaca belum
+    // disimpan: tanpa pertanyaan dari S.openTool, alatnya memakai isi yang lama. Alat yang sedang bekerja atau punya pekerjaan
+    // sendiri tetap memakai isi yang sudah dipegangnya, jadi di sana tidak ada yang perlu ditanyakan.
+    const behind = tab.info.dirty && !tool.busy && !tool.dirty;
+    if (['empty', 'failed'].includes(tool.state) || (same && (tool.state === 'locked' || behind))) return S.openTool(view);
+    switchView(view);
+    return same ? undefined : tool.offer(tab);
   };
 
   // ---------------------------------------------------------------------------
@@ -49,12 +75,14 @@
   }
 
   const reading = () => isOpen('reader') && R.current();
-  /** Tampilan halaman yang sedang dilihat, di pembaca maupun di alat. */
-  const pageView = () => (isOpen('reader') ? R.current()?.view : activeTool()?.viewer());
+  /** Tampilan halaman yang sedang dilihat, di pembaca (juga di sisi sampingnya) maupun di alat. */
+  const pageView = () => (isOpen('reader') ? R.looking()?.view : activeTool()?.viewer());
   const onView = (fn) => () => {
     const view = pageView();
     if (view) fn(view);
   };
+  /** Perintah untuk halaman yang sedang dilihat, tetapi hanya bisa di sisi utama. Dari sisi samping dijelaskan, supaya tidak diam-diam dikerjakan di dokumen sebelahnya. */
+  const onMain = (fn, why) => () => reading() && (R.looking() === R.current() ? fn() : R.tellReadOnly(why));
   /** Urungkan/ulangi/pilih semua: teks yang sedang diketik didahulukan. */
   const edit = (command, inReader) => () => {
     const typing = document.activeElement?.textEditor;
@@ -64,6 +92,8 @@
     else if (reading()) inReader();
     else activeTool()?.[command]();
   };
+
+  const ONLY_MAIN_QR = 'Kode QR hanya bisa dibaca di sisi yang dikerjakan. Untuk dokumen ini';
 
   const COMMANDS = {
     'open-pdf': () => (isOpen('editor') ? tools.editor.tool.pick() : R.pickAndOpen()),
@@ -92,12 +122,13 @@
       switchView('reader');
       R.openFind();
     },
+    'find-next': (delta) => reading() && R.findNext(delta),
     'find-replace': () => (isOpen('editor') ? tools.editor.find() : S.openTool('editor', { find: '' })),
     'find-files': () => S.searchFiles(),
-    'add-bookmark': () => reading() && R.addBookmark(),
+    'add-bookmark': onMain(() => R.addBookmark()),
     'send-to-editor': () => S.openTool('editor'),
     'send-to-sign': () => S.openTool('sign'),
-    'switch-view': (view) => switchView(view),
+    'switch-view': (view) => S.chooseTool(view),
     'zoom-in': onView((v) => v.zoomStep(1)),
     'zoom-out': onView((v) => v.zoomStep(-1)),
     'zoom-reset': onView((v) => v.setZoom(1)),
@@ -111,8 +142,13 @@
     'goto-page': () => reading() && R.focusPageInput(),
     'rotate-cw': () => reading() && R.rotateView(90),
     'rotate-ccw': () => reading() && R.rotateView(-90),
+    // Sisi samping bisa ditutup atau diganti juga selama dokumen di sisi utama belum terbuka.
+    'split-view': () => isOpen('reader') && R.toggleSplit(),
+    'split-other': () => isOpen('reader') && R.chooseSide(),
     'toggle-side-panel': () => reading() && R.togglePanel(),
     'read-aloud': () => reading() && R.readAloud(),
+    'read-qr': onMain(() => R.readCodes(), ONLY_MAIN_QR),
+    'read-qr-area': onMain(() => R.setTool('qr'), ONLY_MAIN_QR),
     presentation: () => reading() && R.present(),
     'toggle-night-page': () => R.toggleNight(),
     'toggle-theme': () => $('btn-theme-toggle').click(),
@@ -134,6 +170,7 @@
     const command = ctrl && !e.altKey && !R.isTyping() && EDIT_KEYS[e.key.toLowerCase()];
     if (command) S.run(command === 'undo' && e.shiftKey ? 'redo' : command);
     else if (e.key === 'F12') S.run('save-pdf-as');
+    else if (e.key === 'F3' && !ctrl && !e.altKey) S.run('find-next', e.shiftKey ? -1 : 1);
     else if (ctrl && e.key === '/') S.run('show-shortcuts');
     else if (ctrl && e.code === 'NumpadAdd') S.run('zoom-in');
     else if (ctrl && e.code === 'NumpadSubtract') S.run('zoom-out');
@@ -146,34 +183,40 @@
   // Pekerjaan yang sedang berjalan
   // ---------------------------------------------------------------------------
   const jobs = new Map();
-  const jobBox = el('div.jobs', { role: 'status' });
+  const jobBox = el('div.jobs');
   document.body.append(jobBox);
   api.onEngineJob((event) => {
     const job = jobs.get(event.jobId);
     if (event.type === 'start' && event.label) {
       const text = el('span.job-text');
-      const fill = el('div.progress-fill');
+      const track = progressTrack(event.label);
       const node = el(
         'div.job',
         {},
         el('span.spinner'),
-        el('div.job-main', {}, el('strong', {}, event.label), text, el('div.progress-track', { hidden: true }, fill)),
-        iconButton('close', 'Batalkan', (e) => {
+        el('div.job-main', {}, el('strong', {}, event.label), text, track),
+        iconButton('close', `Batalkan ${event.label}`, (e) => {
           e.currentTarget.disabled = true;
           text.textContent = 'Membatalkan';
+          say('Membatalkan.');
           api.cancelJob(event.jobId);
         })
       );
       // Pekerjaan kilat tidak perlu memunculkan bilah, begitu juga yang progresnya sudah tampil di alatnya.
       const owner = S.jobOwner(event.jobId);
-      const job = { node, text, fill, owner, timer: setTimeout(() => jobBox.append(node), 600) };
+      const show = () => {
+        jobBox.append(node);
+        // Pembaca layar cukup diberi tahu sekali; angkanya bisa dilihat di bilah kemajuannya.
+        if (!node.hidden) say(`${event.label}, sedang berjalan.`);
+      };
+      const job = { node, text, track, owner, timer: setTimeout(show, 600) };
       node.hidden = owner === activeView();
       jobs.set(event.jobId, job);
     } else if (job && event.type === 'progress') {
       const known = event.total > 0 && event.current >= 0;
       job.text.textContent = event.message || (known ? `${event.current} dari ${event.total}` : '');
-      job.fill.parentElement.hidden = !known;
-      if (known) job.fill.style.width = `${Math.min(100, (event.current / event.total) * 100)}%`;
+      job.track.show(known ? event.current / event.total : null);
+      job.node.querySelector('button').hidden = Boolean(event.saved); // hasilnya sudah tertulis, tidak ada lagi yang bisa dibatalkan
     } else if (job && event.type === 'end') {
       clearTimeout(job.timer);
       job.node.remove();
@@ -186,11 +229,53 @@
   });
 
   // ---------------------------------------------------------------------------
+  // Pembaca yang lama tidak menjawab: pengguna yang memutuskan, tidak pernah dimulai ulang sendiri (reader-watch.js)
+  // ---------------------------------------------------------------------------
+  const stuckText = el('span');
+  const stuckTitle = el('strong');
+  const choose = (label, act) =>
+    el('button.btn.btn-sm', {
+      type: 'button',
+      onclick() {
+        stuckNote.remove();
+        act();
+      },
+    }, label);
+  const stuckNote = el(
+    'div.job.job-stuck',
+    {},
+    icon('warning', 18),
+    el(
+      'div.job-main',
+      {},
+      stuckTitle,
+      stuckText,
+      el('span', {}, 'Dokumen lain ikut menunggu. Bila dimulai ulang, semua tab kembali beserta perubahan yang belum disimpan.'),
+      el('div.job-actions', {}, choose('Tunggu', () => api.keepWaiting()), choose('Mulai Ulang Pembaca', () => api.restartReader()))
+    )
+  );
+  api.onReaderStuck((info) => {
+    if (!info) {
+      stuckNote.remove();
+      return;
+    }
+    const page = info.page !== null;
+    stuckTitle.textContent = `${page ? 'Halaman' : 'Dokumen'} ini lama sekali diproses`;
+    stuckText.textContent = [page && `Halaman ${info.page + 1}`, info.fileName].filter(Boolean).join(', ');
+    if (!stuckNote.isConnected) jobBox.append(stuckNote);
+  });
+
+  // ---------------------------------------------------------------------------
   // Perubahan belum disimpan & keluar aplikasi
   // ---------------------------------------------------------------------------
   const dirtyTabs = () => R.tabs.filter((t) => t.state === 'open' && t.info.dirty);
   const dirtyTools = () => Object.values(tools).filter((tool) => tool.isDirty());
-  S.reportUnsaved = () => api.setUnsavedDocuments([...dirtyTabs().map((t) => t.fileName), ...dirtyTools().map(({ tool }) => `${tool.doc?.fileName || 'Dokumen'} (${tool.name})`)]);
+  const nameOf = ({ tool }) => `${tool.unfinished || tool.doc?.fileName || 'Dokumen'} (${tool.name})`;
+  /** Yang belum disimpan, dan yang di antaranya hilang bila tampilannya berhenti sekarang. Perubahan di pembaca dicatat mesinnya sendiri. */
+  S.reportUnsaved = () => {
+    const waiting = dirtyTools();
+    api.setUnsavedDocuments([...dirtyTabs().map((t) => t.fileName), ...waiting.map(nameOf)], waiting.filter(({ tool }) => !S.drafts.covers(tool)).map(nameOf));
+  };
   /** Simpan semua yang belum tersimpan. Berhenti di yang pertama gagal atau dibatalkan, dan menampilkannya. */
   async function saveEverything() {
     for (const tab of dirtyTabs()) {
@@ -200,7 +285,7 @@
     }
     for (const { tool, isDirty, run } of dirtyTools()) {
       switchView(tool.view);
-      await run();
+      await run({ closing: true });
       if (isDirty()) return false;
     }
     return true;
@@ -214,12 +299,16 @@
       R.saveReading();
     } catch (err) {
       console.error(err);
+      S.logError(err);
     }
     S.reportUnsaved();
     api.beforeCloseStep({ done: true });
   });
   api.onSaveAllAndClose(async () => {
-    const done = await saveEverything().catch(() => false);
+    const done = await saveEverything().catch((err) => {
+      S.logError(err);
+      return false;
+    });
     if (done) api.closeNow();
     else api.closeCancelled();
   });

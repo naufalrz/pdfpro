@@ -132,14 +132,17 @@
   // Preferensi (Ctrl+K)
   // ---------------------------------------------------------------------------
   S.showSettings = async () => {
-    const [settings, updater] = await Promise.all([api.getSettings(), api.updaterGetState()]);
+    const [settings, updater, scales] = await Promise.all([api.getSettings(), api.updaterGetState(), api.getUiScales()]);
     const author = el('input.input', { type: 'text', value: R.author, autocomplete: 'off', spellcheck: false });
-    const theme = segments('Tema', [['light', 'Terang'], ['dark', 'Gelap']], document.documentElement.dataset.theme, (value) => value !== document.documentElement.dataset.theme && $('btn-theme-toggle').click());
-    const zoom = select([['width', 'Selebar jendela'], ['page', 'Satu halaman penuh'], ['custom', 'Ukuran sebenarnya']], R.prefs.zoomMode);
+    const oldTheme = settings.theme || 'system';
+    const theme = segments('Tema', [['light', 'Terang'], ['dark', 'Gelap'], ['system', 'Ikuti Windows']], oldTheme, (value) => api.setSettings({ theme: value }));
+    // Ukuran dan tema langsung diterapkan supaya bisa dinilai; Batal mengembalikannya.
+    const scale = select(scales.choices.map((n) => [n, S.kit.percent(n * 100)]), scales.now, (value) => api.setSettings({ uiScale: Number(value) }));
+    const zoom = select([['width', 'Muat lebar'], ['page', 'Muat satu halaman'], ['custom', 'Ukuran sebenarnya']], R.prefs.zoomMode);
     const reopen = checkbox('Siapkan lagi dokumen yang terakhir terbuka', settings.reopenTabs !== false);
     const fields = checkbox('Sorot kolom formulir yang bisa diisi', R.prefs.highlightFields);
     const updates = checkbox('Periksa pembaruan saat aplikasi dibuka', updater.config?.autoCheckOnStartup !== false);
-    await dialog({
+    const kept = await dialog({
       title: 'Preferensi',
       width: 460,
       body: el(
@@ -147,6 +150,7 @@
         {},
         field('Nama Anda di komentar', author, 'Tertulis di setiap komentar yang Anda buat, dan ikut terbaca siapa pun yang menerima filenya.'),
         field('Tampilan awal dokumen', zoom),
+        field('Ukuran tampilan', scale, scales.choices.at(-1) < 1.5 ? `Paling besar ${S.kit.percent(scales.choices.at(-1) * 100)} supaya semua tombol tetap muat di layar ini.` : 'Memperbesar tulisan dan tombol. Halaman PDF tetap memakai perbesarannya sendiri.'),
         field('Tema', theme),
         reopen,
         fields,
@@ -168,16 +172,18 @@
         },
       ],
     });
+    if (!kept && Number(scale.value) !== scales.now) api.setSettings({ uiScale: settings.uiScale });
+    if (!kept && theme.value !== oldTheme) api.setSettings({ theme: oldTheme });
   };
 
   // ---------------------------------------------------------------------------
   // Pintasan keyboard (F1)
   // ---------------------------------------------------------------------------
   const SHORTCUTS = [
-    ['Dokumen', [['Buka PDF', 'Ctrl+O'], ['Buat PDF dari file', 'Ctrl+Shift+N'], ['Simpan', 'Ctrl+S'], ['Simpan Sebagai', 'Ctrl+Shift+S / F12'], ['Cetak', 'Ctrl+P'], ['Properti dokumen', 'Ctrl+D'], ['Tutup tab', 'Ctrl+W'], ['Pindah tab', 'Ctrl+Tab']]],
-    ['Mencari & mengedit', [['Cari teks', 'Ctrl+F'], ['Hasil berikutnya / sebelumnya', 'F3 / Shift+F3'], ['Cari & ganti', 'Ctrl+H'], ['Cari di banyak file', 'Ctrl+Shift+F'], ['Urungkan / Ulangi', 'Ctrl+Z / Ctrl+Y'], ['Edit teks & gambar', 'Ctrl+E'], ['Tambah ke daftar isi', 'Ctrl+B'], ['Hapus komentar atau objek terpilih', 'Delete'], ['Kolom formulir berikutnya / sebelumnya', 'Tab / Shift+Tab'], ['Centang atau pilih jawaban formulir', 'Spasi / ↑ ↓']]],
+    ['Dokumen', [['Buka PDF', 'Ctrl+O'], ['Buat PDF dari file', 'Ctrl+Shift+N'], ['Simpan', 'Ctrl+S'], ['Simpan Sebagai', 'Ctrl+Shift+S / F12'], ['Cetak', 'Ctrl+P'], ['Properti dokumen', 'Ctrl+D'], ['Tutup tab', 'Ctrl+W'], ['Pindah tab', 'Ctrl+Tab'], ['Preferensi', 'Ctrl+K']]],
+    ['Mencari & mengedit', [['Cari teks', 'Ctrl+F'], ['Hasil berikutnya / sebelumnya', 'F3 / Shift+F3'], ['Cari & ganti', 'Ctrl+H'], ['Cari di banyak file', 'Ctrl+Shift+F'], ['Urungkan / Ulangi', 'Ctrl+Z / Ctrl+Y'], ['Pilih semua', 'Ctrl+A'], ['Edit teks & gambar', 'Ctrl+E'], ['Tambah ke daftar isi', 'Ctrl+B'], ['Hapus komentar atau objek terpilih', 'Delete'], ['Kolom formulir berikutnya / sebelumnya', 'Tab / Shift+Tab'], ['Centang atau pilih jawaban formulir', 'Spasi / ↑ ↓']]],
     ['Berpindah halaman', [['Layar berikutnya / sebelumnya', 'PgDn / PgUp'], ['Halaman berikutnya / sebelumnya', '→ / ←'], ['Halaman pertama / terakhir', 'Home / End'], ['Ke halaman tertentu', 'Ctrl+G'], ['Kembali / maju ke posisi sebelumnya', 'Alt+← / Alt+→']]],
-    ['Tampilan', [['Perbesar / Perkecil', 'Ctrl++ / Ctrl+-'], ['Zoom dengan mouse', 'Ctrl+gulir'], ['Satu halaman penuh', 'Ctrl+0'], ['Ukuran sebenarnya', 'Ctrl+1'], ['Selebar jendela', 'Ctrl+2'], ['Geser halaman', 'Tahan Spasi'], ['Putar tampilan', 'Ctrl+Shift++ / Ctrl+Shift+-'], ['Panel samping', 'F4'], ['Presentasi', 'F5'], ['Layar penuh', 'F11'], ['Tema terang / gelap', 'Ctrl+Shift+D']]],
+    ['Tampilan', [['Perbesar / Perkecil', 'Ctrl++ / Ctrl+-'], ['Zoom dengan mouse', 'Ctrl+gulir'], ['Muat satu halaman', 'Ctrl+0'], ['Ukuran sebenarnya', 'Ctrl+1'], ['Muat lebar', 'Ctrl+2'], ['Geser halaman', 'Tahan Spasi'], ['Putar tampilan', 'Ctrl+Shift++ / Ctrl+Shift+-'], ['Panel samping', 'F4'], ['Belah tampilan / kembali satu', 'Ctrl+\\'], ['Pindah antara dua sisi', 'F6'], ['Presentasi', 'F5'], ['Layar penuh', 'F11'], ['Tema terang / gelap', 'Ctrl+Shift+D'], ['Bacakan teks', 'Ctrl+Shift+V'], ['Menu untuk menyematkan alat', 'Shift+F10']]],
   ];
   S.showShortcuts = () =>
     dialog({
@@ -286,11 +292,33 @@
   let renderDialog = null;
 
   const progressText = (st) => `${st.percent || 0}%${st.total ? ` (${formatBytes(st.transferred || 0)} dari ${formatBytes(st.total)})` : ''}`;
-  const download = () => api.updaterDownload();
-  const install = async (filePath = null) => {
-    const res = await api.updaterInstall(filePath);
-    if (!res.ok) showToast(res.error || 'Pembaruan gagal dipasang.', 'error');
+  /** Bilah di atas hilang begitu unduhan gagal, jadi alasannya harus tampil di tempat lain bila dialognya tidak terbuka. */
+  const download = async () => {
+    const res = await api.updaterDownload();
+    if (!res.ok && !renderDialog) showToast(res.error, 'error');
   };
+  const install = async (filePath = null, acceptUnsigned = false) => {
+    const res = await api.updaterInstall(filePath, acceptUnsigned);
+    if (res.unsigned) {
+      if (await confirmUnsigned(filePath)) install(filePath, true);
+    } else if (!res.ok) showToast(res.error || 'Pembaruan gagal dipasang.', 'error');
+  };
+  /** Batal menjadi tombol utama: menekan Enter begitu saja tidak boleh menjalankan file yang tidak jelas asalnya. */
+  const confirmUnsigned = (filePath) =>
+    dialog({
+      title: 'Installer ini tidak bertanda tangan',
+      width: 460,
+      body: el(
+        'div.stack',
+        {},
+        el('p.dlg-text', {}, `PDF Studio Pro tidak bisa memastikan bahwa "${baseName(filePath)}" dibuat oleh pembuat aplikasi ini. File seperti ini bisa saja sudah diubah orang lain dan membahayakan komputer Anda.`),
+        el('p.dlg-text', {}, 'Bila Anda mendapatkannya dari sumber resmi, salin juga file .sig di sampingnya ke folder yang sama, lalu pilih installer-nya lagi.')
+      ),
+      actions: [
+        { label: 'Batal', value: false, primary: true },
+        { label: 'Tetap Pasang', value: true, danger: true },
+      ],
+    });
   /** Untuk komputer tanpa internet: pasang dari file yang dibawa lewat flashdisk atau folder jaringan. */
   const installFromFile = async () => {
     const filePath = await api.pickInstallerExe();
@@ -309,8 +337,8 @@
     banner.replaceChildren(
       icon('refresh', 16),
       el('span.upd-text', {}, ready ? `Versi ${st.latestVersion || 'baru'} siap dipasang.` : st.state === 'downloading' ? `Mengunduh versi ${st.latestVersion || 'baru'}: ${progressText(st)}` : `Versi ${st.latestVersion} sudah tersedia.`),
-      st.state === 'available' ? el('button.btn.btn-sm', { type: 'button', onclick: download }, 'Unduh') : null,
-      ready ? el('button.btn.btn-sm', { type: 'button', onclick: () => install() }, 'Pasang & Mulai Ulang') : null,
+      ...(st.state === 'available' ? [el('button.btn.btn-sm', { type: 'button', onclick: download }, 'Unduh')] : []),
+      ...(ready ? [el('button.btn.btn-sm', { type: 'button', onclick: () => install() }, 'Pasang & Mulai Ulang')] : []),
       el('button.btn.btn-sm.btn-banner-ghost', {
         type: 'button',
         onclick: () => {
@@ -328,8 +356,9 @@
       body.replaceChildren(
         ...[
           el('p.dlg-text', {}, 'Versi terpasang: ', el('strong', {}, st.currentVersion || ''), st.latestVersion && st.latestVersion !== st.currentVersion ? [' · Versi terbaru: ', el('strong', {}, st.latestVersion)] : null),
-          el(`p.dlg-text${st.state === 'error' ? '.field-error' : ''}`, { role: 'status' }, st.state === 'idle' ? 'Tekan Periksa untuk mencari versi baru.' : st.message || ''),
-          st.state === 'downloading' ? el('div.progress-track', {}, el('div.progress-fill', { style: { width: `${st.percent || 0}%` } })) : null,
+          // Selagi mengunduh kalimatnya berganti tiap persen, jadi yang bersuara hanya awal dan akhirnya.
+          el(`p.dlg-text${st.state === 'error' ? '.field-error' : ''}`, { role: st.state === 'downloading' ? null : 'status' }, st.state === 'idle' ? 'Tekan Periksa untuk mencari versi baru.' : st.message || ''),
+          st.state === 'downloading' ? el('div.progress-track', { role: 'progressbar', 'aria-label': 'Mengunduh pembaruan', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(st.percent || 0) }, el('div.progress-fill', { style: { width: `${st.percent || 0}%` } })) : null,
           el(
             'div.rd-card-actions',
             {},

@@ -7,8 +7,9 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, nativeTheme } = require('electron');
 const core = require('../../src/main/pdf-core');
+const { setReportSink } = require('../../src/main/error-report');
 const pages = require('../../src/main/pdf-pages-engine');
 const { captureWebPage, addressesOf } = require('../../src/main/web-capture');
 
@@ -37,6 +38,8 @@ const SITE = {
   '/usil': () => `<title>Usil</title><p>Isi utama</p><script>alert('halo'); confirm('yakin?'); window.open('/berita'); document.cookie = 'lacak=1';
     navigator.geolocation.getCurrentPosition(() => document.body.append('LOKASI BOCOR')); setTimeout(() => { location.href = 'file:///C:/Windows/win.ini'; }, 50); document.body.append(navigator.userAgent)</script>`,
   '/rupa': () => '<title>Rupa</title><style>@media print{.layar{display:none}}@media screen{.kertas{display:none}}@media(max-width:900px){.lebar{display:none}}</style><p class="layar">RUPA LAYAR <b class="lebar">SUSUNAN LEBAR</b></p><p class="kertas">RUPA CETAK</p>',
+  '/tema': () => '<title>Tema</title><p id="x"></p><script>x.textContent = matchMedia("(prefers-color-scheme: dark)").matches ? "SITUS GELAP" : "SITUS TERANG"</script>',
+  '/tajam': () => '<title>Tajam</title><p>Isi utama</p><img srcset="/gambar.png?kecil 1x, /gambar.png?sedang 1.5x, /gambar.png?besar 2x" width="90" height="90">',
   '/pindah': () => '<title>Pindah</title><script>location.replace("/berita")</script>',
   '/menggantung': () => '<title>Menggantung</title><p>Isi utama</p><img src="/diam">',
 };
@@ -141,6 +144,20 @@ app.whenReady().then(async () => {
     sized(screen.size, [595.3, 841.9]);
   });
 
+  await test('Situs tetap terang di kertas walaupun aplikasinya bertema gelap', async () => {
+    nativeTheme.themeSource = 'dark';
+    for (const look of ['print', 'screen']) assert.match(textOf(ok(await capture({ url: `http://${host}/tema`, look })).filePath).all, /SITUS TERANG/, look);
+    nativeTheme.themeSource = 'system';
+  });
+
+  await test('Gambar diambil versi tajamnya, apa pun layar komputer ini', async () => {
+    for (const look of ['print', 'screen']) {
+      asked.length = 0;
+      ok(await capture({ url: `http://${host}/tajam`, look }));
+      assert.deepEqual(asked.filter((a) => a.url.includes('gambar')).map((a) => a.url), ['/gambar.png?besar'], look);
+    }
+  });
+
   await test('Halaman usil tidak bisa membuka jendela, kotak pesan, file, atau lokasi, dan cookie-nya tidak tersisa', async () => {
     const before = BrowserWindow.getAllWindows().length;
     const { all } = textOf(ok(await capture({ url: `http://${host}/usil` })).filePath);
@@ -177,7 +194,11 @@ app.whenReady().then(async () => {
     await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
     const { port } = closed.address();
     await new Promise((resolve) => closed.close(resolve));
-    assert.match(await why(`http://127.0.0.1:${port}/`), /tidak menjawab/);
+    const logged = [];
+    setReportSink((source, text) => logged.push(`${source}: ${text}`));
+    assert.match(await why(`http://127.0.0.1:${port}/surat-rahasia`), /tidak menjawab/);
+    setReportSink(null);
+    assert.deepEqual(logged, ['web-capture: halaman tidak terbuka: ERR_CONNECTION_REFUSED']); // kodenya, tanpa alamatnya
   });
 
   await test('Dibatalkan di tengah jalan: jendelanya ditutup', async () => {

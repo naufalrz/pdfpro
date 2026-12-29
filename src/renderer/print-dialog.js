@@ -21,7 +21,7 @@
     ['B5', 'B5 (176 × 250 mm)'],
     ['Tabloid', 'Tabloid (279 × 432 mm)'],
   ];
-  const KEEP = ['deviceName', 'paperSize', 'color', 'duplex', 'markup', 'dpi'];
+  const KEEP = ['deviceName', 'paperSize', 'color', 'duplex', 'markup', 'dpi', 'quality'];
 
   const number = (value, min, max, step = 1) => el('input.input', { type: 'number', min: String(min), max: String(max), step: String(step), value: String(value) });
 
@@ -50,18 +50,30 @@
     }
 
     const { printers = [], error: printerError } = await api.listPrinters();
+    // Ctrl+P yang tertahan sampai di sini beberapa kali; dialog kedua di balik yang pertama membuat orang mencetak dua kali.
+    if (document.querySelector('.pd-form')) {
+      if (prepared) api.releaseEditorPrint(prepared.filePath);
+      return;
+    }
     const saved = R.prefs.print || {};
     const update = debounce(() => preview(), 120);
 
     // ---- Printer ----
-    const printer = select(printers.map((p) => [p.name, `${p.displayName}${p.isDefault ? ' (default)' : ''}${p.isOffline ? ' — offline' : ''}`]), printers.some((p) => p.name === saved.deviceName) ? saved.deviceName : printers[0]?.name || '');
+    const printer = select(printers.map((p) => [p.name, `${p.displayName}${p.isDefault ? ' (default)' : ''}`]), printers.some((p) => p.name === saved.deviceName) ? saved.deviceName : printers[0]?.name || '');
     printer.disabled = !printers.length;
+    // Keadaan printer baru datang sesudah dialognya tampil.
+    if (printers.length) api.listOfflinePrinters().then((names) => [...printer.options].filter((o) => names.includes(o.value)).forEach((o) => o.append(' — offline')));
     const copies = number(1, 1, 999);
     const collate = checkbox('Susun per set', true);
     const gray = checkbox('Hitam putih', saved.color === false, update);
     const duplex = select([['simplex', 'Satu sisi'], ['longEdge', 'Dua sisi, balik di tepi panjang'], ['shortEdge', 'Dua sisi, balik di tepi pendek']], saved.duplex || 'simplex');
     const paper = select(PAPERS, saved.paperSize || 'A4', update);
     const dpi = select([['150', 'Draf (150 DPI)'], ['300', 'Normal (300 DPI)'], ['600', 'Tinggi (600 DPI)']], saved.dpi || '300');
+    const quality = select([['picture', 'Gambar (seperti sekarang)'], ['text', 'Teks asli (baru, coba dulu satu halaman)']], saved.quality || 'picture', () => {
+      textHint.hidden = quality.value !== 'text';
+    });
+    const textHint = el('p.field-hint', {}, 'Huruf dan garis dikirim aslinya, jadi lebih tajam dan lebih cepat. Lembar yang isinya belum bisa dikirim begitu tetap dicetak sebagai gambar, dan Anda diberi tahu.');
+    textHint.hidden = quality.value !== 'text';
 
     // ---- Halaman ----
     const range = el('input.input', { type: 'text', value: ctx.pageRange || '', placeholder: 'Contoh: 1-3, 7', spellcheck: false, 'aria-label': 'Rentang halaman' });
@@ -135,6 +147,7 @@
     let sheet = 0;
     let sheets = 1;
     let turn = 0;
+    let unfit = false; // pratinjaunya gagal, jadi cetakannya juga akan gagal
     const go = (delta) => {
       sheet = clamp(sheet + delta, 0, sheets - 1);
       preview();
@@ -147,15 +160,18 @@
         problem.textContent = 'Isi halaman yang ingin dicetak.';
         return;
       }
-      const res = await api.printPreview({ ...options(), sessionId: source.sessionId, filePath: source.filePath, password: source.password, sheetIndex: sheet, maxEdge: Math.round(420 * devicePixelRatio) });
+      const res = await api.printPreview({ ...options(), ...source, sheetIndex: sheet, maxEdge: Math.round(420 * devicePixelRatio) });
       if (mine !== turn) return;
+      unfit = !res.ok;
       problem.textContent = res.ok ? '' : res.error;
       frame.classList.toggle('faded', !res.ok);
       if (!res.ok) return;
       sheets = res.sheetCount;
       sheet = res.sheetIndex;
       paintCanvas(canvas, res);
-      canvas.style.width = `${res.width / devicePixelRatio}px`;
+      // Batas, bukan ukuran tetap: di jendela yang pendek kertasnya mengecil tanpa berubah bentuk.
+      canvas.style.maxWidth = `min(100%, ${res.width / devicePixelRatio}px)`;
+      canvas.style.maxHeight = `min(100%, ${res.height / devicePixelRatio}px)`;
       const copiesText = Number(copies.value) > 1 ? ` × ${copies.value} salinan` : '';
       caption.textContent = `Lembar ${sheet + 1} dari ${sheets}${copiesText}${layout.value === 'single' || layout.value === 'poster' ? ` · skala ${res.scalePercent}%` : ''}`;
       back.disabled = sheet <= 0;
@@ -163,24 +179,36 @@
     }
     copies.addEventListener('input', update);
 
+    let sending = null; // { id, work } selama satu cetakan berjalan
     async function print(silent) {
+      if (sending) {
+        showToast('Cetakan tadi masih berjalan.', 'warning');
+        return false;
+      }
       const chosen = options();
       if (which.value === 'range' && !range.value.trim()) {
         problem.textContent = 'Isi halaman yang ingin dicetak.';
         range.focus();
         return false;
       }
-      if (problem.textContent) return false;
-      const keep = { deviceName: printer.value, paperSize: paper.value, color: chosen.color, duplex: duplex.value, markup: markup.value, dpi: dpi.value };
+      if (unfit) return false;
+      problem.textContent = ''; // cetakan yang tadi gagal boleh dicoba lagi
+      const keep = { deviceName: printer.value, paperSize: paper.value, color: chosen.color, duplex: duplex.value, markup: markup.value, dpi: dpi.value, quality: quality.value };
       R.setPref({ print: Object.fromEntries(KEEP.map((key) => [key, keep[key]])) });
       const device = printers.find((p) => p.name === printer.value);
-      const res = await api.readerPrint({ ...source, ...chosen, deviceName: printer.value, silent, copies: clamp(Math.trunc(Number(copies.value)) || 1, 1, 999), collate: collate.input.checked, duplex: duplex.value, dpi: Number(dpi.value) });
+      const work = api.readerPrint({ ...source, ...chosen, deviceName: printer.value, silent, copies: clamp(Math.trunc(Number(copies.value)) || 1, 1, 999), collate: collate.input.checked, duplex: duplex.value, dpi: Number(dpi.value), quality: quality.value });
+      sending = { id: api.lastJobId(), work };
+      const res = await work;
+      sending = null;
       if (res.ok) {
-        showToast(`${res.sheetCount} lembar dikirim ke ${device?.displayName || 'printer'}.`, 'success');
+        showToast(`${res.sheetCount} lembar dikirim ke ${device?.displayName || 'printer'}${res.asText ? ' sebagai teks asli' : ''}.`, 'success');
         for (const w of res.warnings || []) showToast(w, 'warning');
         return true;
       }
-      if (!res.canceled && !res.cancelled) problem.textContent = res.error || 'Dokumen gagal dicetak.';
+      if (res.canceled || res.cancelled) return false;
+      const error = res.error || 'Dokumen gagal dicetak.';
+      if (problem.isConnected) problem.textContent = error;
+      else showToast(error, 'error');
       return false;
     }
 
@@ -193,19 +221,19 @@
         {},
         section('Printer', printers.length ? field('Printer', printer) : el('p.field-error', {}, printerError || 'Belum ada printer di Windows. Tambahkan lewat Pengaturan > Bluetooth & perangkat > Printer.'), el('div.field-row', {}, field('Jumlah salinan', copies), field('Dua sisi', duplex)), el('div.pd-checks', {}, collate, gray)),
         section('Halaman', which, range, el('div.field-row', {}, field('Bagian', subset), field('Komentar & formulir', markup)), reverse),
-        section('Susunan', layout, Object.values(groups), el('div.field-row', {}, field('Kertas', paper), field('Arah', orientation)), field('Mutu', dpi))
+        section('Susunan', layout, Object.values(groups), el('div.field-row', {}, field('Kertas', paper), field('Arah', orientation)), el('div.field-row', {}, field('Mutu teks', quality), field('Mutu gambar', dpi)), textHint)
       ),
       el('div.pd-preview', {}, frame, el('div.pd-nav', {}, back, caption, next), problem)
     );
 
     preview();
-    await dialog({
+    const answer = await dialog({
       title: `Cetak ${ctx.fileName || ''}`.trim(),
       width: 900,
       body,
       className: 'pd-body',
       actions: [
-        { label: 'Batal', value: null },
+        { label: 'Batal', value: 'cancel' },
         ...(printers.length
           ? [
               { label: 'Dialog Windows', value: 'system', run: () => print(false) },
@@ -216,6 +244,11 @@
     });
     turn++;
     update.cancel();
-    if (prepared) api.releaseEditorPrint(prepared.filePath);
+    // Menutup jendela ini membiarkan cetakannya selesai di belakang; tombol Batal menghentikannya.
+    if (sending && answer === 'cancel') api.cancelJob(sending.id);
+    if (prepared) {
+      await sending?.work;
+      api.releaseEditorPrint(prepared.filePath);
+    }
   };
 })();

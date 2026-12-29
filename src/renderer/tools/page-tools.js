@@ -209,6 +209,20 @@
     describe: (t, res) => `${res.croppedPages} halaman dipotong${res.contentOutsideKept ? '' : ', isi di luarnya sudah dihapus'}`,
   };
 
+  // Draf untuk pemulihan. Kotaknya bisa dihitung ulang dari isian ini.
+  const cropDraft = ({ crop: c }) =>
+    c && (isAuto({ crop: c }) || isCut(typedMargins({ crop: c })))
+      ? { way: c.way.value, sides: Object.fromEntries(SIDES.map((side) => [side, c.sides[side].value])), scope: c.scope.value, padding: c.padding.value, pages: c.pages.value, permanent: c.permanent.value }
+      : null;
+  function restoreCrop(t, { sides, ...simple }) {
+    t.setMode('crop');
+    for (const [key, value] of Object.entries(simple)) t.crop[key].value = value;
+    for (const side of SIDES) t.crop.sides[side].value = sides[side];
+    showBoxes(t);
+    measure(t);
+    t.touch();
+  }
+
   // ---------------------------------------------------------------------------
   // Ubah ukuran
   // ---------------------------------------------------------------------------
@@ -358,5 +372,7 @@
       t.plan = null;
       if (t.crop) t.crop.measure = null;
     },
+    draft: cropDraft,
+    restore: restoreCrop,
   });
 })();

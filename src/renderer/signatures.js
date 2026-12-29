@@ -220,22 +220,26 @@
       const r = canvas.getBoundingClientRect();
       return { x: ((e.clientX - r.left) * width) / r.width, y: ((e.clientY - r.top) * height) / r.height, t: e.timeStamp, pressure: e.pointerType === 'pen' ? e.pressure : null };
     };
+    let penAt = -Infinity;
     canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.pointerType === 'pen') penAt = e.timeStamp;
+      // Jari kedua bukan goresan baru. Telapak tangan yang mendarat lebih dulu diganti pena, dan sesudah pena diabaikan.
+      if (e.button !== 0 || (e.pointerType === 'touch' && (live || e.timeStamp - penAt < 700))) return;
       e.preventDefault();
       canvas.setPointerCapture(e.pointerId);
-      live = { color: color.value, size: Number(size.value), points: [point(e)] };
+      live = { id: e.pointerId, color: color.value, size: Number(size.value), points: [point(e)] };
       refresh();
     });
     canvas.addEventListener('pointermove', (e) => {
-      if (!live) return;
+      if (e.pointerType === 'pen') penAt = e.timeStamp;
+      if (live?.id !== e.pointerId) return;
       const moves = e.getCoalescedEvents?.() || [];
       live.points.push(...(moves.length ? moves : [e]).map(point));
       refresh();
     });
-    const end = () => {
-      if (!live) return;
-      strokes.push(live);
+    const end = (e) => {
+      if (live?.id !== e.pointerId) return;
+      if (e.type === 'pointerup') strokes.push(live); // goresan yang dibatalkan Windows tidak tertinggal
       live = null;
       refresh();
     };
@@ -357,10 +361,11 @@
       process();
     };
     const pick = async () => {
-      const [filePath] = await api.pickFiles({ title: 'Pilih Foto Tanda Tangan', filters: [{ name: 'Gambar', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp'] }] });
-      if (!filePath) return;
+      const [filePath] = await api.pickFiles({ title: 'Pilih Foto Tanda Tangan', filters: [{ name: 'Gambar', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp', 'heic', 'heif'] }] });
+      const usable = filePath && (await S.pictureFile(filePath));
+      if (!usable) return;
       const image = new Image();
-      image.src = await api.readImageDataUrl(filePath);
+      image.src = await api.readImageDataUrl(usable);
       try {
         await image.decode();
       } catch {
@@ -437,12 +442,23 @@
     return entry;
   }
 
-  let saved = null;
-  const list = async () => (saved ||= await api.getSignatures());
+  let saved = null; // null = belum pernah terbaca
+  let warned = false;
+  const list = async () => {
+    if (saved) return saved;
+    const res = await api.getSignatures();
+    if (saved || res.ok) return (saved ||= res.items);
+    // Filenya bisa hanya sedang dipakai program lain, jadi lain kali dibaca lagi. Kalau dianggap kosong, simpanan berikutnya
+    // akan menyingkirkan tanda tangan yang sebenarnya masih ada.
+    if (!warned) S.showToast(res.error, 'warning');
+    warned = true;
+    return [];
+  };
   async function save(next) {
     saved = next;
     const res = await api.setSignatures(next);
     if (!res.ok) S.showToast(res.error, 'warning');
+    else if (res.kept) S.showToast(`Tersimpan. File tanda tangan lama yang tidak bisa dibuka tetap ada dengan nama "${S.ui.baseName(res.kept)}".`, 'info', { action: ['Tampilkan', () => api.showInFolder(res.kept)] });
     document.dispatchEvent(new CustomEvent('app:signatures'));
   }
 

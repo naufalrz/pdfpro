@@ -24,6 +24,14 @@
   !insertmacro ${_DO} ".tiff"
 !macroend
 
+; Belum tercantum di paket yang sudah ditandatangani, jadi di menu utama Windows 11 tidak ada. Karena itu perintahnya di menu
+; lama tidak pernah disembunyikan. Pindahkan ke daftar di atas bila suatu saat paketnya dibuat baru.
+!macro eachOldMenuType _DO
+  !insertmacro ${_DO} ".webp"
+  !insertmacro ${_DO} ".heic"
+  !insertmacro ${_DO} ".heif"
+!macroend
+
 !macro addMenuVerb _EXT
   WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\${_EXT}\shell\PDFStudioPro.Combine" "" "Gabungkan di PDF Studio Pro"
   WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\${_EXT}\shell\PDFStudioPro.Combine" "Icon" "$INSTDIR\PDF Studio Pro.exe,0"
@@ -80,6 +88,7 @@
   WriteRegStr SHCTX "Software\Classes\CLSID\${MENU_CLSID}" "" "Gabungkan di PDF Studio Pro"
   WriteRegStr SHCTX "Software\Classes\CLSID\${MENU_CLSID}\LocalServer32" "" '"$INSTDIR\resources\menu\pdf-studio-menu.exe"'
   !insertmacro eachMenuType addMenuVerb
+  !insertmacro eachOldMenuType addMenuVerb
   Push $0
   ReadRegStr $0 HKCU "${MENU_PACKAGE_KEY}" "PackageID"
   ${if} $0 != ""
@@ -99,6 +108,7 @@
 
   !insertmacro stopMenuHelper
   !insertmacro eachMenuType removeMenuVerb
+  !insertmacro eachOldMenuType removeMenuVerb
   DeleteRegKey SHCTX "Software\Classes\CLSID\${MENU_CLSID}"
   ; Saat diperbarui, pendaftaran di menu utama Windows 11 dibiarkan: alamat programnya tetap sama.
   ${ifNot} ${isUpdated}

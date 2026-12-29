@@ -94,7 +94,7 @@
         pageMode: kit.select({ label: 'Panel yang terbuka', options: [['none', 'Tidak ada, hanya halaman'], ['bookmarks', 'Daftar isi'], ['thumbnails', 'Gambar mini halaman'], ['attachments', 'Lampiran'], ['layers', 'Layer'], ['fullscreen', 'Layar penuh']] }),
         pageLayout: kit.select({ label: 'Tata letak halaman', options: [['', 'Mengikuti aplikasi pembaca'], ['SinglePage', 'Satu halaman'], ['OneColumn', 'Gulir menerus'], ['TwoPageLeft', 'Dua halaman'], ['TwoPageRight', 'Dua halaman dengan sampul'], ['TwoColumnLeft', 'Dua halaman menerus'], ['TwoColumnRight', 'Dua halaman menerus dengan sampul']] }),
         openPage: kit.number({ label: 'Mulai di halaman', value: 1, min: 1 }),
-        zoom: kit.select({ label: 'Ukuran tampilan', options: [['default', 'Mengikuti aplikasi pembaca'], ['fit-page', 'Muat satu halaman'], ['fit-width', 'Muat lebar'], ['50', '50%'], ['75', '75%'], ['100', '100%'], ['125', '125%'], ['150', '150%'], ['200', '200%']] }),
+        zoom: kit.select({ label: 'Perbesaran halaman', options: [['default', 'Mengikuti aplikasi pembaca'], ['fit-page', 'Muat satu halaman'], ['fit-width', 'Muat lebar'], ['50', '50%'], ['75', '75%'], ['100', '100%'], ['125', '125%'], ['150', '150%'], ['200', '200%']] }),
       };
       const flags = Object.fromEntries(FLAGS.map(([key, label]) => [key, kit.check(label)]));
       t.look = { ...f, flags };

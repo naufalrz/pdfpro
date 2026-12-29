@@ -5,7 +5,6 @@
 // kontras warna teks, dan bahasa yang tidak cocok dengan isinya.
 // ============================================================================
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const core = require('./pdf-core');
 const { scanOperators } = require('./pdf-stamp-engine');
@@ -14,7 +13,11 @@ const { tagDocument, markTagged, TagError } = require('./pdf-autotag');
 const { destroyQuietly } = core;
 const MAX_FIGURES = 60; // gambar yang ditampilkan untuk diberi teks pengganti
 /** Pesan yang sudah ditulis untuk pengguna diteruskan; pesan teknis diganti kalimat yang bisa dimengerti. */
-const explain = (err, fallback) => (err instanceof core.PdfOpenError || err instanceof TagError ? core.failure(err, fallback) : { ok: false, code: 'FAILED', error: fallback });
+function explain(err, fallback) {
+  if (err instanceof core.PdfOpenError || err instanceof TagError || core.isOutOfMemory(err)) return core.failure(err, fallback);
+  core.reportError('pdf-access-engine', err);
+  return { ok: false, code: 'FAILED', error: fallback };
+}
 const isSet = (o) => Boolean(o) && !o.isNull();
 const nameOf = (o) => (isSet(o) && o.isName() ? o.asName() : '');
 const textOf = (o) => (isSet(o) && o.isString() ? o.asString().trim() : '');
@@ -403,7 +406,7 @@ async function checkAccessibility({ filePath, password = '' } = {}, onProgress) 
   let doc = null;
   try {
     const mupdf = await core.getMuPDF();
-    doc = core.openAuthenticatedPdf(mupdf, filePath, password);
+    doc = core.openAuthenticatedPdf(mupdf, filePath, password, { fromDisk: true });
     const catalog = core.getCatalog(doc);
     const pageCount = doc.countPages();
     const tags = String(catalog.get('MarkInfo', 'Marked')) === 'true' ? readTags(doc) : null;
@@ -477,6 +480,7 @@ async function checkAccessibility({ filePath, password = '' } = {}, onProgress) 
     const summary = { pass: 0, fail: 0, manual: 0, skip: 0 };
     for (const c of checks) summary[c.state]++;
     const described = describeFigures(mupdf, doc, figures);
+    core.confirmRead(doc);
     onProgress?.({ current: pageCount, total: pageCount, stage: 'done', message: 'Selesai' });
     return { ok: true, filePath, fileName: path.basename(filePath), fileSize: fs.statSync(filePath).size, pageCount, hasSignatures: core.hasDigitalSignatures(doc), tagged, canTag: !tagged && seen.withText > 0, title, suggestedTitle: title ? '' : seen.titleIdea, language, guessedLanguage, checks, figures: described, figureCount: figures.length, summary };
   } catch (err) {
@@ -497,7 +501,7 @@ async function checkAccessibility({ filePath, password = '' } = {}, onProgress) 
  */
 async function fixAccessibility({ filePath, password = '', outputPath = null, title, language, altTexts = [], autoTag = false } = {}, onProgress) {
   let doc = null;
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-akses-'));
+  const workDir = core.makeWorkDir('akses');
   try {
     const mupdf = await core.getMuPDF();
     doc = core.openAuthenticatedPdf(mupdf, filePath, password);
@@ -530,13 +534,16 @@ async function fixAccessibility({ filePath, password = '', outputPath = null, ti
     });
     if (!res.ok) return res;
     warnings.push(...(res.warnings || []));
-    const report = await checkAccessibility({ filePath: res.outputPath, password }, onProgress);
+    // `saved`: filenya sudah tertulis, jadi tombol Batalkan disembunyikan selagi hasilnya diperiksa ulang.
+    const recheck = (progress) => onProgress?.({ ...progress, saved: true });
+    recheck({ message: 'Memeriksa hasilnya' });
+    const report = await checkAccessibility({ filePath: res.outputPath, password }, recheck);
     return { ok: true, outputPath: res.outputPath, outputFileName: res.outputFileName, outputSize: res.outputSize, tags, report, ...(warnings.length ? { warnings } : {}) };
   } catch (err) {
     return explain(err, 'Perbaikan aksesibilitas gagal. File mungkin rusak atau sedang dipakai aplikasi lain.');
   } finally {
     destroyQuietly(doc);
-    fs.rmSync(workDir, { recursive: true, force: true });
+    core.removeWorkDir(workDir);
   }
 }
 

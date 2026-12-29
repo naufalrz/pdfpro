@@ -11,7 +11,7 @@
   const R = S.reader;
   const api = window.pdfApi;
   const { showToast, formatBytes } = S;
-  const { el, icon, iconButton, menu, dialog, prompt, confirm, field, select, checkbox, debounce, clamp, stem, formatDate, formatWhen } = S.ui;
+  const { el, icon, iconButton, press, menu, dialog, prompt, confirm, field, select, checkbox, debounce, clamp, stem, formatDate, formatWhen } = S.ui;
 
   const PANELS = {};
   const WIDTH = { min: 190, max: 560, normal: 240 };
@@ -50,8 +50,7 @@
     const open = R.organizing || R.prefs.panelOpen;
     for (const [key, button] of railButtons) {
       button.hidden = !usable(key);
-      button.classList.toggle('on', open && key === name);
-      button.setAttribute('aria-pressed', String(open && key === name));
+      press(button, open && key === name);
     }
     panel.hidden = grip.hidden = !open;
     if (!open) {
@@ -208,6 +207,7 @@
       ok: 'Buka',
       validate: async (value) => {
         const report = await api.verifyPdf(filePath, value);
+        if (report.code === 'OUT_OF_MEMORY') return report.error;
         if (!report.ok || !report.authenticatedWithTestPassword) return 'Password salah. Periksa huruf besar dan kecilnya.';
         source = { password: value, pageCount: report.pageCount };
         return '';
@@ -256,7 +256,8 @@
           return true;
         },
         onDropFiles: async (paths, at) => {
-          const files = await api.collectPdfsFromPaths(paths);
+          const files = await S.findPdfs(paths);
+          if (!files) return;
           if (!files.length) showToast('Hanya file PDF yang bisa disisipkan di sini.', 'warning');
           for (const file of files.reverse()) await insertFile(file, at);
         },
@@ -637,10 +638,11 @@
         markCurrent();
         if (typed) rename(typed);
       }
+      const goalOf = (node) => (node.uri ? 'alamat web' : tab.info.pages[node.pageIndex] ? `halaman ${tab.info.pages[node.pageIndex].label}` : 'tanpa halaman tujuan');
       function row(node, key, depth, open) {
         return el(
           `div.ol-row${key === picked ? '.picked' : ''}${node.broken ? '.broken' : ''}`,
-          { role: 'treeitem', dataset: { key, page: node.uri ? '' : node.pageIndex }, 'aria-level': depth + 1, 'aria-expanded': node.children.length ? String(open) : null, 'aria-selected': String(key === picked), title: node.uri || `${node.title}\nHalaman ${tab.info.pages[node.pageIndex]?.label ?? '-'}`, style: { paddingLeft: `${6 + depth * 14}px` } },
+          { role: 'treeitem', id: `isi-${key}`, 'aria-label': `${node.title}, ${goalOf(node)}`, dataset: { key, page: node.uri ? '' : node.pageIndex }, 'aria-level': depth + 1, 'aria-expanded': node.children.length ? String(open) : null, 'aria-selected': String(key === picked), title: node.uri || `${node.title}\nHalaman ${tab.info.pages[node.pageIndex]?.label ?? '-'}`, style: { paddingLeft: `${6 + depth * 14}px` } },
           node.children.length
             ? el('button.ol-twist', { type: 'button', tabIndex: -1, 'aria-label': open ? 'Tutup cabang' : 'Buka cabang', onclick: (e) => { e.stopPropagation(); toggle(key, !open); } }, icon(open ? 'down' : 'right', 13))
             : el('span.ol-twist'),
@@ -665,9 +667,18 @@
         let best = null;
         for (const node of tree.querySelectorAll('.ol-row')) {
           node.classList.remove('now');
+          node.removeAttribute('aria-current');
           if (node.dataset.page !== '' && Number(node.dataset.page) <= tab.view.current) best = node;
         }
         best?.classList.add('now');
+        best?.setAttribute('aria-current', 'true');
+        markActive();
+      }
+      /** Fokusnya tetap di pohon; pembaca layar diberi tahu judul mana yang sedang ditunjuk. */
+      function markActive() {
+        const active = tree.querySelector('.ol-row.picked');
+        if (active) tree.setAttribute('aria-activedescendant', active.id);
+        else tree.removeAttribute('aria-activedescendant');
       }
 
       async function go(node) {
@@ -683,6 +694,7 @@
           node.classList.toggle('picked', node.dataset.key === key);
           node.setAttribute('aria-selected', String(node.dataset.key === key));
         }
+        markActive();
         tree.querySelector('.ol-row.picked')?.scrollIntoView({ block: 'nearest' });
       }
 
@@ -802,6 +814,8 @@
 
       // ---- Klik, seret, papan ketik ----
       const rowAt = (target) => target.closest?.('.ol-row');
+      // Jari menggulir daftar isi; sesudah ditekan lama, judulnya bisa diseret atau dibuka menunya.
+      S.fingers(tree, { rule: ({ target }) => ({ use: 'page', lift: rowAt(target) }) });
       tree.addEventListener('click', (e) => {
         const node = rowAt(e.target);
         if (!node || e.target.closest('.ol-twist svg, input')) return;
@@ -866,7 +880,8 @@
         const at = rows.findIndex((n) => n.dataset.key === picked);
         const node = picked !== null && at >= 0 ? nodeAt(tab.info.outline, picked) : null;
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          const next = rows[clamp(at + (e.key === 'ArrowDown' ? 1 : -1), 0, rows.length - 1)];
+          // Belum ada yang dipilih: mulai dari judul yang sedang dibaca.
+          const next = at < 0 ? tree.querySelector('.ol-row.now') || rows[0] : rows[clamp(at + (e.key === 'ArrowDown' ? 1 : -1), 0, rows.length - 1)];
           if (next) choose(next.dataset.key);
         } else if (e.key === 'ArrowRight' && node) {
           if (node.children.length && !isOpen(node, picked)) toggle(picked, true);
@@ -969,7 +984,7 @@
         list.replaceChildren(...rows);
         const filtered = filter.type || filter.author || filter.status || filter.text;
         count.textContent = filtered ? `${visible.length} dari ${items.length} komentar` : `${items.length} komentar`;
-        filterButton.classList.toggle('on', Boolean(filter.type || filter.author || filter.status));
+        press(filterButton, Boolean(filter.type || filter.author || filter.status));
       }
       function card(a) {
         const chosen = R.annot.selected()?.id === a.id;
@@ -984,7 +999,7 @@
         node.addEventListener('click', () => R.annot.focus(tab, a));
         node.addEventListener('dblclick', () => R.annot.focus(tab, a, { open: true }));
         node.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') R.annot.focus(tab, a, { open: true });
+          if (e.key === 'Enter' || e.key === ' ') R.annot.focus(tab, a, { open: true });
           else if (e.key === 'Delete') R.annot.remove(tab, a);
           else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             const all = [...list.querySelectorAll('.cm')];
@@ -1141,6 +1156,19 @@
   // ---------------------------------------------------------------------------
   // LAMPIRAN
   // ---------------------------------------------------------------------------
+  /** Dipakai panel ini dan menu ikon penjepit di halaman. Lampiran berisi program ditanyakan dulu sebelum ada yang ditulis. */
+  R.saveAttachment = async (tab, { name, pageIndex, id, fileName }) => {
+    const outputPath = await api.pickSave({ title: 'Simpan Lampiran', defaultName: fileName || 'lampiran' });
+    if (!outputPath) return;
+    const save = (confirmed) => R.call(tab, 'sessionAttachment', { name, pageIndex, id, outputPath, confirmed });
+    let res = await save(false);
+    if (res.code === 'RISKY_FILE') {
+      if (!(await confirm('Lampiran Ini Bisa Menjalankan Program', res.error, { ok: 'Tetap Simpan', cancel: 'Jangan Simpan', danger: true }))) return;
+      res = await save(true);
+    }
+    showToast(res.ok ? `"${res.outputFileName}" tersimpan.` : res.error, res.ok ? 'success' : 'error');
+  };
+
   PANELS.attachments = {
     label: 'Lampiran',
     icon: 'attach',
@@ -1148,12 +1176,6 @@
       const list = el('div.at-list');
       host.append(list);
 
-      async function save(item) {
-        const outputPath = await api.pickSave({ title: 'Simpan Lampiran', defaultName: item.fileName });
-        if (!outputPath) return;
-        const res = await R.call(tab, 'sessionAttachment', { name: item.name, pageIndex: item.pageIndex, id: item.id, outputPath });
-        showToast(res.ok ? `"${res.outputFileName}" tersimpan.` : res.error, res.ok ? 'success' : 'error');
-      }
       async function add() {
         if (!tab.info.permissions.modify) {
           showToast('Pembuat dokumen ini melarang perubahan lampiran.', 'warning');
@@ -1172,7 +1194,7 @@
           { title: item.description || item.fileName },
           icon('file', 18),
           el('div.at-text', {}, el('strong', {}, item.fileName), el('span', {}, [item.size ? formatBytes(item.size) : null, item.modifiedAt ? formatDate(item.modifiedAt, false) : null, note].filter(Boolean).join(' · '))),
-          iconButton('download', 'Simpan lampiran', () => save(item)),
+          iconButton('download', 'Simpan lampiran', () => R.saveAttachment(tab, item)),
           iconButton('trash', 'Hapus lampiran', () => remove(item))
         );
       let turn = 0;

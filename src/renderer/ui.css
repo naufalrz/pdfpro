@@ -17,6 +17,11 @@
   --page-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), 0 6px 18px rgba(0, 0, 0, 0.4);
 }
 
+/* Kertas tetap putih di tema gelap, jadi tulisan dan kendali bawaan di atasnya memakai gaya terang. */
+:is(.dv-page, .th-box, .sg-sheet, .sg-card, .sg-mark, .sg-font) {
+  color-scheme: light;
+}
+
 .sr {
   position: absolute;
   width: 1px;
@@ -35,13 +40,22 @@
   stroke-linejoin: round;
 }
 
-:is(button, input, select, textarea, a, [role='tab'], [role='separator']):focus-visible {
+/* Yang dicapai dengan papan ketik selalu terlihat. Hanya area halaman, menu, dan presentasi yang mematikannya di aturannya sendiri. */
+:is(button, input, select, textarea, a, [role='tab'], [role='separator'], .cm, .th-list, .ol):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-[tabindex]:not(button):focus {
-  outline: none;
+/* Di dalam wadah yang bisa digulir, garis di luar tepinya terpotong. */
+:is(.rd-tab, .rd-tab-x, .cm, .th-list, .ol):focus-visible {
+  outline-offset: -2px;
+}
+
+/* Baris yang ditekan lama dengan jari (touch.js): sekarang bisa digeser */
+.lifted {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: var(--shadow-lg);
 }
 
 /* Tombol ikon di bilah alat */
@@ -174,6 +188,26 @@ kbd {
   padding: 6px 10px 4px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+/* Kelompok-kelompok butir yang berjajar, supaya menu yang panjang tetap terlihat seluruhnya */
+.pop-menu:has(.pop-columns) {
+  max-width: calc(100vw - 16px);
+}
+
+.pop-columns {
+  width: min(690px, calc(100vw - 48px));
+  columns: 3 200px;
+  column-gap: 10px;
+}
+
+.pop-group {
+  break-inside: avoid;
+}
+
+.pop-group .pop-heading {
+  color: var(--text-secondary);
+  font-weight: 600;
 }
 
 /* Dialog */
@@ -407,7 +441,7 @@ kbd {
 .jobs {
   position: fixed;
   right: 18px;
-  bottom: 18px;
+  bottom: calc(anchor(--hasil top, anchor(--kaki top, 6px)) + 12px); /* tidak menutupi tombol di kaki alat lain */
   z-index: 1150;
   display: flex;
   flex-direction: column;
@@ -448,7 +482,59 @@ kbd {
   display: none;
 }
 
+.job-stuck {
+  align-items: flex-start;
+  padding-right: 13px;
+}
+
+.job-stuck > svg {
+  flex-shrink: 0;
+  color: var(--warning);
+}
+
+.job-stuck span {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* Tawaran memakai dokumen yang sedang dibaca */
+.tl-offer {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px 7px 20px;
+  border-bottom: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+
+.tl-offer > .ico {
+  color: var(--accent);
+}
+
+.tl-offer > span {
+  flex: 1 0 auto;
+}
+
+.tl-offer .btn {
+  min-width: 0;
+  gap: 0.3em;
+}
+
+.tl-offer strong {
+  overflow: hidden;
+  max-width: 300px;
+  text-overflow: ellipsis;
+}
 
 /* Pembaruan */
 .global-update-banner .upd-text {
@@ -648,7 +734,7 @@ kbd {
 
 .recent-open {
   display: grid;
-  grid-template-columns: 18px minmax(140px, 1.5fr) minmax(80px, 1.6fr) 132px 76px;
+  grid-template-columns: 18px minmax(140px, 1.5fr) minmax(80px, 1.6fr) 132px 96px;
   flex: 1;
   align-items: center;
   gap: 12px;
@@ -693,13 +779,17 @@ kbd {
   color: var(--text-muted);
 }
 
-.recent .tb {
+.recent .tb,
+.hub-slot .tb {
   opacity: 0;
 }
 
 .recent:hover .tb,
 .recent:focus-within .tb,
-.recent .tb.on {
+.recent .tb.on,
+.hub-slot:hover .tb,
+.hub-slot:focus-within .tb,
+.hub-slot .tb.on {
   opacity: 1;
 }
 
@@ -711,8 +801,20 @@ kbd {
   box-shadow: inset 0 0 0 3px var(--accent);
 }
 
+.hub-slot {
+  position: relative;
+  display: grid;
+}
+
+.hub-slot .tb {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
 .hub-card {
   align-items: flex-start;
+  padding-right: 36px;
 }
 
 .hub-card:hover {
@@ -725,6 +827,7 @@ kbd {
 
 .hub-section-title,
 .nav-section-label {
+  color: var(--text-secondary);
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0;
@@ -782,6 +885,7 @@ kbd {
 .nav-slim .nav-list {
   --above: 0px;
   --below: 0px;
+  scroll-padding-block: 36px; /* yang aktif berhenti di luar tepi yang memudar */
   scrollbar-width: none;
   mask-image: linear-gradient(to bottom, transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent);
 }

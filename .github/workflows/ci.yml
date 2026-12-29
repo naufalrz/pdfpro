@@ -1,0 +1,48 @@
+# Menjalankan semua pengujian setiap kali main berubah dan untuk setiap pull request. Tidak menerbitkan apa pun.
+# Penerbitan versi baru dijelaskan di release.yml.
+name: Pengujian
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Hanya perubahan terbaru yang perlu diuji; pengujian untuk isi yang sudah diganti dihentikan.
+concurrency:
+  group: uji-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Uji mesin
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+  # Terpisah dari uji mesin, supaya jelas bagian mana yang gagal dan keduanya selesai lebih cepat.
+  screen:
+    name: Uji layar
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:ui

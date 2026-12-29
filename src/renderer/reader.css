@@ -77,6 +77,7 @@
 }
 
 .rd-tab-dot {
+  flex-shrink: 0;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -216,10 +217,23 @@
   min-height: 0;
 }
 
+.rd-stage,
+.rd-pane {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.rd-pane {
+  flex-direction: column;
+}
+
 .rd-host {
   position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   background: var(--bg-canvas);
 }
 
@@ -462,12 +476,251 @@
   background: linear-gradient(90deg, transparent 2px, var(--accent) 2px 4px, transparent 4px);
 }
 
+/* ==========================================================================
+   Dua sisi: yang dikerjakan, dan yang di samping hanya untuk dibaca
+   ========================================================================== */
+.rd-stage.split > .rd-pane {
+  flex-basis: 0;
+}
+
+.rd-stage.stacked {
+  flex-direction: column;
+}
+
+.rd-head {
+  container-type: inline-size;
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px 8px;
+  padding: 3px 6px 2px 10px;
+  border-bottom: 2px solid var(--border-strong);
+  background: var(--bg-card);
+}
+
+/* Warna aksen hanya dipakai sisi yang dikerjakan, juga selama papan ketiknya sedang dipakai di samping. */
+.rd-head.main {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-card);
+}
+
+/* Sisi yang menerima tombol papan ketik */
+.rd-pane:focus-within > .rd-head {
+  border-bottom-color: var(--text-muted);
+}
+
+.rd-pane:focus-within > .rd-head.main {
+  border-bottom-color: var(--accent);
+}
+
+.rd-head-title {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 28px;
+}
+
+/* Nama filenya lebih penting daripada satu baris: halaman dan perbesarannya turun ke baris kedua. */
+@container (max-width: 640px) {
+  .rd-head > .rd-group {
+    flex-basis: 100%;
+    order: 1;
+  }
+}
+
+/* Tombol "Kerjakan yang ini" sudah menjelaskan bahwa sisi ini belum dikerjakan. */
+@container (max-width: 350px) {
+  .rd-head-role:not(.main) {
+    display: none;
+  }
+}
+
+.rd-head-name {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rd-head-role {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rd-head-role.main {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.rd-head .btn {
+  flex-shrink: 0;
+  padding-block: 3px;
+}
+
+.rd-head .tb {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+}
+
+.rd-head .rd-zoom {
+  min-width: 46px;
+}
+
+.rd-head .rd-page {
+  width: 44px;
+  height: 25px;
+  margin-left: 0;
+}
+
+.rd-divide {
+  position: relative;
+  z-index: 6;
+  flex: 0 0 7px;
+  border: solid var(--border-strong);
+  border-width: 0 1px;
+  background: var(--bg-card);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.stacked > .rd-divide {
+  border-width: 1px 0;
+  cursor: row-resize;
+}
+
+.rd-divide:is(:hover, :focus-visible, .held) {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* Bilah cari dan kartu dipendekkan sampai muat di sisinya. Daftar hasil di panel kiri milik dokumen yang dikerjakan. */
+.split .rd-find {
+  position: static;
+  container-type: inline-size;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  order: -1;
+  width: calc(100% - 12px);
+  max-width: 560px;
+  margin: 6px 6px 6px auto;
+}
+
+/* Di sisi yang sempit bilahnya selebar halaman, jadi ia mendapat tempat sendiri: temuan di baris teratas tidak boleh tertutup. */
+.split .rd-host:has(> .rd-find:not([hidden])) {
+  display: flex;
+  flex-direction: column;
+}
+
+.split .rd-host:has(> .rd-find:not([hidden])) > .dv {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.split .rd-find .input {
+  flex: 1 1 0;
+  width: 0;
+}
+
+.rd-beside .find-list {
+  display: none;
+}
+
+@container (max-width: 530px) {
+  .rd-find .find-files {
+    display: none;
+  }
+
+  .rd-find .find-count {
+    min-width: 58px;
+    padding-inline: 4px;
+  }
+}
+
+/* Dua baris: kolom cari dan tombol tutup, lalu sisanya. */
+@container (max-width: 420px) {
+  .rd-find > * {
+    order: 2;
+  }
+
+  .rd-find > :is(.input, .tb:last-child) {
+    order: 1;
+  }
+
+  .split .rd-find .input {
+    flex-basis: calc(100% - 40px);
+  }
+
+  .rd-find .find-count {
+    flex: 1;
+  }
+}
+
+@container (max-width: 270px) {
+  .rd-find .find-list {
+    display: none;
+  }
+
+  .rd-find .find-count {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rd-find .tb {
+    min-width: 28px;
+    padding-inline: 4px;
+  }
+}
+
+.split .rd-notice {
+  flex-wrap: wrap;
+}
+
+.split .rd-notice > span {
+  flex-basis: 150px;
+}
+
+.split .rd-card-wrap {
+  padding: 12px;
+}
+
+.split .rd-card {
+  padding: 16px;
+}
+
+.ann-said {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ann-said.none,
+.ann-status {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.rd-tab-beside {
+  display: inline-flex;
+  color: var(--accent);
+}
+
 /* Halaman (gambar mini) */
 .th-list {
   position: relative;
   flex: 1;
   overflow-y: auto;
-  outline: none;
 }
 
 .th-stage {
@@ -519,6 +772,18 @@
 
 .th.picked .th-box {
   box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Kursor papan ketik. Bila halamannya sedang terlihat, garisnya cukup di halaman itu dan tidak mengelilingi seluruh daftar. */
+.th-list:focus-visible .th.cursor,
+.ol:focus-visible .ol-row.picked {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.th-list:focus-visible:has(.th.cursor),
+.ol:focus-visible:has(.ol-row.picked) {
+  outline: none;
 }
 
 .th.now .th-label {
@@ -583,7 +848,7 @@
   display: none;
 }
 
-.organizing .rd-host {
+.organizing .rd-stage {
   visibility: hidden;
 }
 
@@ -625,7 +890,6 @@
   flex: 1;
   padding: 0 6px 12px;
   overflow-y: auto;
-  outline: none;
 }
 
 .ol-row {
@@ -906,7 +1170,8 @@
   overflow: auto;
   outline: none;
   scrollbar-gutter: stable;
-  touch-action: none;
+  /* Satu jari menggulir dengan momentum bawaan Chromium; dua jari, pena, dan alat gambar diatur di touch.js. */
+  touch-action: pan-x pan-y;
 }
 
 .dv-stage {
@@ -957,12 +1222,51 @@
   text-align: center;
 }
 
+/* Halamannya sudah pernah tergambar, misalnya sebelum diperbesar: tulisannya harus tetap terbaca di atasnya. */
+.dv-page.ready .dv-failure {
+  background: rgba(255, 255, 255, 0.88);
+}
+
 .rd-night :is(.dv-page, .th-box) {
   background: #000;
 }
 
 .rd-night :is(.dv-base, .dv-detail, .th-box canvas, .present canvas) {
   filter: invert(0.93) hue-rotate(180deg);
+}
+
+/* Teks dan tautan untuk pembaca layar dan tombol Tab (reader-access.js). Tembus pandang, tidak bisa diklik atau dipilih;
+   `contain` menjaga tulisan yang lebih panjang dari kotaknya tidak menambah panjang gulirannya. */
+.dv-words {
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  font: 4px/1 sans-serif;
+  contain: layout style;
+}
+
+.dv-words > *,
+.dv-link {
+  position: absolute;
+}
+
+.dv-link {
+  color: transparent;
+}
+
+/* Warna garisnya mengikuti kertas, bukan tema aplikasi (kontras tinggi diatur di adapt.css). */
+.dv-link:focus-visible {
+  border-radius: 2px;
+  background: rgba(37, 99, 235, 0.14);
+  outline-color: #2563eb;
+}
+
+.rd-night .dv-link:focus-visible {
+  outline-color: #93c5fd;
+}
+
+.dv-page:focus {
+  outline: 2px solid var(--accent);
 }
 
 /* Pilihan teks, hasil cari, dan kata yang sedang dibacakan */
@@ -1470,6 +1774,112 @@
   height: 28px;
   padding: 2px 6px;
   font-size: 12.5px;
+}
+
+/* ==========================================================================
+   Isi kode QR
+   ========================================================================== */
+.qc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qc + .qc {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.qc h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.qc-text {
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-input);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+}
+
+/* Alamat selalu berjalan dari kiri ke kanan, juga bila di dalamnya ada huruf Arab atau Ibrani. */
+.qc-text.address,
+.qc-site bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.qc-text.selectable,
+.qc-site bdi {
+  user-select: text;
+}
+
+.qc-hidden {
+  margin: 0 1px;
+  padding: 0 4px;
+  border: 1px solid var(--danger);
+  border-radius: 4px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.qc-site {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: baseline;
+  color: var(--text-secondary);
+}
+
+.qc-site bdi {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.qc-warning,
+.qc-notice {
+  display: flex;
+  gap: 9px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--warning-soft);
+  font-size: 13px;
+}
+
+.qc-notice {
+  background: var(--accent-soft);
+}
+
+.qc-notice p {
+  margin: 0;
+}
+
+.qc-warning .ico {
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+.qc-notice .ico {
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.qc-actions {
+  display: flex;
+  gap: 8px;
 }
 
 /* ==========================================================================

@@ -1,7 +1,11 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { reportError: logError } = require('./error-report');
+const { PUBLIC_KEYS } = require('./update-keys');
+const signature = require('./update-signature');
 
 // ============================================================================
 // PURE TESTABLE HELPERS (SEMVER, LATEST.YML PARSER, SHA512 INTEGRITY)
@@ -174,7 +178,37 @@ function checkInstaller(filePath) {
   return null;
 }
 
-function createUpdaterController(electronApp, getMainWindow) {
+function startInstaller(filePath) {
+  const child = spawn(filePath, [], { detached: true, stdio: 'ignore' });
+  child.on('error', (err) => logError('pembaruan, menjalankan installer', err));
+  child.unref();
+}
+
+/** Alamat berkas tanda tangan di halaman rilis: di samping installer-nya, dengan nama yang sama ditambah .sig. */
+function signatureUrl(info) {
+  const installer = info.files?.map((item) => item.url).find((url) => /\.exe$/i.test(url)) || info.path;
+  const segments = [info.tag || `v${info.version}`, `${path.posix.basename(installer)}${signature.SIGNATURE_EXTENSION}`];
+  return `https://github.com/${FIXED_GITHUB_OWNER}/${FIXED_GITHUB_REPO}/releases/download/${segments.map(encodeURIComponent).join('/')}`;
+}
+
+/** Berkas .sig di samping installer yang dipilih pengguna; null bila tidak ada. */
+function readSignatureBeside(installerPath) {
+  const filePath = installerPath + signature.SIGNATURE_EXTENSION;
+  if (!fs.existsSync(filePath)) return null;
+  return fs.statSync(filePath).size > signature.MAX_SIGNATURE_BYTES ? '' : fs.readFileSync(filePath, 'utf8');
+}
+
+const CHANGED_AFTER_CHECK = 'Installer-nya berubah atau sedang dipakai program lain sesudah diperiksa, jadi tidak dijalankan. Buka lagi PDF Studio Pro, lalu ulangi pembaruannya.';
+
+/**
+ * @param {object} [options] hanya diisi oleh pengujian
+ * @param {string[]} [options.publicKeys] kunci tanda tangan; semuanya kosong = tanda tangan tidak diperiksa
+ */
+function createUpdaterController(
+  electronApp,
+  getMainWindow,
+  { publicKeys = PUBLIC_KEYS, loadUpdater = () => require('electron-updater').autoUpdater, fetchSignature = signature.fetchSignature, start = startInstaller } = {}
+) {
   let pkgVersion = null;
   try {
     pkgVersion = require('../../package.json').version;
@@ -199,6 +233,12 @@ function createUpdaterController(electronApp, getMainWindow) {
     localInstallerPath: null,
     message: `Versi terpasang: v${currentVersion}`,
   };
+
+  const mustBeSigned = signature.isActive(publicKeys);
+  let offered = null; // keterangan versi baru dari server
+  let approved = null; // { filePath, facts }: unduhan yang tanda tangannya sudah cocok
+  let installing = false;
+  let quitHandled = false;
 
   let autoUpdater = null;
   let electronUpdaterWired = false;
@@ -263,18 +303,73 @@ function createUpdaterController(electronApp, getMainWindow) {
   }
 
   function reportError(err) {
+    if (err?.userMessage) {
+      logError('pembaruan', err);
+      emitStatus({ state: 'error', message: err.userMessage });
+      return;
+    }
     const raw = String(err?.message || err || '');
     // Belum ada rilis di server bukan kesalahan bagi pengguna.
     if (/\b404\b|Cannot find latest\.yml|No published versions/i.test(raw)) emitStatus({ state: 'not-available', message: `Belum ada versi baru. Anda memakai v${currentVersion}.` });
-    else emitStatus({ state: 'error', message: explainError(raw) });
+    else {
+      logError('pembaruan', err);
+      emitStatus({ state: 'error', message: explainError(raw) });
+    }
+  }
+
+  // ==================== TANDA TANGAN UNDUHAN ====================
+  /** Keterangan bertanda tangan dari versi yang ditawarkan. Diambil lebih dulu, supaya rilis yang akan ditolak tidak diunduh percuma. */
+  async function fetchFacts(info) {
+    const content = await fetchSignature(signatureUrl(info));
+    if (content === null) throw new signature.SignatureError(`Versi ${info.version} tidak dipasang karena tidak membawa tanda tangan pembuat aplikasi. Versi yang sekarang tetap bisa dipakai. Coba lagi nanti.`);
+    const facts = signature.readSignature(content, publicKeys);
+    // Versinya harus sama, supaya installer lama yang sah tidak bisa ditawarkan sebagai versi baru.
+    if (!facts || facts.version !== info.version) throw wrongSignature(info.version);
+    return facts;
+  }
+
+  const wrongSignature = (version) =>
+    new signature.SignatureError(`Versi ${version} tidak dipasang karena tanda tangannya tidak cocok. Isinya mungkin rusak atau diubah orang lain. Versi yang sekarang tetap bisa dipakai. Coba lagi nanti.`);
+
+  async function approveDownload(filePath, facts) {
+    emitStatus({ message: 'Memeriksa tanda tangan pembaruan...' });
+    if (!signature.matches(facts, await signature.measureFile(filePath))) {
+      fs.rmSync(filePath, { force: true });
+      throw wrongSignature(facts.version);
+    }
+    approved = { filePath, facts };
+    if (!quitHandled) {
+      quitHandled = true;
+      electronApp.once('quit', installOnQuit);
+    }
+    emitDownloaded(facts.version);
+  }
+
+  /** electron-updater menjalankan file yang dipegangnya sendiri, jadi file itulah yang harus sama dengan yang sudah diperiksa. */
+  const approvedIsIntact = () => Boolean(approved) && autoUpdater.installerPath === approved.filePath && signature.stillMatches(approved.filePath, approved.facts);
+
+  /** Pengganti autoInstallOnAppQuit, yang akan memasang unduhan tanpa menunggu pemeriksaan ini. */
+  function installOnQuit(_event, exitCode) {
+    if (installing || exitCode !== 0 || !approved) return;
+    if (approvedIsIntact()) autoUpdater.install(true, false);
+    else logError('pembaruan', new Error('unduhan berubah sesudah diperiksa, tidak dipasang saat keluar'));
+  }
+
+  function emitDownloaded(version) {
+    emitStatus({
+      state: 'downloaded',
+      source: config.provider,
+      latestVersion: version,
+      percent: 100,
+      message: `Versi ${version} selesai diunduh dan siap dipasang.`,
+    });
   }
 
   function ensureElectronUpdater() {
     if (autoUpdater) return autoUpdater;
-    const mod = require('electron-updater');
-    autoUpdater = mod.autoUpdater;
+    autoUpdater = loadUpdater();
     autoUpdater.autoDownload = false;
-    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.autoInstallOnAppQuit = !mustBeSigned; // dengan tanda tangan, installOnQuit yang memasangnya
     autoUpdater.logger = null;
 
     if (!electronUpdaterWired) {
@@ -283,6 +378,7 @@ function createUpdaterController(electronApp, getMainWindow) {
         emitStatus({ state: 'checking', message: 'Memeriksa pembaruan terbaru...' });
       });
       autoUpdater.on('update-available', (info) => {
+        offered = info;
         showWindowsUpdateNotification(info.version);
         emitStatus({
           state: 'available',
@@ -311,13 +407,7 @@ function createUpdaterController(electronApp, getMainWindow) {
         });
       });
       autoUpdater.on('update-downloaded', (info) => {
-        emitStatus({
-          state: 'downloaded',
-          source: config.provider,
-          latestVersion: info.version,
-          percent: 100,
-          message: `Versi ${info.version} selesai diunduh dan siap dipasang.`,
-        });
+        if (!mustBeSigned) emitDownloaded(info.version); // selain itu menunggu approveDownload
       });
       autoUpdater.on('error', (err) => {
         reportError(err);
@@ -344,7 +434,8 @@ function createUpdaterController(electronApp, getMainWindow) {
       await updater.checkForUpdates();
       return { ok: true, state: state.state };
     } catch (err) {
-      if (!silent) reportError(err);
+      if (silent) logError('pembaruan', err);
+      else reportError(err);
       return { ok: false, state: state.state };
     }
   }
@@ -356,7 +447,10 @@ function createUpdaterController(electronApp, getMainWindow) {
     try {
       const updater = ensureElectronUpdater();
       emitStatus({ state: 'downloading', percent: 1, message: 'Memulai unduhan pembaruan...' });
-      await updater.downloadUpdate();
+      approved = null;
+      const facts = mustBeSigned ? await fetchFacts(offered) : null;
+      const [filePath] = (await updater.downloadUpdate()) || [];
+      if (facts) await approveDownload(filePath, facts);
       return { ok: true };
     } catch (err) {
       reportError(err);
@@ -366,25 +460,74 @@ function createUpdaterController(electronApp, getMainWindow) {
 
   /**
    * Periksa apakah ada yang bisa dipasang, tanpa menjalankannya. Pemasang menutup aplikasi, jadi pemanggil harus
-   * membereskan dokumen yang belum disimpan dulu, baru memanggil `run`.
+   * membereskan dokumen yang belum disimpan dulu, baru memanggil `run`. Bila `run` mengembalikan kalimat, installer
+   * tidak jadi dijalankan dan kalimat itu alasannya. Hasilnya berupa Promise bila tanda tangan file harus diperiksa.
+   * @param acceptUnsigned pengguna sudah diperingatkan bahwa file pilihannya tidak bertanda tangan
    */
-  function prepareInstall(manualExePath = null) {
+  function prepareInstall(manualExePath = null, { acceptUnsigned = false } = {}) {
     const exeToRun = manualExePath || (state.source === 'local' ? state.localInstallerPath : null);
     if (exeToRun) {
       const problem = checkInstaller(exeToRun);
       if (problem) return { ok: false, error: problem };
+      if (mustBeSigned) return prepareSignedFile(exeToRun, acceptUnsigned);
       return {
         ok: true,
         run() {
-          const child = spawn(exeToRun, [], { detached: true, stdio: 'ignore' });
-          child.on('error', (err) => console.error('Installer gagal dijalankan:', err.message));
-          child.unref();
+          start(exeToRun);
           electronApp.quit();
         },
       };
     }
-    if (autoUpdater && state.state === 'downloaded') return { ok: true, run: () => autoUpdater.quitAndInstall(false, true) };
+    if (autoUpdater && state.state === 'downloaded') return { ok: true, run: runDownloaded };
     return { ok: false, error: 'Belum ada paket pembaruan yang siap dipasang.' };
+  }
+
+  function runDownloaded() {
+    // Diperiksa sekali lagi: sejak selesai diunduh file itu bisa berjam-jam berada di folder yang bisa ditulisi program lain.
+    if (mustBeSigned && !approvedIsIntact()) {
+      emitStatus({ state: 'error', message: CHANGED_AFTER_CHECK });
+      return CHANGED_AFTER_CHECK;
+    }
+    installing = true;
+    autoUpdater.quitAndInstall(false, true);
+    return null;
+  }
+
+  /**
+   * Installer dari flashdisk atau folder jaringan bisa diganti orang lain kapan saja. Karena itu yang diperiksa dan
+   * dijalankan adalah salinannya di folder sementara; sisanya dibersihkan main.js saat aplikasi dibuka lagi.
+   */
+  async function prepareSignedFile(source, acceptUnsigned) {
+    let dir = null;
+    const refuse = (error) => {
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      return { ok: false, error };
+    };
+    try {
+      const content = readSignatureBeside(source);
+      if (content === null && !acceptUnsigned) return { ok: false, unsigned: true, error: 'Installer ini tidak punya tanda tangan pembuat aplikasi.' };
+      const facts = content === null ? null : signature.readSignature(content, publicKeys);
+      const wrong = 'Installer ini tidak dijalankan karena tanda tangannya tidak cocok. Isinya mungkin rusak atau diubah orang lain. Salin ulang installer beserta file .sig-nya dari sumbernya.';
+      if (content !== null && !facts) return refuse(wrong);
+      dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pdfpro-pasang-'));
+      const copy = path.join(dir, path.basename(source));
+      await fs.promises.copyFile(source, copy);
+      const actual = await signature.measureFile(copy);
+      if (facts && !signature.matches(facts, actual)) return refuse(wrong);
+      return {
+        ok: true,
+        run() {
+          if (!signature.stillMatches(copy, actual)) return CHANGED_AFTER_CHECK;
+          installing = true; // unduhan yang menunggu tidak ikut dipasang: dua pemasang sekaligus saling mengganggu
+          start(copy);
+          electronApp.quit();
+          return null;
+        },
+      };
+    } catch (err) {
+      logError('pembaruan, menyiapkan installer', err);
+      return refuse(err.code === 'ENOSPC' ? 'Ruang penyimpanan tidak cukup untuk menyiapkan installer.' : 'Installer tidak bisa dibaca. Salin dulu ke komputer ini, lalu pilih lagi.');
+    }
   }
 
   function scheduleStartupCheck() {

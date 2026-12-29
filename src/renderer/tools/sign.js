@@ -238,10 +238,11 @@
             t.sizes[box.art.mark ? 'mark' : 'sign'] = box.wNorm * t.viewer.pages[box.pageIndex].width;
           }
           redrawCopies(t);
-          t.touch();
+          t.touch(t.boxes.boxes.length > 0);
         },
       });
-      t.viewer.on('mount', (page) => drawCopies(t, page));
+      // Tanda tangan ditaruh dengan ketukan, dan tanda centang sering diketuk berturut-turut: itu bukan ketukan ganda untuk memperbesar.
+      t.viewer.on('mount', (page) => drawCopies(t, page)).finger(() => (t.armed ? { use: 'page', zoom: false } : null));
       const { root } = t.viewer;
       root.addEventListener('pointermove', (e) => t.armed && follow(t, e));
       root.addEventListener('pointerleave', () => (t.cursor.hidden = true));
@@ -306,6 +307,12 @@
       t.boxes.set([]);
     },
     hidden: (t) => arm(t, null),
+    draft: ({ boxes: { boxes } }, pack) => (boxes.length ? { boxes: boxes.map((b) => ({ ...b, art: pack(b.art) })) } : null),
+    restore(t, { boxes }, { unpack }) {
+      const { fits, lost } = S.drafts.sift(t, boxes.map((b) => ({ ...b, art: unpack(b.art) })), () => 'tempelan tanda tangan', (b) => Boolean(b.art));
+      if (fits.length) t.boxes.restore(fits);
+      return lost;
+    },
 
     undo: ({ boxes }) => boxes.undo(),
     redo: ({ boxes }) => boxes.redo(),

@@ -13,7 +13,9 @@ const zlib = require('node:zlib');
 const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
 const JSZip = require('jszip');
 const core = require('./pdf-core');
+const { DiskSource } = require('./disk-source');
 const baseEngine = require('./pdf-engine');
+const { skipEmptyMatch } = require('./pdf-text-layer');
 
 const { getMuPDF, destroyQuietly, clamp, finiteOr, getCatalog } = core;
 const parsePdfDate = (text) => core.parsePdfDate(String(text || '').trim());
@@ -35,13 +37,14 @@ function fail(err, fallbackMessage) {
   if (err instanceof SecurityError || err instanceof core.PdfOpenError) {
     return { ...core.failure(err, fallbackMessage), ...(err.extra || {}) };
   }
+  core.reportError('pdf-security-engine', err);
   const raw = `${err?.code || ''} ${err?.message || err || ''}`;
   if (/ENOSPC/.test(raw)) return { ok: false, code: 'DISK_FULL', error: 'Ruang penyimpanan penuh. File tidak disimpan.' };
   if (/EACCES|EPERM|EBUSY|EROFS/.test(raw)) {
     return { ok: false, code: 'WRITE_FAILED', error: 'Lokasi atau file tujuan tidak bisa ditulis. Tutup file yang sedang terbuka, atau pilih folder lain.' };
   }
   if (/ENOENT|ENOTDIR|EEXIST/.test(raw)) return { ok: false, code: 'WRITE_FAILED', error: 'Folder tujuan tidak ditemukan, atau yang dipilih bukan folder.' };
-  if (/memory|allocation|malloc|Array buffer/i.test(raw)) {
+  if (core.isOutOfMemory(err) || /memory|allocation/i.test(raw)) {
     return { ok: false, code: 'OUT_OF_MEMORY', error: 'Memori tidak cukup untuk memproses dokumen ini. Proses per bagian halaman, atau tutup dokumen lain.' };
   }
   return { ok: false, code: 'FAILED', error: fallbackMessage };
@@ -86,14 +89,14 @@ function authenticate(pdfDoc, password) {
 }
 
 /** Buka sumber; password yang diketik terurai (NFD) dicoba juga dalam bentuk gabungan seperti yang disimpan pembuat PDF. */
-function openSource(mupdf, filePath, password = '') {
+function openSource(mupdf, filePath, password = '', options = {}) {
   const raw = String(password ?? '');
   try {
-    return core.openAuthenticatedPdf(mupdf, filePath, raw);
+    return core.openAuthenticatedPdf(mupdf, filePath, raw, options);
   } catch (err) {
     const composed = raw.normalize('NFKC');
     if (err?.code !== 'PASSWORD_WRONG' || composed === raw) throw err;
-    return core.openAuthenticatedPdf(mupdf, filePath, composed);
+    return core.openAuthenticatedPdf(mupdf, filePath, composed, options);
   }
 }
 
@@ -1495,11 +1498,10 @@ const COMMENT_TYPES = new Set([
   'Text', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Stamp', 'Caret', 'Ink', 'Popup', 'Redact',
 ]);
 
-function isLinearized(bytes) {
-  const head = bytes.toString('latin1', 0, 1024);
+function isLinearized(head, size) {
   const at = head.indexOf('/Linearized');
   const length = at < 0 ? null : /\/L\s+(\d+)/.exec(head.slice(Math.max(0, at - 200), at + 400));
-  return Boolean(length) && Number(length[1]) === bytes.length; // file yang ditambahi setelahnya bukan lagi "tampilan web cepat"
+  return Boolean(length) && Number(length[1]) === size; // file yang ditambahi setelahnya bukan lagi "tampilan web cepat"
 }
 
 function countOutline(pdfDoc) {
@@ -1537,10 +1539,13 @@ async function getDocumentProperties(payload = {}) {
   const { filePath, password = '' } = payload;
   let pdfDoc = null;
   let probe = null;
+  let source = null;
+  let stream = null;
   try {
     const mupdf = await getMuPDF();
-    pdfDoc = openSource(mupdf, filePath, password);
-    const bytes = fs.readFileSync(filePath);
+    pdfDoc = openSource(mupdf, filePath, password, { fromDisk: true });
+    source = new DiskSource(filePath);
+    stream = new mupdf.Stream(source);
     const stat = fs.statSync(filePath);
     const root = getCatalog(pdfDoc);
     const { meta, xmp } = readMetadata(pdfDoc);
@@ -1573,7 +1578,7 @@ async function getDocumentProperties(payload = {}) {
     }));
 
     const encrypted = core.isEncrypted(pdfDoc);
-    probe = mupdf.Document.openDocument(bytes, 'application/pdf').asPDF();
+    probe = mupdf.Document.openDocument(stream, 'application/pdf').asPDF(); // belum diberi password
     const needsOpenPassword = Boolean(probe.needsPassword());
     const access = encrypted ? authenticate(probe, password) : 0;
     const permissions = readPermissions(pdfDoc);
@@ -1599,12 +1604,12 @@ async function getDocumentProperties(payload = {}) {
     if (custom.GTS_PDFXVersion) standards.push(custom.GTS_PDFXVersion);
     const extension = readDict(readDict(root.get('Extensions'))?.get('ADBE'))?.get('ExtensionLevel');
 
-    return finish({
+    const properties = {
       ok: true,
       filePath,
       fileName: path.basename(filePath),
       folder: path.dirname(filePath),
-      fileSize: bytes.length,
+      fileSize: source.stat.size,
       fileCreatedAt: stat.birthtime.toISOString(),
       fileModifiedAt: stat.mtime.toISOString(),
       pdfVersion: (pdfDoc.getMetaData('format') || '').replace(/^PDF\s*/i, '') || null,
@@ -1625,7 +1630,7 @@ async function getDocumentProperties(payload = {}) {
         permissions,
       },
       tagged: isTrue(readDict(root.get('MarkInfo'))?.get('Marked')) && Boolean(readDict(root.get('StructTreeRoot'))),
-      fastWebView: isLinearized(bytes),
+      fastWebView: isLinearized(source.head(1024).toString('latin1'), source.stat.size),
       language: stringOf(root.get('Lang')) || null,
       initialView: readInitialView(pdfDoc),
       standards,
@@ -1644,11 +1649,15 @@ async function getDocumentProperties(payload = {}) {
         comments: counts.comments,
         links: counts.links,
       },
-    }, sourceWarnings(pdfDoc));
+    };
+    const warnings = sourceWarnings(pdfDoc);
+    [pdfDoc, source].forEach(core.confirmRead);
+    return finish(properties, warnings);
   } catch (err) {
     return fail(err, 'Gagal membaca properti dokumen. File mungkin rusak.');
   } finally {
-    destroyQuietly(probe, pdfDoc);
+    destroyQuietly(probe, stream, pdfDoc);
+    source?.close();
   }
 }
 
@@ -5790,7 +5799,7 @@ class Matcher {
     re.lastIndex = 0;
     for (let m = re.exec(text); m; m = re.exec(text)) {
       if (!m[0]) {
-        re.lastIndex++;
+        skipEmptyMatch(re, text);
         continue;
       }
       let [from, to] = (rule.pick ? rule.pick(m) : [m.index, m.index + m[0].length]) || [0, 0];

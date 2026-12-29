@@ -6,8 +6,9 @@
 // txt, md, html, dan csv selalu memakai perender bawaan pada mode 'auto': Word tidak mengenal Markdown,
 // merusak tata letak halaman web, dan Excel membuang nol di depan angka CSV.
 //
-// Berjalan di proses utama karena perender bawaan membutuhkan BrowserWindow. Semua yang bersentuhan dengan
-// proses Office ada di office-com-export.ps1; di sini hanya batas waktu, pembatalan, dan urutannya.
+// Berjalan di proses utama karena perender bawaan membutuhkan BrowserWindow. Membongkar dan membaca dokumennya
+// dikerjakan proses pekerja (inWorker), jadi file yang rusak tidak bisa menjatuhkan aplikasi. Semua yang bersentuhan
+// dengan proses Office ada di office-com-export.ps1; di sini hanya batas waktu, pembatalan, dan urutannya.
 // ============================================================================
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,6 +16,7 @@ const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const core = require('./pdf-core');
+const { ConvertError, extensionOf, serverOf, homeOf, isAway, openPackage, isEncryptedOffice, readSource, inspectSource, LIMITS } = require('./office-source');
 
 const PROGRAM_OF = {
   doc: 'Word', docx: 'Word', rtf: 'Word', odt: 'Word',
@@ -45,16 +47,7 @@ const BUILTIN_WARNING = {
   pptx: 'Dibuat dengan mesin bawaan, bukan Microsoft PowerPoint. Tampilan slide bisa berbeda dari aslinya.',
 };
 
-const extensionOf = (filePath) => path.extname(filePath || '').slice(1).toLowerCase();
 const unique = (list) => [...new Set(list)];
-
-/** Kegagalan yang pesannya sudah layak dibaca pengguna. */
-class ConvertError extends Error {
-  constructor(message, code = null) {
-    super(message);
-    if (code) this.code = code;
-  }
-}
 const cancelledError = () => Object.assign(new Error('Dibatalkan.'), { cancelled: true });
 const throwIfAborted = (signal) => {
   if (signal?.aborted) throw cancelledError();
@@ -114,23 +107,47 @@ async function detectOfficeEngines() {
 // ============================================================================
 // 2. PEMERIKSAAN SUMBER
 // ============================================================================
-const CFB_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-const utf16 = (s) => Buffer.from(s, 'utf16le');
-
-/** Dokumen Office/ODF yang isinya terenkripsi password buka. File .doc/.xls lama hanya dikenali oleh Office sendiri. */
-async function isEncryptedDocument(bytes, ext) {
-  if (bytes.subarray(0, 8).equals(CFB_MAGIC)) {
-    return bytes.includes(utf16('EncryptedPackage')) || (ext === 'ppt' && bytes.includes(utf16('EncryptedSummary')));
-  }
-  if (['odt', 'ods', 'odp'].includes(ext)) {
-    try {
-      const zip = await require('jszip').loadAsync(bytes);
-      return /encryption-data/.test((await zip.file('META-INF/manifest.xml')?.async('string')) || '');
-    } catch {
-      return false;
+/** Fungsi yang dipanggil di proses pekerja. Kegagalannya dikirim sebagai data, karena jenis Error hilang di perjalanan antarproses. */
+const asJob = (task) => async (payload) => {
+  try {
+    return { ok: true, ...(await task(payload)) };
+  } catch (err) {
+    if (err instanceof ConvertError) return { ok: false, error: err.message, code: err.code };
+    const large = err instanceof RangeError || err?.code === 'ERR_STRING_TOO_LONG';
+    if (large || err?.code === 'ENOSPC') core.reportError('office-to-pdf-engine', err, payload);
+    if (err?.code === 'ENOSPC') return { ok: false, error: 'Ruang penyimpanan penuh, jadi file ini tidak bisa diolah. Kosongkan sebagian ruang di drive Windows, lalu coba lagi.', code: 'DISK_FULL' };
+    if (large) {
+      return { ok: false, error: 'File ini terlalu besar atau terlalu rumit untuk diolah. Bagi menjadi beberapa file, atau simpan sebagai PDF langsung dari aplikasi aslinya.', code: 'TOO_LARGE' };
     }
+    return { ok: false, detail: String(err?.message || err) };
   }
-  return false;
+};
+const inspectOfficeSource = asJob(inspectSource);
+/** Susun HTML yang akan dicetak ke `htmlPath`. → { ok, warnings, print } */
+const buildOfficeHtml = asJob(async ({ filePath, options, htmlPath }) => {
+  const { html, warnings, print } = await buildHtml(filePath, options);
+  fs.writeFileSync(htmlPath, html, 'utf8');
+  return { warnings, print };
+});
+
+/** Jalankan salah satunya di proses pekerja; di Node biasa langsung di sini. Pembatalan mematikan pekerjanya. */
+async function inWorker(api, payload, { ctx, signal }) {
+  throwIfAborted(signal);
+  const res = await (ctx.callJob ? ctx.callJob(api, payload) : { inspectOfficeSource, buildOfficeHtml }[api](payload));
+  if (res.cancelled) throw cancelledError();
+  throwIfAborted(signal);
+  if (res.ok) return res;
+  if (res.code === 'ENGINE_STOPPED') throw new ConvertError('Pengolahan file ini berhenti mendadak, biasanya karena filenya rusak atau isinya terlalu besar. File aslinya tidak berubah. Coba simpan ulang di aplikasi aslinya, atau bagi menjadi beberapa file.', res.code);
+  throw res.error ? new ConvertError(res.error, res.code) : new Error(res.detail);
+}
+
+/**
+ * Periksa dokumen yang akan dibuka Office atau LibreOffice, sekali saja walau dicoba dengan beberapa mesin.
+ * → { filePath, encrypted, warnings }; yang dibuka harus `filePath` ini, karena bisa berupa salinan tanpa tautan ke server lain.
+ */
+async function inspectTask(task, run) {
+  if (!task.source) run.report(task, null);
+  return (task.source ??= await inWorker('inspectOfficeSource', { filePath: path.resolve(task.filePath), copyDir: path.join(run.workDir, `bersih-${task.index}`) }, run));
 }
 
 const passwordFailure = (password) =>
@@ -304,14 +321,17 @@ const OFFICE_WARNINGS = {
   HIDDEN_SLIDES: 'Presentasi ini punya slide tersembunyi. Periksa apakah slide itu seharusnya ikut di PDF.',
 };
 
+const hresultText = (code) => (Number.isInteger(code) ? `0x${(code >>> 0).toString(16).toUpperCase()}` : 'tidak ada');
+
 /** Terjemahkan kegagalan skrip COM. Pesan Office sendiri memakai bahasa Office, jadi hanya dicocokkan, tidak ditampilkan. */
-async function officeFailure(app, outcome, item) {
-  const ext = extensionOf(item.filePath);
+function officeFailure(app, outcome, { password, encrypted, ext }) {
   if (outcome.timedOut) return new ConvertError(`Microsoft ${app} tidak merespons saat mengolah file ini, jadi prosesnya dihentikan.`);
   if (outcome.stage === 'copy') return new ConvertError('File ini tidak bisa dibaca karena dikunci aplikasi lain atau Anda tidak punya izin.');
   const wrongPassword = /password|kata sandi|sandi\b/i.test(outcome.detail || '');
-  if (!outcome.opened && (wrongPassword || (await isEncryptedDocument(fs.readFileSync(item.filePath), ext)))) return passwordFailure(item.password);
+  if (!outcome.opened && (wrongPassword || encrypted)) return passwordFailure(password);
   if (/EMPTY_DECK/.test(outcome.detail || '')) return new ConvertError('Presentasi ini tidak punya slide.');
+  // Kalimat Office bisa menyebut isi dokumennya, jadi yang dicatat hanya kodenya.
+  core.reportError('office-to-pdf-engine', `${app} gagal ${outcome.opened ? 'mengekspor' : 'membuka'} file .${ext}, kode ${hresultText(outcome.hresult)}`);
   if (!outcome.opened) return new ConvertError(`Microsoft ${app} tidak bisa membuka file ini. Filenya mungkin rusak.`);
   if (app === 'Excel') return new ConvertError('Excel membuka file ini tetapi tidak bisa mengekspornya. Semua lembarnya mungkin kosong atau tersembunyi.');
   return new ConvertError(`Microsoft ${app} membuka file ini tetapi gagal mengekspornya ke PDF.`);
@@ -324,18 +344,21 @@ async function convertWithOffice(app, tasks, run) {
   const script = path.join(workDir, 'office-com-export.ps1');
   if (!fs.existsSync(script)) fs.writeFileSync(script, fs.readFileSync(path.join(__dirname, 'office-com-export.ps1')));
 
-  let queue = tasks.map((task, i) => ({ index: task.index, filePath: path.resolve(task.filePath), outputPath: path.join(workDir, `office-${app}-${task.index}-${i}.pdf`), copyDir: path.join(workDir, `salinan-${app}-${task.index}`), password: task.password }));
+  let queue = [];
   const byIndex = new Map(tasks.map((t) => [t.index, t]));
-  for (const item of [...queue]) {
-    const task = byIndex.get(item.index);
-    // PowerPoint menampilkan dialog password yang menggantung, jadi harus dicegah sebelum file dibuka.
-    if (app === 'PowerPoint') {
-      const encrypted = await isEncryptedDocument(fs.readFileSync(item.filePath), extensionOf(item.filePath));
-      if (encrypted && !item.password) task.failure = passwordFailure('');
-      if (!encrypted) item.password = '';
+  for (const task of tasks) {
+    try {
+      const { filePath, encrypted } = await inspectTask(task, run);
+      // PowerPoint menampilkan dialog password yang menggantung, jadi harus dicegah sebelum file dibuka.
+      if (app === 'PowerPoint' && encrypted && !task.password) throw passwordFailure('');
+      const password = app === 'PowerPoint' && !encrypted ? '' : task.password;
+      queue.push({ index: task.index, filePath, outputPath: path.join(workDir, `office-${app}-${task.index}.pdf`), copyDir: path.join(workDir, `salinan-${app}-${task.index}`), password });
+    } catch (err) {
+      if (err.cancelled) throw err;
+      if (!(err instanceof ConvertError)) core.reportError('office-to-pdf-engine', err, task);
+      task.failure = err instanceof ConvertError ? err : new ConvertError('File ini tidak bisa dibaca. Filenya mungkin rusak.');
     }
   }
-  queue = queue.filter((i) => !byIndex.get(i.index).failure);
 
   while (queue.length) {
     throwIfAborted(signal);
@@ -363,13 +386,14 @@ async function convertWithOffice(app, tasks, run) {
         fs.rmSync(item.outputPath, { force: true });
         task.warnings = outcome.warnings.map((w) => OFFICE_WARNINGS[w]).filter(Boolean);
       } else {
-        task.failure = await officeFailure(app, outcome, item);
+        task.failure = officeFailure(app, outcome, { password: item.password, encrypted: task.source.encrypted, ext: extensionOf(task.filePath) });
       }
     }
     queue = queue.filter((i) => !session.results.has(i.index));
     const hung = [...session.results.values()].some((r) => r.timedOut);
     // Lanjutkan sisanya di instance baru, kecuali instance-nya milik pengguna yang sedang macet.
     if (!progressed || session.fatal || (hung && session.shared)) {
+      core.reportError('office-to-pdf-engine', `${app} tidak bisa dipakai (${session.fatal?.kind || 'tidak ada kemajuan'}): ${session.fatal?.detail || 'tanpa keterangan'}`, tasks);
       const reason = session.shared && app !== 'PowerPoint' ? `Microsoft ${app} yang sedang Anda pakai tidak bisa dipinjam` : `Microsoft ${app} tidak bisa dijalankan`;
       for (const item of queue) byIndex.get(item.index).failure = new ConvertError(`${reason} untuk mengekspor file ini.`);
       return;
@@ -383,8 +407,8 @@ async function convertWithOffice(app, tasks, run) {
 async function convertWithLibreOffice(task, run) {
   const { workDir, signal, options, ctx } = run;
   const ext = extensionOf(task.filePath);
-  const bytes = fs.readFileSync(task.filePath);
-  if (await isEncryptedDocument(bytes, ext)) {
+  const { filePath, encrypted } = await inspectTask(task, run);
+  if (encrypted) {
     throw new ConvertError('Dokumen berpassword tidak bisa dibuka lewat LibreOffice. Buka dulu di aplikasi aslinya lalu simpan tanpa password.');
   }
   const { libreoffice } = ctx.engines || (await locateEngines());
@@ -392,7 +416,7 @@ async function convertWithLibreOffice(task, run) {
   fs.mkdirSync(path.join(dir, 'hasil'), { recursive: true });
   // Salinan: LibreOffice menaruh file kunci di samping dokumen yang dibukanya.
   const source = path.join(dir, `dokumen.${ext}`);
-  fs.writeFileSync(source, bytes);
+  fs.copyFileSync(filePath, source);
   // Profil sendiri supaya tidak menumpang (atau menutup) LibreOffice yang sedang dipakai pengguna.
   const profile = pathToFileURL(path.join(workDir, 'profil-libre')).href;
   const args = [`-env:UserInstallation=${profile}`, '--headless', '--norestore', '--nolockcheck', '--nodefault', '--convert-to', 'pdf', '--outdir', path.join(dir, 'hasil'), source];
@@ -412,7 +436,10 @@ async function convertWithLibreOffice(task, run) {
       if (reason || err) reject(reason || err);
       else resolve();
     };
-    child.on('error', () => settle(new ConvertError('LibreOffice tidak bisa dijalankan.')));
+    child.on('error', (err) => {
+      core.reportError('office-to-pdf-engine', err);
+      settle(new ConvertError('LibreOffice tidak bisa dijalankan.'));
+    });
     child.on('close', () => settle(null));
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -497,22 +524,18 @@ const IMAGE_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gi
 
 /** Paket docx/pptx: bagian XML, relasi, dan gambar sebagai data URI. */
 async function openOoxml(filePath, kind) {
-  const JSZip = require('jszip');
   const { DOMParser } = require('@xmldom/xmldom');
-  const bytes = fs.readFileSync(filePath);
-  if (await isEncryptedDocument(bytes, extensionOf(filePath))) throw new ConvertError('Dokumen berpassword hanya bisa diubah bila Microsoft Office terpasang di komputer ini.', 'PASSWORD_REQUIRED');
-  let zip;
-  try {
-    zip = await JSZip.loadAsync(bytes);
-  } catch {
-    throw new ConvertError(`File ini rusak atau bukan file ${kind} yang sebenarnya.`);
-  }
+  const bytes = readSource(filePath);
+  if (isEncryptedOffice(bytes, extensionOf(filePath))) throw new ConvertError('Dokumen berpassword hanya bisa diubah bila Microsoft Office terpasang di komputer ini.', 'PASSWORD_REQUIRED');
+  const zip = await openPackage(bytes, kind);
+  zip.ensureWithin();
   const images = new Map();
   const pkg = {
+    bytes,
     zip,
     warnings: new Set(),
     async xml(name) {
-      const text = await zip.file(name)?.async('string');
+      const text = zip.read(name, LIMITS.xml)?.toString();
       if (!text) return null;
       const quiet = () => {};
       const doc = new DOMParser({ errorHandler: { warning: quiet, error: quiet, fatalError: () => { throw new ConvertError(`File ini rusak: bagian "${path.posix.basename(name)}" tidak terbaca.`); } } }).parseFromString(text, 'text/xml');
@@ -538,7 +561,7 @@ async function openOoxml(filePath, kind) {
       for (const r of Object.values(rels)) {
         if (r.type !== 'image' || r.external || images.has(r.target)) continue;
         const mime = IMAGE_MIME[r.target.split('.').pop().toLowerCase()];
-        const data = mime && (await zip.file(r.target)?.async('base64'));
+        const data = mime && zip.read(r.target)?.toString('base64');
         images.set(r.target, data ? `data:${mime};base64,${data}` : null);
       }
     },
@@ -599,7 +622,7 @@ const A4 = PAPER.a4.size;
 const MARGIN_40 = [40, 40, 40, 40];
 
 function buildText(filePath, page) {
-  const raw = decodeText(fs.readFileSync(filePath)).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const raw = decodeText(readSource(filePath)).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   // Form feed adalah ganti halaman pada laporan teks lama.
   const pages = raw.replace(/\f$/, '').split('\f').map((t) => `<pre>${escapeHtml(t)}</pre>`);
   return {
@@ -615,7 +638,7 @@ pre + pre { break-before: page; }`,
 }
 
 function buildMarkdown(filePath, page) {
-  const source = decodeText(fs.readFileSync(filePath)).replace(/^\uFEFF/, '');
+  const source = decodeText(readSource(filePath)).replace(/^\uFEFF/, '');
   return {
     html: htmlPage(
       titleOf(filePath),
@@ -819,7 +842,7 @@ function parseCsv(text) {
 }
 
 function buildCsv(filePath, page, options) {
-  const { rows } = parseCsv(decodeText(fs.readFileSync(filePath)));
+  const { rows } = parseCsv(decodeText(readSource(filePath)));
   if (!rows.length) throw new ConvertError('File CSV ini kosong.');
   const columns = rows.reduce((n, r) => Math.max(n, r.length), 0);
   const widths = Array.from({ length: columns }, (_, c) => core.clamp(rows.slice(0, 2000).reduce((n, r) => Math.max(n, (r[c] || '').length), 0), 3, 45));
@@ -1019,9 +1042,11 @@ async function buildXlsx(filePath, options, locale = null) {
   const ExcelJS = require('exceljs');
   const pkg = await openOoxml(filePath, 'Excel');
   const workbook = new ExcelJS.Workbook();
+  pkg.zip.verify(); // ExcelJS membongkar semua bagian tanpa batas
   try {
-    await workbook.xlsx.readFile(filePath);
-  } catch {
+    await workbook.xlsx.load(pkg.bytes);
+  } catch (err) {
+    if (err instanceof RangeError || err?.code === 'ERR_STRING_TOO_LONG') throw err;
     throw new ConvertError('Workbook ini rusak atau memakai fitur yang tidak dikenal mesin bawaan.');
   }
   const loc = locale || systemLocale();
@@ -1042,7 +1067,7 @@ async function buildXlsx(filePath, options, locale = null) {
   };
   const state = { missingResults: false };
   const warnings = new Set();
-  if (Object.keys(pkg.zip.files).some((n) => /^xl\/(charts|diagrams)\/[^/]+\.xml$/.test(n))) warnings.add('Grafik dan diagram di workbook ini tidak bisa digambar oleh mesin bawaan, jadi tidak ada di PDF.');
+  if (pkg.zip.names().some((n) => /^xl\/(charts|diagrams)\/[^/]+\.xml$/.test(n))) warnings.add('Grafik dan diagram di workbook ini tidak bisa digambar oleh mesin bawaan, jadi tidak ada di PDF.');
   const rules = [];
   const blocks = [];
   let maxColumns = 0;
@@ -2114,7 +2139,7 @@ async function buildPptx(filePath) {
           });
           const pad = (name, fallback) => round(attr(tcPr, name) === null ? fallback : emu(attr(tcPr, name)));
           const run = head && medium ? { bold: true, color: '#ffffff' } : {};
-          return `<td colspan="${attr(tc, 'gridSpan') || 1}" rowspan="${attr(tc, 'rowSpan') || 1}" style="${background ? `background:${background};` : ''}${borders.join('')}vertical-align:${{ ctr: 'middle', b: 'bottom' }[attr(tcPr, 'anchor')] || 'top'};padding:${pad('marT', 3.6)}pt ${pad('marR', 7.2)}pt ${pad('marB', 3.6)}pt ${pad('marL', 7.2)}pt">${paragraphs(kid(tc, 'txBody'), [kid(presentation, 'defaultTextStyle')].filter(Boolean), part.rels, run)}</td>`;
+          return `<td colspan="${num(attr(tc, 'gridSpan'), 1)}" rowspan="${num(attr(tc, 'rowSpan'), 1)}" style="${background ? `background:${background};` : ''}${borders.join('')}vertical-align:${{ ctr: 'middle', b: 'bottom' }[attr(tcPr, 'anchor')] || 'top'};padding:${pad('marT', 3.6)}pt ${pad('marR', 7.2)}pt ${pad('marB', 3.6)}pt ${pad('marL', 7.2)}pt">${paragraphs(kid(tc, 'txBody'), [kid(presentation, 'defaultTextStyle')].filter(Boolean), part.rels, run)}</td>`;
         });
         return `<tr style="height:${round(emu(attr(tr, 'h')))}pt">${cells.join('')}</tr>`;
       });
@@ -2194,7 +2219,7 @@ table { border-collapse: collapse; table-layout: fixed; }`,
 // ============================================================================
 // 10. CETAK LEWAT JENDELA TERSEMBUNYI
 // ============================================================================
-/** Susun dokumen menjadi { html, landscape, warnings, print?, sourceFile? }. `page` hanya dipakai format tanpa halaman sendiri. */
+/** Susun dokumen menjadi { html, landscape, warnings, print? }. `page` hanya dipakai format tanpa halaman sendiri. */
 async function buildHtml(filePath, options = {}) {
   const ext = extensionOf(filePath);
   const page = { size: PAPER[options.paper || 'a4'].size, landscape: options.orientation === 'landscape' };
@@ -2211,8 +2236,7 @@ async function buildHtml(filePath, options = {}) {
       return buildMarkdown(filePath, page);
     case 'html':
     case 'htm':
-      // Dibuka langsung dari foldernya supaya gambar dan CSS relatifnya ikut termuat.
-      return { sourceFile: filePath, html: null };
+      return { html: null }; // dicetak apa adanya
     default:
       return buildText(filePath, page);
   }
@@ -2226,8 +2250,57 @@ async function buildHtmlFromOfficeFile(filePath) {
 }
 
 const PRINT_PARTITION = 'cetak-dokumen';
-const guards = new Map(); // webContents.id → { host, page, folder, blocked, foreign, frames, missing }
+const guards = new Map(); // webContents.id → { home, page, folder, blocked, foreign, frames, missing }
 const guardedSessions = new WeakSet();
+
+/** Jalur Windows sebuah alamat file:. Tidak memakai fileURLToPath(): alamat dengan "..%5c" ditolaknya, padahal tetap harus diberitahukan. */
+function diskPath(url) {
+  const { pathname, hostname } = new URL(url);
+  return path.resolve((hostname ? `//${hostname}` : '') + decodeURIComponent(pathname).replace(/^\/(?=[a-z]:)/i, ''));
+}
+
+/**
+ * Pintasan di jalur ini (symlink, junction) berujung di server lain? Memeriksa filenya langsung sudah berarti mengikutinya,
+ * jadi pintasannya dibaca satu per satu tanpa diikuti.
+ */
+function leadsAway(file, home, hops = 0) {
+  if (isAway(file, home) || hops > 40) return true;
+  const { root } = path.parse(file);
+  const parts = file.slice(root.length).split(path.sep).filter(Boolean);
+  for (let i = 0, at = root; i < parts.length; i++) {
+    const folder = at;
+    at = path.join(at, parts[i]);
+    let link;
+    try {
+      if (!fs.lstatSync(at).isSymbolicLink()) continue;
+      link = fs.readlinkSync(at);
+    } catch {
+      continue; // tidak ada, atau bukan pintasan yang bisa dibaca
+    }
+    return leadsAway(path.resolve(folder, link, ...parts.slice(i + 1)), home, hops + 1);
+  }
+  return false;
+}
+
+/**
+ * Alamat ini tetap di komputer ini, atau di server tempat dokumennya sendiri berada? Diputuskan sebelum pemeriksaan disk apa pun:
+ * Windows mengirim nama pengguna dan sandi teracaknya ke server mana pun yang alamat filenya diperiksa.
+ */
+function staysHome(address, home = '') {
+  let url;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'file:') return ['data:', 'blob:', 'about:'].includes(url.protocol);
+  if (isAway(url.href, home)) return false;
+  try {
+    return !leadsAway(diskPath(url), home);
+  } catch {
+    return true; // tanda persennya rusak: tidak menunjuk file mana pun, jadi juga tidak diperiksa di disk
+  }
+}
 
 /** Letak `file` di dalam `folder`, sesudah pintasan folder diurai. null bila di luar folder itu. */
 function placeInside(folder, file) {
@@ -2266,9 +2339,7 @@ function belongsToPage(url, type, { page, folder }) {
 function noteAbsent(url, type, guard, refused) {
   let file;
   try {
-    // Tidak memakai fileURLToPath(): alamat dengan "..%5c" ditolaknya, padahal tetap harus diberitahukan.
-    const { pathname, hostname } = new URL(url);
-    file = path.resolve((hostname ? `//${hostname}` : '') + decodeURIComponent(pathname).replace(/^\/(?=[a-z]:)/i, ''));
+    file = diskPath(url);
   } catch {
     return;
   }
@@ -2280,23 +2351,20 @@ function noteAbsent(url, type, guard, refused) {
 function guardSession(session) {
   if (!session || guardedSessions.has(session)) return;
   guardedSessions.add(session);
-  session.webRequest.onBeforeRequest((details, callback) => {
-    let url = null;
-    try {
-      url = new URL(details.url);
-    } catch {
-      // alamat tak terbaca: blokir
-    }
-    const guard = guards.get(details.webContentsId);
-    const local = url && (['data:', 'blob:', 'about:'].includes(url.protocol) || (url.protocol === 'file:' && (!url.hostname || url.hostname === guard?.host)));
-    if (!local && guard) guard.blocked = true;
-    let refused = !local;
-    if (local && url.protocol === 'file:' && guard?.folder) {
-      refused = !belongsToPage(url, details.resourceType, guard);
-      noteAbsent(url, details.resourceType, guard, refused);
+  session.webRequest.onBeforeRequest(({ url, resourceType, webContentsId }, callback) => {
+    const guard = guards.get(webContentsId);
+    let refused = !staysHome(url, guard?.home);
+    if (refused) {
+      if (guard) guard.blocked = true;
+    } else if (guard?.folder && /^file:/i.test(url)) {
+      refused = !belongsToPage(url, resourceType, guard);
+      noteAbsent(url, resourceType, guard, refused);
     }
     callback({ cancel: refused });
   });
+  // Yang tidak lewat permintaan jaringan: alamat program lain (<iframe src="search-ms:…">) dan bingkai yang berisi file unduhan.
+  session.setPermissionRequestHandler?.((_contents, _permission, answer) => answer(false));
+  session.on?.('will-download', (event) => event.preventDefault());
 }
 
 function withLimit(promise, ms, signal, message) {
@@ -2335,20 +2403,28 @@ async function convertWithBuiltin(task, run) {
   const ext = extensionOf(task.filePath);
   const { BrowserWindow } = ctx;
   if (!BrowserWindow) throw new ConvertError('Mesin bawaan hanya bisa dipakai di dalam aplikasi.');
-  const built = await buildHtml(path.resolve(task.filePath), options);
-  throwIfAborted(signal);
-  let target = built.sourceFile;
-  if (!target) {
-    target = path.join(workDir, `cetak-${task.index}.html`);
-    fs.writeFileSync(target, built.html, 'utf8');
-  }
+  // Halaman web dibuka langsung dari foldernya supaya gambar dan gaya relatifnya ikut termuat; selebihnya disusun menjadi HTML dulu.
+  const isWebPage = ['html', 'htm'].includes(ext);
+  const source = path.resolve(task.filePath);
+  const target = isWebPage ? source : path.join(workDir, `cetak-${task.index}.html`);
+  const built = isWebPage ? {} : await inWorker('buildOfficeHtml', { filePath: source, options: { ...options, locale: systemLocale() }, htmlPath: target }, run);
   const win = new BrowserWindow({
     width: 960,
     height: 1200,
     show: false,
-    webPreferences: { partition: PRINT_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, webviewTag: false, spellcheck: false },
+    webPreferences: {
+      partition: PRINT_PARTITION,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      javascript: false,
+      webviewTag: false,
+      spellcheck: false,
+      // <link rel="dns-prefetch"> mencari nama situs ke jaringan tanpa melewati guardSession.
+      additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false'],
+    },
   });
-  const guard = { host: pathToFileURL(target).hostname, page: target, folder: built.sourceFile && path.dirname(target), blocked: false, foreign: false, frames: false, missing: false };
+  const guard = { home: serverOf(pathToFileURL(target).href) || homeOf(target), page: target, folder: isWebPage && path.dirname(target), blocked: false, foreign: false, frames: false, missing: false };
   const contentsId = win.webContents.id;
   guards.set(contentsId, guard);
   try {
@@ -2357,11 +2433,11 @@ async function convertWithBuiltin(task, run) {
     // Pengalihan otomatis di halaman web akan mengganti isi yang sedang dicetak.
     win.webContents.on?.('will-navigate', (event, url) => {
       event.preventDefault();
-      if (guard.folder && /^file:/i.test(url)) noteAbsent(url, 'mainFrame', guard, !belongsToPage(url, 'mainFrame', guard));
+      if (guard.folder && /^file:/i.test(url) && staysHome(url, guard.home)) noteAbsent(url, 'mainFrame', guard, !belongsToPage(url, 'mainFrame', guard));
     });
     // loadFile() tidak menyandikan "%", jadi "Diskon 50%.html" tidak akan terbuka.
     await withLimit(win.loadURL(pathToFileURL(target).href), 90_000, signal, 'Dokumen ini terlalu lama dimuat, jadi prosesnya dihentikan.');
-    const own = !built.sourceFile || (!options.paper && !options.orientation);
+    const own = !isWebPage || (!options.paper && !options.orientation);
     const [w, h] = PAPER[options.paper || 'a4'].size;
     const print = (furniture) =>
       withLimit(
@@ -2384,7 +2460,7 @@ async function convertWithBuiltin(task, run) {
     if (p && 'firstHeader' in p) bytes = await joinFirstPage(Buffer.from(await print({ header: p.firstHeader, footer: p.firstFooter })), bytes);
     task.bytes = bytes;
     task.warnings = [...(BUILTIN_WARNING[ext] ? [BUILTIN_WARNING[ext]] : []), ...(built.warnings || [])];
-    if (guard.blocked) task.warnings.push('Gambar atau gaya yang diambil dari internet tidak dimuat, karena aplikasi ini bekerja tanpa jaringan.');
+    if (guard.blocked) task.warnings.push('Gambar atau gaya yang diambil dari internet atau server lain tidak dimuat, karena aplikasi ini bekerja tanpa jaringan.');
     if (guard.foreign) task.warnings.push('Halaman ini mengambil file lain di komputer Anda, dan bagian itu tidak dimasukkan ke PDF. Gambar dan gaya hanya dimuat dari folder halaman itu sendiri.');
     if (guard.frames) task.warnings.push('Halaman ini menampilkan file lain di dalam bingkai, dan isi bingkainya tidak dimasukkan ke PDF demi keamanan. Ubah file di dalam bingkai itu secara terpisah.');
     if (guard.missing) task.warnings.push('Sebagian gambar atau gaya halaman ini tidak ditemukan di komputer, jadi tidak ada di PDF.');
@@ -2445,10 +2521,13 @@ async function saveTask(task) {
     core.destroyQuietly(doc);
   }
   if (!pageCount) throw new ConvertError('PDF yang dihasilkan kosong atau rusak, jadi tidak disimpan.');
-  const target = core.resolveSavePath(task.outputPath, core.siblingPath(task.filePath, '', '.pdf'));
+  let target;
   try {
+    target = core.resolveSavePath(task.outputPath, core.siblingPath(task.filePath, '', '.pdf'));
     core.writeFileAtomically(target, task.bytes);
   } catch (err) {
+    if (err?.keptPath) throw err; // pesannya menyebut letak hasil yang selamat
+    if (err?.code) core.reportError('office-to-pdf-engine', err, task);
     throw new ConvertError(err?.code ? 'PDF tidak bisa disimpan di lokasi itu. Pilih folder lain.' : err.message);
   }
   const outputSize = task.bytes.length;
@@ -2463,8 +2542,9 @@ async function convertItems(items, options, onProgress, ctx) {
   const results = new Array(items.length).fill(null);
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-office-'));
   let finished = 0;
+  /** `how` kosong: dokumennya baru diperiksa. */
   const report = (task, how) =>
-    onProgress?.({ stage: 'convert', current: finished, total: items.length, message: `Mengubah ${path.basename(task.filePath)} dengan ${how}` });
+    onProgress?.({ stage: 'convert', current: finished, total: items.length, message: how ? `Mengubah ${path.basename(task.filePath)} dengan ${how}` : `Memeriksa ${path.basename(task.filePath)}` });
   const run = { workDir, signal, options, ctx, report };
 
   const settle = (task, outcome) => {
@@ -2473,6 +2553,7 @@ async function convertItems(items, options, onProgress, ctx) {
   };
   const fail = (task, err) => {
     const known = err instanceof ConvertError || err instanceof core.PdfOpenError;
+    if (!known) core.reportError('office-to-pdf-engine', err, task);
     if (known) settle(task, core.failure(err, ''));
     // `detail` hanya untuk catatan teknis; pesan Node/Chromium tidak ditampilkan ke pengguna.
     else settle(task, { ok: false, error: `File .${extensionOf(task.filePath)} ini tidak bisa diubah menjadi PDF. Filenya mungkin rusak.`, detail: String(err?.message || err) });
@@ -2481,6 +2562,7 @@ async function convertItems(items, options, onProgress, ctx) {
   const conclude = async (task, engine) => {
     if (task.bytes) {
       task.engineUsed = engine;
+      if (engine !== 'builtin') task.warnings = [...(task.warnings || []), ...task.source.warnings]; // mesin bawaan tidak memuat tautan apa pun
       if (task.firstFailure) task.warnings = [`${ENGINE_LABEL[task.firstEngine]} gagal (${task.firstFailure.message}) Dipakai ${ENGINE_LABEL[engine]} sebagai gantinya.`, ...(task.warnings || [])];
       if (options.engine === 'office' && engine === 'builtin') task.warnings = [...(task.warnings || []), `File .${extensionOf(task.filePath)} diubah dengan mesin bawaan karena hasilnya lebih setia daripada lewat Microsoft Office.`];
       try {
@@ -2528,6 +2610,7 @@ async function convertItems(items, options, onProgress, ctx) {
         await convertWithOffice(app, group, run);
       } catch (err) {
         if (err?.cancelled) throw err;
+        core.reportError('office-to-pdf-engine', err, group);
         for (const task of group) if (!task.bytes) task.failure ??= new ConvertError(`Microsoft ${app} tidak bisa dijalankan untuk mengekspor file ini.`);
       }
       for (const task of group) await conclude(task, 'office');
@@ -2550,6 +2633,9 @@ async function convertItems(items, options, onProgress, ctx) {
     throwIfAborted(signal);
     onProgress?.({ stage: 'convert', current: items.length, total: items.length, message: 'Selesai' });
     return results;
+  } catch (err) {
+    if (err?.cancelled && finished) err.results = results; // yang sudah jadi tetap ada di folder pengguna
+    throw err;
   } finally {
     await fs.promises.rm(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {});
   }
@@ -2570,7 +2656,7 @@ function resolveContext(ctx) {
 /**
  * payload: { filePath, outputPath?, pageSize?:'auto'|'a3'|'a4'|'a5'|'b5'|'f4'|'letter'|'legal', orientation?:'auto'|'portrait'|'landscape',
  *            engine?:'auto'|'office'|'libreoffice'|'builtin', password? }
- * ctx: { BrowserWindow, signal? }
+ * ctx: { BrowserWindow, signal?, callJob?(api, payload) → hasil fungsi di proses pekerja }
  */
 async function officeToPdf(payload = {}, onProgress = null, ctx = null) {
   const res = await batchOfficeToPdf({ ...payload, items: [payload] }, onProgress, ctx);
@@ -2579,14 +2665,15 @@ async function officeToPdf(payload = {}, onProgress = null, ctx = null) {
   return result;
 }
 
-/** payload: { items:[{ filePath, outputPath?, password? }], pageSize?, orientation?, engine? } → { ok, results } seurut items. */
+/** payload: { items:[{ filePath, outputPath?, password? }], pageSize?, orientation?, engine? } → { ok, results } seurut items; dibatalkan: yang belum selesai null. */
 async function batchOfficeToPdf(payload = {}, onProgress = null, ctx = null) {
   try {
     const items = payload.items || [];
     if (!items.length) return { ok: false, error: 'Tidak ada file yang dipilih.' };
     return { ok: true, results: await convertItems(items, normalizeOptions(payload), onProgress, resolveContext(ctx)) };
   } catch (err) {
-    if (err?.cancelled) return { ...CANCELLED };
+    if (err?.cancelled) return { ...CANCELLED, ...(err.results ? { results: err.results } : {}) };
+    if (!(err instanceof ConvertError)) core.reportError('office-to-pdf-engine', err, payload);
     return core.failure(err instanceof ConvertError ? err : new ConvertError('Gagal mengubah dokumen menjadi PDF.'), '');
   }
 }
@@ -2596,5 +2683,7 @@ module.exports = {
   batchOfficeToPdf,
   detectOfficeEngines,
   buildHtmlFromOfficeFile,
-  _internal: { decodeText, parseCsv, formatCell, markdownToHtml, buildHtml, runOfficeSession, enginesFor, normalizeOptions, guardSession },
+  inspectOfficeSource,
+  buildOfficeHtml,
+  _internal: { decodeText, parseCsv, formatCell, markdownToHtml, buildHtml, runOfficeSession, enginesFor, normalizeOptions, guardSession, staysHome },
 };

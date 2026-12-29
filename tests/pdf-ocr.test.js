@@ -170,6 +170,7 @@ async function runTests() {
       assert.equal(res.pageCount, 5);
       assert.deepEqual(res.pages.map((x) => x.kind), ['text', 'scan', 'mixed', 'blank', 'scan']);
       assert.ok(res.pages.every((x) => x.ocr === false));
+      assert.deepEqual(res.pages.map((x) => x.needed), [false, true, true, false, true], 'pindaian yang hanya ditempeli nomor tetap perlu dikenali');
     });
 
     const scan = makePdf('pindai.pdf', [{ scan: LETTER }]);

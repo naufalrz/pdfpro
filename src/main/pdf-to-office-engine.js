@@ -1487,6 +1487,24 @@ function ocrLines(mupdf, result, width, height) {
   return out;
 }
 
+// Pindaian yang ditempeli nomor halaman atau keterangan kode QR punya sedikit teks asli, padahal isinya tetap gambar.
+// Sampul bergambar terlihat sama; bedanya baru ketahuan dari tulisan di gambarnya.
+const STAMP_LETTERS = 300;
+const STAMPED_AREA = 0.7;
+const SCAN_LETTERS = 20;
+const looksStamped = (text, g, area) => text.glyphs < STAMP_LETTERS && !g.hiddenText && g.images.reduce((n, i) => n + (i.x1 - i.x0) * (i.y1 - i.y0), 0) >= area * STAMPED_AREA;
+
+/** Hasil OCR tanpa kata yang di halamannya memang sudah berupa teks. */
+function beyondText(result, lines, width, height) {
+  const boxes = lines.filter((l) => l.chars.length).map(({ chars }) => ({
+    x0: Math.min(...chars.map((c) => c.x0)), y0: Math.min(...chars.map((c) => c.y0)),
+    x1: Math.max(...chars.map((c) => c.x1)), y1: Math.max(...chars.map((c) => c.y1)),
+  }));
+  const isNew = (w) => !boxes.some((b) => inside((w.xNorm + w.wNorm / 2) * width, (w.yNorm + w.hNorm / 2) * height, b, 2));
+  const found = (result?.lines || []).map((l) => ({ ...l, words: (l.words?.length ? l.words : [l]).filter(isNew) }));
+  return { lines: found.filter((l) => l.words.length) };
+}
+
 /**
  * Tahap pertama satu halaman: semua yang butuh dokumen PDF terbuka, termasuk potret gambar.
  * options.noImages: gambar hanya dihitung, tidak dipotret (Excel).
@@ -1520,6 +1538,14 @@ async function readPage(mupdf, pdfDoc, index, options, issues) {
           if (fromOcr) issues.ocrPages.push(pg.number);
           else issues.ocrEmpty.push(pg.number);
         }
+      }
+    } else if (looksStamped(text, g, pg.width * pg.height)) {
+      pg.stamped = true;
+      const found = options.ocr ? ocrLines(mupdf, beyondText(await options.ocr(page), lines, pg.width, pg.height), pg.width, pg.height) : [];
+      if (found.reduce((n, l) => n + l.chars.filter((c) => c.c !== ' ').length, 0) >= SCAN_LETTERS) {
+        lines = [...lines, ...found];
+        fromOcr = true;
+        issues.ocrPages.push(pg.number);
       }
     }
     const built = buildSegs(lines);
@@ -2048,6 +2074,8 @@ async function analyzeDocument({ filePath, password = '', pageRange = '', ocr = 
         : `Halaman ${shortList(unread)} berisi gambar tanpa teks (hasil pindai), jadi teksnya tidak bisa diedit. Ulangi dengan OCR menyala agar teksnya dikenali.`
     );
   }
+  const stamped = ocr ? [] : pages.filter((p) => p.stamped).map((p) => p.number);
+  if (stamped.length) warnings.push(`Halaman ${shortList(stamped)} hampir seluruhnya gambar dan hanya sedikit teksnya yang bisa diedit. Bila itu hasil pindai, ulangi dengan OCR menyala agar tulisan di gambarnya ikut dikenali.`);
   if (issues.ocrPages.length) warnings.push(`Teks halaman ${shortList(issues.ocrPages)} berasal dari pengenalan gambar (OCR). Periksa kembali angka dan nama.`);
   if (issues.scanBacks.length && !options.keepBack) warnings.push(`Gambar pindaian di belakang teks halaman ${shortList(issues.scanBacks)} tidak disertakan karena teksnya sudah dibuat bisa diedit. Foto, tanda tangan, atau cap di gambar itu hanya ada di PDF aslinya.`);
   if (issues.unmapped > Math.max(3, issues.glyphs * 0.02)) warnings.push('Sebagian huruf di PDF ini tidak punya padanan teks, jadi hasilnya bisa berisi tanda tanya atau kotak. Coba ulangi dengan OCR dari salinan bergambar.');
@@ -2596,7 +2624,8 @@ async function pdfToWord(payload = {}, onProgress) {
 
 /** Pesan teknis berbahasa Inggris tidak pernah sampai ke pengguna. */
 function officeFailure(err, fallback) {
-  const known = err?.name === 'PdfOpenError' || /tidak|belum|pilih|masukkan|gagal|halaman|penuh/i.test(err?.message || '');
+  const known = err?.name === 'PdfOpenError' || core.isOutOfMemory(err) || /tidak|belum|pilih|masukkan|gagal|halaman|penuh/i.test(err?.message || '');
+  if (!known) core.reportError('pdf-to-office-engine', err);
   return known ? core.failure(err, fallback) : { ok: false, error: `${fallback} File mungkin rusak atau memakai fitur yang belum didukung.`, code: 'CONVERT_FAILED' };
 }
 

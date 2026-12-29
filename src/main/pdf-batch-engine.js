@@ -1,12 +1,10 @@
 // ============================================================================
-// PROSES BANYAK FILE — rangkaian langkah yang sama dijalankan ke banyak PDF.
+// PROSES BANYAK FILE — rangkaian langkah untuk satu file. Banyak filenya diatur batch-service.js.
 //
-// Setiap langkah memanggil mesin yang sama dengan alat satuannya. Hasil antara ditulis ke folder
-// sementara, jadi file asli tidak pernah ditimpa dan file yang gagal tidak meninggalkan hasil
-// setengah jadi. Satu file yang gagal tidak menghentikan file lainnya.
+// Setiap langkah memanggil mesin yang sama dengan alat satuannya. Semua hasil, termasuk yang terakhir, ditulis ke
+// folder sementara, jadi file asli tidak pernah ditimpa dan file yang gagal tidak meninggalkan hasil setengah jadi.
 // ============================================================================
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const core = require('./pdf-core');
 const { zipFiles } = require('./create-service');
@@ -15,6 +13,7 @@ const { zipFiles } = require('./create-service');
  * Langkah: { label, run(source, options, outputPath, onProgress) }
  * `source` = { filePath, password }. Langkah yang mengubah password mengembalikan password barunya di `password`.
  * Bila sebuah dokumen tidak membutuhkan langkah itu, run() mengembalikan { ok:true, skipped:'alasannya' }.
+ * `note` pada hasil = keterangan biasa, bukan peringatan.
  */
 const ACTIONS = {
   unlock: {
@@ -28,14 +27,28 @@ const ACTIONS = {
     },
   },
 
+  tidy: {
+    label: 'Rapikan hasil scan',
+    async run(source, { whiten = 'normal', straighten = true, edges = true, dropBlank = false }, outputPath, onProgress) {
+      const engine = require('./pdf-scan-engine');
+      const res = await engine.tidyScan({ ...source, whiten: whiten === 'none' ? null : whiten, straighten, edges, dropBlank, outputPath }, onProgress);
+      if (res.code === 'NOTHING_TO_TIDY') return { ok: true, skipped: 'tidak ada halaman yang perlu dirapikan' };
+      return res.ok ? { ...res, note: engine.describeTidy(res) } : res;
+    },
+  },
+
   ocr: {
     label: 'Kenali teks',
     async run(source, { language = 'ind+eng', deskew = true }, outputPath, onProgress) {
       const engine = require('./pdf-ocr-engine');
       const found = await engine.inspectOcrPages(source);
       if (!found.ok) return found;
-      if (!found.pages.some((p) => p.kind === 'scan' && !p.ocr)) return { ok: true, skipped: 'semua halamannya sudah punya teks' };
-      return engine.runOcrPdf({ ...source, language, deskew, mode: 'auto', outputType: 'pdf', outputPath }, onProgress);
+      if (!found.pages.some((p) => p.needed)) {
+        const empty = found.pages.filter((p) => p.kind === 'blank').length;
+        return { ok: true, skipped: empty === found.pageCount ? 'halamannya kosong' : `semua halamannya sudah punya teks${empty ? ' atau kosong' : ''}` };
+      }
+      const res = await engine.runOcrPdf({ ...source, language, deskew, mode: 'auto', outputType: 'pdf', outputPath }, onProgress);
+      return res.resumedCount ? { ...res, note: `${res.resumedCount} halaman sudah dikenali sebelumnya` } : res;
     },
   },
 
@@ -68,6 +81,12 @@ const ACTIONS = {
       require('./pdf-stamp-engine').applyHeaderFooter({ ...source, header, footer, fontSize, color, startNumber: 1, units: 'mm', marginX: 13, marginY: 9, replaceExisting: true, pageRange: '', outputPath }, onProgress),
   },
 
+  qr: {
+    label: 'Kode QR',
+    run: (source, { text = '', caption = '', position = 'bottom-right', sizeMm = null, pages = '1' }, outputPath, onProgress) =>
+      require('./pdf-stamp-engine').applyQrCode({ ...source, text, caption, position, sizeMm, pageRange: pages, replaceExisting: true, outputPath }, onProgress),
+  },
+
   flatten: {
     label: 'Ratakan formulir dan komentar',
     async run(source, { forms = true, comments = true }, outputPath, onProgress) {
@@ -93,7 +112,10 @@ const ACTIONS = {
 
   compress: {
     label: 'Kompres',
-    run: (source, { level = 'balanced' }, outputPath, onProgress) => require('./pdf-optimize-engine').compressPdf({ ...source, level, breakSignatures: true, outputPath }, onProgress),
+    async run(source, { level = 'balanced', targetBytes = 0 }, outputPath, onProgress) {
+      const res = await require('./pdf-optimize-engine').compressPdf({ ...source, level, targetBytes, allowLarger: true, breakSignatures: true, outputPath }, onProgress);
+      return res.alreadySmall ? { ...res, note: 'sudah di bawah ukuran yang diminta, jadi hanya dirapikan' } : res;
+    },
   },
 
   pdfa: {
@@ -134,9 +156,11 @@ const FORMATS = {
 
 async function countPages({ filePath, password }) {
   const mupdf = await core.getMuPDF();
-  const doc = core.openAuthenticatedPdf(mupdf, filePath, password);
+  const doc = core.openAuthenticatedPdf(mupdf, filePath, password, { fromDisk: true });
   try {
-    return { pageCount: doc.countPages() };
+    const pageCount = doc.countPages();
+    core.confirmRead(doc);
+    return { pageCount, lostNote: core.lostPagesNote(doc) };
   } finally {
     core.destroyQuietly(doc);
   }
@@ -150,101 +174,84 @@ class StepError extends Error {
   }
 }
 
+/** Ukuran file, atau jumlah ukuran isi sebuah folder gambar. */
+function sizeOf(target) {
+  const stat = fs.statSync(target);
+  return stat.isDirectory() ? fs.readdirSync(target).reduce((sum, name) => sum + fs.statSync(path.join(target, name)).size, 0) : stat.size;
+}
+
+/** Langkah sesudah Kompres (password, tanda tangan, PDF/A) menambah isi file, jadi batas ukurannya diperiksa lagi di akhir. */
+function overTarget(steps, size) {
+  const { targetBytes = 0 } = steps.find((s) => s.action === 'compress' && s.options?.level === 'target')?.options || {};
+  if (!targetBytes || size <= targetBytes) return [];
+  const kb = (bytes) => `${(bytes / 1024).toLocaleString('id-ID', { maximumFractionDigits: 0 })} KB`;
+  return [`Langkah sesudah Kompres menambah isi filenya, jadi ukurannya menjadi ${kb(size)}, lebih dari ${kb(targetBytes)}.`];
+}
+
 /**
- * @param {object} payload
- *   items: [{ id?, filePath, password? }]
- *   steps: [{ action, options }] dijalankan berurutan; lihat ACTIONS
- *   format: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'txt' | 'jpg' | 'png', formatOptions: { dpi, ocr, numbers: penulisan angka untuk Excel }
- *   outputMode: 'same' | 'folder' | 'zip', outputDir, zipPath, suffix
- * @returns {{ ok, results:[{ id, filePath, ok, outputPath, outputFileName, outputSize, password, warnings, notes, error, code }], succeeded, failed }}
+ * Jalankan semua langkah untuk satu file.
+ * @param {object} payload { filePath, password, steps:[{ action, options }], format, formatOptions, workDir, name }
+ *   steps dijalankan berurutan, lihat ACTIONS; formatOptions: { dpi, ocr, numbers: penulisan angka untuk Excel }
+ *   Hasilnya ditulis ke `workDir` dengan nama `name` (tanpa ekstensi).
+ * @returns {{ ok, madePath, size, password, warnings, notes } | { ok: false, error, code }}
  */
-async function runBatch({ items = [], steps = [], format = 'pdf', formatOptions = {}, outputMode = 'same', outputDir = null, zipPath = null, suffix = '' } = {}, onProgress = null) {
-  const files = (items || []).filter((i) => i?.filePath);
+async function runBatchFile({ filePath, password = '', steps = [], format = 'pdf', formatOptions = {}, workDir, name }, onProgress = null) {
   const target = FORMATS[format];
-  const refuse = (error) => ({ ok: false, error });
-  if (!files.length) return refuse('Tambahkan file yang akan diproses.');
-  if (!target) return refuse('Jenis hasil itu tidak dikenal.');
-  if (steps.some((s) => !ACTIONS[s?.action])) return refuse('Ada langkah yang tidak dikenal di susunan ini.');
-  if (!steps.length && !target.run) return refuse('Tambahkan minimal satu langkah.');
-  if (outputMode === 'folder' && !outputDir) return refuse('Pilih folder tujuan dulu.');
-  if (outputMode === 'zip' && !zipPath) return refuse('Pilih lokasi arsip ZIP dulu.');
-
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-massal-'));
-  const perFile = steps.length + (target.run ? 1 : 0);
-  const total = files.length * perFile;
-  const taken = new Set();
-  const results = [];
-
-  /** Kemajuan keseluruhan dalam satuan langkah; kemajuan di dalam langkah menjadi pecahannya. */
-  const reporter = (fileIndex, stepIndex, label) => {
-    const at = fileIndex * perFile + stepIndex;
-    const { filePath, id } = files[fileIndex];
-    const send = (part) => onProgress?.({ current: Math.min(total - 0.01, at + part), total, itemId: id, message: `${path.basename(filePath)}: ${label.toLowerCase()}` });
+  const total = steps.length + (target.run ? 1 : 0);
+  /** Kemajuan dalam satuan langkah; kemajuan di dalam langkah menjadi pecahannya. */
+  const reporter = (at, label) => {
+    const send = (part) => onProgress?.({ current: at + part, total, message: label.toLowerCase() });
     send(0);
     return (p) => send(p?.total > 0 ? Math.min(0.99, Math.max(0, p.current / p.total)) : 0);
   };
-
-  async function process(item, fileIndex) {
-    const stem = path.basename(item.filePath, path.extname(item.filePath));
-    const dir = path.join(workDir, String(fileIndex + 1));
-    let source = { filePath: item.filePath, password: item.password || '' };
-    const warnings = [];
+  try {
+    let source = { filePath, password };
+    // File yang unduhannya terputus: tanpa ini hasilnya tampak lengkap. Yang tidak bisa dibuka dijelaskan langkah pertamanya.
+    const { pageCount, lostNote } = await countPages(source).catch(() => ({}));
+    if (pageCount === 0) throw core.noPages();
+    const warnings = lostNote ? [lostNote] : [];
     const notes = [];
+    let targetMissed = false; // Kompres sudah memperingatkan sendiri bahwa ukurannya tidak tercapai
     for (const [k, { action, options }] of steps.entries()) {
       const { label, run } = ACTIONS[action];
       // Nama file dipertahankan karena dipakai sebagai kode {nama_file} di header dan footer.
-      const outputPath = path.join(dir, String(k + 1), `${stem}.pdf`);
+      const outputPath = path.join(workDir, String(k + 1), `${path.basename(filePath, path.extname(filePath))}.pdf`);
       fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-      const res = await run(source, options || {}, outputPath, reporter(fileIndex, k, label));
+      const res = await run(source, options || {}, outputPath, reporter(k, label));
       if (!res?.ok) throw new StepError(label, res);
       if (res.skipped) notes.push(`${label} dilewati, ${res.skipped}`);
+      if (res.note) notes.push(`${label}: ${res.note}`);
       warnings.push(...(res.warnings || []));
+      targetMissed ||= Boolean(res.targetMissed);
       if (!fs.existsSync(outputPath)) continue;
       source = { filePath: outputPath, password: res.password ?? source.password };
     }
 
-    const base = outputMode === 'zip' ? path.join(workDir, 'zip') : outputMode === 'folder' ? outputDir : path.dirname(item.filePath);
-    fs.mkdirSync(base, { recursive: true });
-    const name = `${stem}${suffix || ''}`;
-    const outputPath = core.buildUniquePath(path.join(base, target.ext ? `${name}.${target.ext}` : name), taken);
+    const madePath = path.join(workDir, 'hasil', target.ext ? `${name}.${target.ext}` : name);
+    fs.mkdirSync(target.ext ? path.dirname(madePath) : madePath, { recursive: true });
     if (target.run) {
-      const report = reporter(fileIndex, steps.length, `Ubah ke ${target.label}`);
-      if (!target.ext) fs.mkdirSync(outputPath, { recursive: true });
-      const res = await target.run(source, formatOptions, outputPath, report);
-      if (!res?.ok) {
-        fs.rmSync(outputPath, { recursive: true, force: true });
-        throw new StepError(`Ubah ke ${target.label}`, res);
-      }
+      const label = `Ubah ke ${target.label}`;
+      const res = await target.run(source, formatOptions, madePath, reporter(steps.length, label));
+      if (!res?.ok) throw new StepError(label, res);
       warnings.push(...(res.warnings || []));
-    } else core.writeFileAtomically(outputPath, fs.readFileSync(source.filePath));
-    const size = target.ext ? fs.statSync(outputPath).size : fs.readdirSync(outputPath).reduce((sum, f) => sum + fs.statSync(path.join(outputPath, f)).size, 0);
-    return { ok: true, outputPath, outputFileName: path.basename(outputPath), outputSize: size, password: target.run ? '' : source.password, warnings: [...new Set(warnings)], notes };
-  }
-
-  try {
-    for (const [i, item] of files.entries()) {
-      const base = { id: item.id, filePath: item.filePath };
-      try {
-        results.push({ ...base, ...(await process(item, i)) });
-      } catch (err) {
-        const { error, code } = core.failure(err, 'File ini gagal diproses.');
-        results.push({ ...base, ok: false, error: err instanceof StepError ? err.message : error, code: err.code || code });
-      }
-      fs.rmSync(path.join(workDir, String(i + 1)), { recursive: true, force: true });
-    }
-    const made = results.filter((r) => r.ok);
-    const summary = { results, succeeded: made.length, failed: results.length - made.length };
-    if (!made.length) return { ok: false, error: results.length === 1 ? results[0].error : 'Semua file gagal diproses. Alasannya ada di setiap baris file.', ...summary };
-    if (outputMode !== 'zip') return { ok: true, ...summary };
-    onProgress?.({ current: total - 0.01, total, message: 'Menulis arsip ZIP' });
-    await zipFiles(made.map((r) => r.outputPath), zipPath);
-    for (const r of made) r.outputPath = null; // file lepasnya ikut terhapus bersama folder kerja
-    return { ok: true, ...summary, outputPath: zipPath, outputFileName: path.basename(zipPath), outputSize: fs.statSync(zipPath).size };
+    } else await core.copyContents(source.filePath, madePath); // tanpa memuat seluruh isinya, dan tanpa tanda "hanya baca" dari file aslinya
+    const size = sizeOf(madePath);
+    if (format === 'pdf' && !targetMissed) warnings.push(...overTarget(steps, size));
+    return { ok: true, madePath, size, password: target.run ? '' : source.password, warnings: [...new Set(warnings)], notes };
   } catch (err) {
-    return core.failure(err, 'File gagal diproses.');
-  } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
+    const { error, code } = core.failure(err, 'File ini gagal diproses.');
+    return { ok: false, error: err instanceof StepError ? err.message : error, code: err.code || code };
   }
 }
 
-module.exports = { runBatch, ACTIONS, FORMATS };
+/** Satukan hasil yang sudah selesai ke arsip ZIP di lokasi pilihan pengguna. */
+async function zipBatch({ files, zipPath }) {
+  try {
+    await zipFiles(files, zipPath);
+    return { ok: true, outputPath: zipPath, outputFileName: path.basename(zipPath), outputSize: fs.statSync(zipPath).size };
+  } catch (err) {
+    return core.failure(err, 'Arsip ZIP gagal ditulis. Periksa ruang penyimpanan dan folder tujuannya, lalu coba lagi.');
+  }
+}
+
+module.exports = { runBatchFile, zipBatch, ACTIONS, FORMATS };

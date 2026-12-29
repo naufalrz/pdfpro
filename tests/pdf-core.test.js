@@ -89,6 +89,20 @@ async function runTests() {
       assert.equal(core.rgb01ToHex([0, 0, 0, 1]), '#000000');
     });
 
+    await test('Ribuan file yang bukan PDF tidak membuat PDF yang sehat ikut gagal dibaca', () => {
+      const file = makePdf('sehat.pdf', [{ text: 'Tetap terbaca' }]);
+      const junk = [Buffer.alloc(0), Buffer.alloc(4096), 'bukan pdf', '%PDF-1.7\nsampah saja\n%%EOF'].map((isi, i) => {
+        fs.writeFileSync(p(`sampah-${i}.pdf`), isi);
+        return p(`sampah-${i}.pdf`);
+      });
+      for (let i = 0; i < 2000; i++) {
+        assert.throws(() => open(junk[i % junk.length]), (err) => err.code === 'INVALID' && /bukan dokumen PDF/.test(err.message));
+      }
+      const doc = open(file);
+      assert.match(pageText(doc), /Tetap terbaca/);
+      doc.destroy();
+    });
+
     await test('Overlay jatuh di posisi yang sama untuk rotasi 0/90/180/270 dan CropBox', () => {
       const file = makePdf('rot.pdf', [0, 90, 180, 270].map((rotate) => ({ text: '', rotate, crop: [40, 60, 540, 760] })));
       const doc = open(file);
@@ -516,6 +530,20 @@ async function runTests() {
       plain.destroy();
     });
 
+    /** MuPDF tiruan yang gagal membuka dokumen dengan `message`; `held` = salinan isi file yang belum dilepas. */
+    const opening = (message) => {
+      const lib = { held: 0, Document: { openDocument: () => { throw new Error(message); } } };
+      lib.Buffer = class {
+        constructor() {
+          lib.held++;
+        }
+        destroy() {
+          lib.held--;
+        }
+      };
+      return lib;
+    };
+
     await test('Pesan teknis berbahasa Inggris tidak sampai ke pengguna; file yang terlalu besar tidak disebut rusak', () => {
       const { error } = console;
       console.error = () => {};
@@ -535,11 +563,41 @@ async function runTests() {
       } finally {
         console.error = error;
       }
-      const full = { Document: { openDocument: () => { throw new Error('malloc failed'); } } };
+      const full = opening('malloc (3072744 bytes) failed');
       const bytes = { length: 1.6e9, subarray: () => Buffer.from('%PDF-1.7\n') };
       assert.throws(() => core.openPdfBytes(full, bytes), (err) => err.code === 'TOO_LARGE' && /1,6 GB/.test(err.message));
-      assert.throws(() => core.openPdfBytes(full, Buffer.from('%PDF-1.7')), (err) => err.code === 'INVALID');
       assert.throws(() => core.readPdfFile(tmp), (err) => /folder/.test(err.message));
+    });
+
+    await test('Memori habis tidak disebut file rusak, dan setiap mesin menjawabnya dengan kode yang sama', () => {
+      const small = Buffer.from('%PDF-1.7');
+      for (const message of ['malloc (3072744 bytes) failed', 'calloc (12 x 4096 bytes) failed', 'realloc (8388608 bytes) failed', 'Array buffer allocation failed']) {
+        const full = opening(message);
+        assert.throws(() => core.openPdfBytes(full, small), (err) => err.code === 'OUT_OF_MEMORY' && !/rusak/.test(err.message) && /Tutup dokumen lain/.test(err.message), message);
+        assert.equal(full.held, 0, 'salinan isi file dilepas lagi');
+      }
+      // Ukuran mustahil diminta oleh file yang memang rusak.
+      for (const message of ['calloc (1073741824 x 40 bytes) failed (overflow)', 'cannot recognize version marker']) {
+        const broken = opening(message);
+        assert.throws(() => core.openPdfBytes(broken, small), (err) => err.code === 'INVALID', message);
+        assert.equal(broken.held, 0);
+      }
+      const { error } = console;
+      console.error = () => {};
+      try {
+        assert.deepEqual(core.failure(new Error('malloc (65536 bytes) failed'), 'Dokumen gagal diproses. File mungkin rusak.'), {
+          ok: false,
+          code: 'OUT_OF_MEMORY',
+          error: 'Dokumen gagal diproses. Memori tidak cukup. Tutup dokumen lain yang terbuka, lalu coba lagi.',
+        });
+        assert.match(core.failure(new Error('realloc (65536 bytes) failed')).error, /^Memori tidak cukup/);
+        const told = core.failure(new core.PdfOpenError('OUT_OF_MEMORY', 'Memori tidak cukup untuk ini.'), 'Gagal.');
+        assert.deepEqual(told, { ok: false, error: 'Memori tidak cukup untuk ini.', code: 'OUT_OF_MEMORY' });
+      } finally {
+        console.error = error;
+      }
+      assert.equal(core.isOutOfMemory(new Error('"malloc.pdf" tidak bisa ditulis karena sedang dibuka aplikasi lain.')), false);
+      assert.equal(core.isOutOfMemory(null), false);
     });
 
     await test('Batas waktu tidak habis hanya karena komputernya tidur', async () => {

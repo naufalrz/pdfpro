@@ -12,6 +12,8 @@ const forms = require('../src/main/pdf-forms-engine');
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==';
 const at = (xNorm, yNorm, wNorm = 0.3, hNorm = 0.04) => ({ xNorm, yNorm, wNorm, hNorm });
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Dijalankan sekali lagi oleh pdf-session-disk.test.js dengan semua dokumen dibaca dari disk, seperti file ratusan MB. */
+const FROM_DISK = process.env.PDFPRO_DISK_LIMIT === '0';
 
 async function runTests() {
   const mupdf = await core.getMuPDF();
@@ -19,6 +21,8 @@ async function runTests() {
   let passed = 0;
   let total = 0;
 
+  /** Hanya untuk dokumen yang seluruhnya di memori; yang dibaca dari disk tidak bisa mempertahankan isi file yang sudah diganti, lihat session-disk.test.js. */
+  const testInMemory = (name, fn) => (FROM_DISK ? null : test(name, fn));
   async function test(name, fn) {
     total++;
     try {
@@ -110,6 +114,14 @@ async function runTests() {
       const opened = await open(locked, { password: 'buka' });
       assert.equal(await opened.text(), 'Rahasia');
       await opened.close();
+    });
+
+    await test('Dokumen yang ditutup selagi gambar mininya dibuat: berhenti, dan halaman sisanya tidak dianggap rusak', async () => {
+      const s = await open(two);
+      let closing = null;
+      const res = await session.sessionThumbnails({ sessionId: s.id, pageIndexes: [0, 1] }, () => (closing ||= s.close()));
+      await closing;
+      assert.deepEqual([res.ok, res.cancelled, res.items], [false, true, undefined]);
     });
 
     await test('Urungkan lalu ulang: isian formulir dengan huruf apa pun tetap tergambar', async () => {
@@ -312,6 +324,20 @@ async function runTests() {
       await s.close();
     });
 
+    await test('Halaman: setiap perubahan susunan menyebut letak lama halamannya, juga saat diurungkan', async () => {
+      const s = await open(makePdf('letak.pdf', [1, 2, 3, 4].map((n) => ({ text: `Isi ${n}` }))));
+      const places = async (fn, payload) => (await s.call(fn, payload)).places;
+      assert.deepEqual(await places('sessionPages', { op: 'delete', pages: [1] }), [0, 2, 3]);
+      assert.deepEqual(await places('sessionUndo'), [0, -1, 1, 2], 'halaman yang kembali belum punya letak lama');
+      assert.deepEqual(await places('sessionRedo'), [0, 2, 3]);
+      assert.deepEqual(await places('sessionPages', { op: 'insertBlank', at: 1 }), [0, -1, 1, 2]);
+      assert.deepEqual(await places('sessionPages', { op: 'reorder', order: [3, 0, 1, 2] }), [3, 0, 1, 2]);
+      assert.deepEqual(await places('sessionUndo'), [1, 2, 3, 0]);
+      // Halaman yang diputar tetap di tempatnya, walaupun teksnya harus dibaca lagi.
+      assert.deepEqual(await places('sessionPages', { op: 'rotate', pages: [2], delta: 90 }), [0, 1, 2, 3]);
+      await s.close();
+    });
+
     await test('Menyimpan: password dan isi tetap, dan tanda "belum disimpan" mengikuti langkah', async () => {
       const locked = makePdf('kunci2.pdf', [{ text: 'Rahasia' }], 'encrypt=aes-256,user-password=buka,owner-password=pemilik');
       const s = await open(locked, { password: 'buka' });
@@ -427,7 +453,7 @@ async function runTests() {
       await back.close();
     });
 
-    await test('Simpan Sebagai tanpa perubahan menulis dokumen yang sedang dibuka, walau file asalnya hilang, ditimpa, atau rusak', async () => {
+    await testInMemory('Simpan Sebagai tanpa perubahan menulis dokumen yang sedang dibuka, walau file asalnya hilang, ditimpa, atau rusak', async () => {
       const own = p('asal.pdf');
       const original = fs.readFileSync(two);
       for (const change of [() => fs.rmSync(own), () => fs.copyFileSync(small, own)]) {
@@ -456,7 +482,7 @@ async function runTests() {
       await fixed.close();
     });
 
-    await test('Isi yang sedang dikerjakan tetap tersedia sebagai file walau aslinya berubah atau hilang, lalu dibuang bersama sesinya', async () => {
+    await testInMemory('Isi yang sedang dikerjakan tetap tersedia sebagai file walau aslinya berubah atau hilang, lalu dibuang bersama sesinya', async () => {
       const file = makePdf('dikerjakan.pdf', [{ text: 'Versi lama' }, { text: 'Halaman dua' }]);
       const before = fs.readFileSync(file);
       const a = await open(file);
@@ -472,6 +498,25 @@ async function runTests() {
       await b.call('sessionClose');
       await a.call('sessionClose');
       assert.ok(!fs.existsSync(path.dirname(kept)), 'folder sementaranya tertinggal');
+    });
+
+    await testInMemory('File yang diubah program lain dikenali, simpanan sendiri tidak dianggap perubahan, dan yang hilang disebut hilang', async () => {
+      const file = makePdf('periksa.pdf', [{ text: 'Satu' }]);
+      const s = await open(file);
+      const look = async () => {
+        const { changedOnDisk, missingOnDisk } = await s.call('sessionInfo', { checkDisk: true });
+        return [changedOnDisk, missingOnDisk];
+      };
+      assert.deepEqual(await look(), [false, undefined]);
+      await s.create({ type: 'note', contents: 'baru', ...at(0.1, 0.1, 0.03, 0.02) });
+      const [during] = await Promise.all([look(), s.call('sessionSave')]);
+      assert.deepEqual(during, [false, undefined], 'diperiksa tepat selagi disimpan');
+      assert.deepEqual(await look(), [false, undefined]);
+      fs.utimesSync(file, new Date(), new Date(Date.now() + 60000));
+      assert.deepEqual(await look(), [true, undefined]);
+      fs.rmSync(file);
+      assert.deepEqual(await look(), [undefined, true]);
+      await s.close();
     });
 
     await test('Halaman kosong seukuran halaman di sebelahnya, walau potongan dan putaran halaman diwarisi', async () => {
@@ -540,6 +585,10 @@ async function runTests() {
       const { items } = ok(await session.sessionRecoveryList());
       assert.equal(items.length, 1);
       assert.equal(items[0].changes, 2);
+      fs.renameSync(two, `${two}.pindah`);
+      assert.deepEqual(ok(await session.sessionRecoveryList()).items, [], 'filenya sedang tidak ada');
+      fs.renameSync(`${two}.pindah`, two);
+      assert.equal(ok(await session.sessionRecoveryList()).items.length, 1, 'catatannya tetap disimpan');
       await session.sessionClose({ sessionId: s.id, keepRecovery: true });
       const back = await open(two, { recoverId: items[0].id });
       assert.deepEqual((await back.comments()).map((a) => a.contents), ['jangan hilang']);
@@ -549,6 +598,21 @@ async function runTests() {
       await wait(1500);
       await back.close();
       assert.deepEqual(ok(await session.sessionRecoveryList()).items, []);
+    });
+
+    await test('Pemulihan: catatan untuk file di drive yang sedang tidak terjangkau tetap disebut, dengan tanda', async () => {
+      const letter = [...'ZYXWVUTSRQPONM'].find((l) => !fs.existsSync(`${l}:\\`)); // drive yang dicabut dijawab sama dengan drive yang diam
+      const record = path.join(process.env.PDFPRO_RECOVERY_DIR, 'jauh.json');
+      fs.writeFileSync(record, JSON.stringify({ version: 1, filePath: `${letter}:\\arsip\\surat.pdf`, size: 1, mtimeMs: 1, savedAt: new Date().toISOString(), needsPassword: false, ops: [{}] }));
+      assert.deepEqual(ok(await session.sessionRecoveryList()).items.map((i) => [i.id, i.away]), [['jauh.json', true]]);
+      fs.rmSync(record);
+    });
+
+    await test('Memeriksa file di disk selagi tabnya ditutup: dijawab sudah ditutup, tanpa menyentuh dokumennya', async () => {
+      const s = await open(two);
+      const asking = s.tryCall('sessionInfo', { checkDisk: true });
+      await s.close();
+      assert.equal((await asking).code, 'SESSION_LOST');
     });
 
     await test('Pemulihan: halaman sisipan dan lampiran kembali walau file asalnya sudah tidak ada; password dan sisa salinannya tidak tertinggal', async () => {
@@ -592,10 +656,13 @@ async function runTests() {
       await again.close();
 
       fs.mkdirSync(path.join(dir, 'tanpa-catatan'));
+      fs.mkdirSync(path.join(dir, 'alat', 'draf-edit'), { recursive: true });
       fs.writeFileSync(p('ikut.txt'), 'isi lama');
       const third = await work();
       ok(await session.sessionRecoveryList());
-      assert.deepEqual(fs.readdirSync(dir).sort(), [third.replace('.json', ''), third].sort(), 'salinan tanpa catatan dibersihkan');
+      assert.deepEqual(fs.readdirSync(dir).sort(), [third.replace('.json', ''), third, 'alat'].sort(), 'salinan tanpa catatan dibersihkan, draf dari alat tidak disentuh');
+      assert.deepEqual(fs.readdirSync(path.join(dir, 'alat')), ['draf-edit']);
+      fs.rmSync(path.join(dir, 'alat'), { recursive: true });
       ok(await session.sessionRecoveryDiscard({ id: third }));
       assert.deepEqual(fs.readdirSync(dir), [], 'dibuang');
     });
@@ -633,6 +700,24 @@ async function runTests() {
       assert.deepEqual(ok(await session.sessionRecoveryList()).items, []);
       assert.equal(fs.existsSync(path.join(dir, 'lama.json')), false);
       fs.rmSync(path.join(dir, 'rusak.json'), { force: true });
+    });
+
+    await test('Halaman bertanda tangan yang disisipkan tetap bergambar tanda tangan di file yang disimpan sesudah mengekstrak', async () => {
+      const signing = require('../src/main/pdf-digital-sign-engine');
+      const identity = { certPath: p('segel.p12'), certPassword: 'uji12345' };
+      ok(await signing.generateSelfSignedP12({ commonName: 'Penanda Uji', password: identity.certPassword, outputPath: identity.certPath, keyType: 'p256' }));
+      const signed = ok(await signing.signPdfWithCertificate({ filePath: two, ...identity, outputPath: p('segel.pdf'), visibleSeal: { pageIndex: 0, ...at(0.2, 0.6, 0.5, 0.12) } })).outputPath;
+      const s = await open(small);
+      await s.call('sessionPages', { op: 'insertFile', at: 1, filePath: signed });
+      assert.match(await s.text(1), /Penanda Uji/);
+      await s.call('sessionExtract', { pages: [1], outputPath: p('segel-ekstrak.pdf') });
+      await s.call('sessionSave', { outputPath: p('segel-jadi.pdf') });
+      await s.close();
+      for (const [name, pageIndex] of [['segel-ekstrak.pdf', 0], ['segel-jadi.pdf', 1]]) {
+        const back = await open(p(name));
+        assert.match(await back.text(pageIndex), /Halaman satu[\s\S]*Penanda Uji/, name);
+        await back.close();
+      }
     });
 
     await test('Komentar dan isian pada dokumen bertanda tangan tidak ikut menyimpan perbaikan bookmark atau pohon halaman', async () => {
@@ -764,6 +849,79 @@ async function runTests() {
       assert.equal(again.info.warnings, undefined, 'File yang sudah disimpan ulang tidak lagi dianggap rusak');
       assert.equal(again.info.pageCount, 2);
       await again.close();
+    });
+
+    await test('Memori habis: dokumen tidak disebut rusak, perubahan tetap ada, dan menyimpan lagi berhasil', async () => {
+      const { error } = console;
+      const { openDocument } = mupdf.Document;
+      const { Pixmap } = mupdf;
+      /** Jalankan `work` selagi pembukaan dokumen dan pembuatan gambar gagal `times` kali; mengembalikan hasil dan banyaknya percobaan. */
+      const whileFull = async (times, work, message = 'realloc (3072744 bytes) failed') => {
+        let tries = 0;
+        const grab = () => {
+          if (++tries <= times) throw new Error(message);
+        };
+        mupdf.Document.openDocument = (...args) => (grab(), openDocument.apply(mupdf.Document, args));
+        mupdf.Pixmap = class extends Pixmap {
+          constructor(...args) {
+            grab();
+            super(...args);
+          }
+        };
+        console.error = () => {};
+        try {
+          return [await work(), tries];
+        } finally {
+          Object.assign(mupdf, { Pixmap });
+          mupdf.Document.openDocument = openDocument;
+          console.error = error;
+        }
+      };
+      const refused = ([res, tries], expected) => {
+        assert.deepEqual([res.ok, res.code, tries], [false, 'OUT_OF_MEMORY', expected], res.error);
+        assert.match(res.error, /Memori tidak cukup.*Tutup dokumen lain/);
+        assert.doesNotMatch(res.error, /rusak|alloc/);
+      };
+
+      refused(await whileFull(1, () => session.sessionOpen({ filePath: two })), 1); // belum ada yang bisa dilepas: tidak diulang percuma
+      refused(await whileFull(1, () => session.probePdf({ filePath: two })), 1);
+      const s = await open(two);
+      await s.create({ type: 'note', contents: 'Belum disimpan', ...at(0.1, 0.1, 0.03, 0.02) });
+      const target = p('memori-habis.pdf');
+      refused(await whileFull(1, () => s.tryCall('sessionSave', { outputPath: target })), 1);
+      assert.equal(fs.existsSync(target), false);
+      const info = await s.call('sessionInfo');
+      assert.deepEqual([info.dirty, info.canUndo, (await s.comments()).length], [true, true, 1], 'pekerjaannya masih utuh');
+      await s.call('sessionUndo');
+      assert.equal((await s.comments()).length, 0);
+      await s.call('sessionRedo');
+      assert.equal((await s.comments()).length, 1, 'urungkan dan ulangi tetap jalan sesudah simpan yang gagal');
+
+      // Gambar halaman siap pakai bisa dilepas, jadi satu percobaan lagi berhasil: membuka, menggambar, dan menyimpan.
+      const lively = async (work) => {
+        await s.ink();
+        const [res, tries] = await whileFull(1, work);
+        assert.equal(res.ok, true, res.error);
+        assert.ok(tries >= 2);
+        return res;
+      };
+      await session.sessionClose({ sessionId: (await lively(() => session.sessionOpen({ filePath: small }))).sessionId });
+      await lively(() => session.probePdf({ filePath: small }));
+      const painted = await lively(() => s.tryCall('sessionRender', { pageIndex: 0, scale: 1 }));
+      assert.ok(painted.data.some((v) => v < 128), 'halamannya tergambar, bukan kosong');
+      await s.ink();
+      refused(await whileFull(Infinity, () => s.tryCall('sessionThumbnails', { pageIndexes: [0, 1] })), 4); // tidak satu pun jadi: memorinya memang penuh
+      await s.ink();
+      const [huge] = await whileFull(2, () => s.tryCall('sessionThumbnails', { pageIndexes: [0, 1] }));
+      assert.deepEqual(huge.items.map((i) => Boolean(i.error)), [true, false], 'satu halaman yang tidak muat tidak menahan gambar halaman lain');
+      const [broken] = await whileFull(1, () => s.tryCall('sessionThumbnails', { pageIndexes: [0, 1] }), 'cannot draw page');
+      assert.deepEqual(broken.items.map((i) => Boolean(i.error)), [true, false], 'halaman yang memang rusak tetap ditandai');
+
+      await lively(() => s.tryCall('sessionSave', { outputPath: target }));
+      await s.close();
+      const saved = await open(target);
+      assert.deepEqual((await saved.comments()).map((c) => c.contents), ['Belum disimpan']);
+      await saved.close();
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

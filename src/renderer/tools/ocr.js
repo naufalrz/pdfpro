@@ -3,17 +3,21 @@
   'use strict';
   const S = window.pdfStudio;
   const api = window.pdfApi;
-  const { kit } = S;
+  const { kit, showToast } = S;
   const { el, iconButton } = S.ui;
 
   const percent = (v) => `${Math.round(v)}%`;
-  const needsOcr = (page) => page.kind === 'scan' && !page.ocr;
 
   /** Halaman pilihan pengguna yang benar-benar akan dikenali. */
   function plan(t) {
     const list = t.rec.pages.list() || [];
     if (!t.kinds || !t.rec.skip.value) return { work: list, skipped: [] };
-    return { work: list.filter((i) => needsOcr(t.kinds[i])), skipped: list.filter((i) => !needsOcr(t.kinds[i])) };
+    return { work: list.filter((i) => t.kinds[i].needed), skipped: list.filter((i) => !t.kinds[i].needed) };
+  }
+  /** Kenapa halaman-halaman ini dilewati. */
+  function whySkipped(t, list) {
+    const empty = list.filter((i) => t.kinds[i].kind === 'blank').length;
+    return empty === list.length ? 'kosong' : `sudah punya teks${empty ? ' atau kosong' : ''}`;
   }
 
   const recognize = {
@@ -40,17 +44,19 @@
     problem(t) {
       const pages = t.rec.pages.problem();
       if (pages) return pages;
-      return plan(t).work.length ? '' : 'Semua halaman yang dipilih sudah punya teks.';
+      const { work, skipped } = plan(t);
+      return work.length ? '' : `Semua halaman yang dipilih ${whySkipped(t, skipped)}.`;
     },
     note(t) {
       const { work, skipped } = plan(t);
-      return `${work.length} halaman akan dikenali${skipped.length ? `, ${skipped.length} dilewati karena sudah punya teks` : ''}`;
+      return `${work.length} halaman akan dikenali${skipped.length ? `, ${skipped.length} dilewati karena ${whySkipped(t, skipped)}` : ''}`;
     },
     async run(t) {
       const { rec: f, doc } = t;
       const outputType = f.output.value;
       const outputPath = await t.saveAs('_ocr', { ext: outputType });
       if (!outputPath) return null;
+      t.recognized = false;
       const res = await t.job('runOcrPdf', {
         ...t.source,
         language: f.language.value,
@@ -61,12 +67,16 @@
         outputType,
         outputPath,
       });
+      if (res.cancelled && t.recognized) showToast('Dihentikan. Halaman yang sudah dikenali dicatat selama 3 hari, jadi bisa dilanjutkan dengan menekan Kenali Teks lagi.', 'info');
       if (!res.ok || outputType !== 'pdf' || !res.lowConfidence?.length) return res;
       const review = { filePath: res.outputPath, password: doc.password, words: res.lowConfidence };
       return { ...res, actions: [[`Periksa ${res.lowConfidence.length} Kata`, () => startReview(t, review)]] };
     },
+    progress(t, { stage, current }) {
+      if (stage === 'ocr' && current > 0) t.recognized = true;
+    },
     describe(t, res) {
-      const parts = [`${res.recognizedCount} halaman dikenali`];
+      const parts = [`${res.recognizedCount} halaman dikenali${res.resumedCount ? `, ${res.resumedCount} di antaranya sudah selesai sebelumnya` : ''}`];
       if (res.averageConfidence) parts.push(`ketelitian rata-rata ${percent(res.averageConfidence)}`);
       if (res.lowConfidence?.length) parts.push(`${res.lowConfidence.length} kata meragukan`);
       return parts.join(', ');
@@ -171,6 +181,17 @@
       if (t.doc !== doc || !res.ok) return;
       t.kinds = res.pages;
       t.sync();
+    },
+    draft: (t) => (changedWords(t).length ? { reviewed: t.reviewed, words: t.words.map(({ input, ...word }) => word) } : null),
+    restore(t, { reviewed, words }, { changed }) {
+      // Perbaikan ditujukan ke letak hurufnya. Bila filenya sudah lain, di letak itu bisa ada kata lain.
+      if (changed) return words.filter((w) => w.text !== w.was).map((w) => `Halaman ${w.pageIndex + 1}: "${w.was}" menjadi "${w.text}"`);
+      Object.assign(t, { reviewed, words });
+      if (t.mode === 'check') listWords(t);
+      else t.setMode('check');
+      t.setDirty(true);
+      t.sync();
+      return [];
     },
     cleared(t) {
       t.words = t.kinds = null;

@@ -38,9 +38,9 @@
     ...{ id, kind: 'text', origin: true, pageIndex, xNorm, yNorm, wNorm, hNorm, rotation, runs, align, lineHeight, opacity: null },
     ...{ locked: locked || null, marker: listMarker || '', scan: Boolean(scan), sized: false, home: { wNorm, hNorm }, lean: [0, 0] },
   });
-  const fromImage = (pageIndex, { id, xNorm, yNorm, wNorm, hNorm, rotation, pixelWidth, pixelHeight, dpi, background }) => ({
+  const fromImage = (pageIndex, { id, xNorm, yNorm, wNorm, hNorm, rotation, pixelWidth, pixelHeight, dpi, background, print }) => ({
     ...{ id, kind: 'image', origin: true, pageIndex, xNorm, yNorm, wNorm, hNorm, rotation, opacity: null },
-    ...{ pixels: [pixelWidth, pixelHeight], dpi, background: Boolean(background), crop: null, flipH: false, flipV: false, art: null },
+    ...{ pixels: [pixelWidth, pixelHeight], print, dpi, background: Boolean(background), crop: null, flipH: false, flipV: false, art: null },
   });
 
   // ---------------------------------------------------------------------------
@@ -245,5 +245,5 @@
     return canvas;
   }
 
-  S.editObjects = { SHAPES, isLine, isHollow, fromParagraph, fromImage, fit, toEdits, picture, cut, paperOf, clearPaper, spin, place };
+  S.editObjects = { SHAPES, isLine, isHollow, fromParagraph, fromImage, fit, toEdits, isVisible, picture, cut, paperOf, clearPaper, spin, place };
 })();

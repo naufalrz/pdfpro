@@ -1,0 +1,379 @@
+/* ==========================================================================
+   Penyesuaian terakhir, dimuat paling akhir: jendela yang sempit atau pendek.
+   Ukuran tampilan 130% dan 150% membuat ruangnya setara jendela 640 × 420, jadi yang sekunder disembunyikan
+   dan yang berjajar dirapatkan. Pada 100%, jendela terkecil pun belum sampai ke sini.
+   ========================================================================== */
+@media (max-width: 760px) {
+  .view-header {
+    gap: 10px;
+    padding: 12px 14px 10px;
+  }
+
+  .view-title {
+    font-size: 17px;
+    line-height: 1.3;
+  }
+
+  .view-body {
+    padding: 4px 14px 18px;
+  }
+
+  .tl > .view-header {
+    padding-block: 8px;
+  }
+
+  .tl[data-state='ready'] > .view-header .view-subtitle {
+    display: none;
+  }
+
+  /* Judulnya boleh dua baris, nama file dan tombolnya tidak boleh terdesak. */
+  .tl-file-text span {
+    white-space: nowrap;
+  }
+
+  .tl-file-text {
+    max-width: 210px;
+  }
+
+  /* Tombolnya sudah menjelaskan diri; nama filenya yang perlu terbaca. */
+  .tl-offer {
+    padding-left: 14px;
+  }
+
+  .tl-offer > span {
+    display: none;
+  }
+
+  .tl-offer .btn {
+    margin-right: auto;
+  }
+
+  .tl-side {
+    width: 256px;
+    padding: 14px 14px 20px;
+  }
+
+  .tl-cover,
+  .rd-card-wrap {
+    padding: 16px;
+  }
+
+  .tl-side .seg {
+    flex-wrap: wrap;
+  }
+
+  .tl-side .seg-item {
+    padding-inline: 6px;
+  }
+
+  .fm-tools {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .tl-bar {
+    padding-inline: 6px;
+  }
+
+  .tl-bar .rd-group {
+    flex-wrap: wrap;
+  }
+
+  .tl-bar .tb {
+    min-width: 27px;
+    padding-inline: 5px;
+  }
+
+  .tl-bar .rd-zoom {
+    min-width: 40px;
+  }
+
+  .tl-foot {
+    padding: 8px 14px;
+  }
+
+  .tl-result {
+    padding-left: 14px;
+    flex-wrap: wrap;
+  }
+
+  .tl-result-text {
+    flex-basis: 60%;
+  }
+
+  /* Folder dan ukuran tetap terbaca saat ditunjuk; nama dan waktunya yang dicari orang. */
+  .recent-open,
+  .hs-row .recent-open {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+  }
+
+  .recent-folder,
+  .recent-size {
+    display: none;
+  }
+
+  .hs-label {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .home-search,
+  .hs-search {
+    flex: 0 1 240px;
+    min-width: 0;
+    width: auto;
+  }
+
+  .home-head h2 {
+    white-space: nowrap;
+  }
+
+  .hub-grid {
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 10px;
+  }
+
+  .cp-bars li {
+    grid-template-columns: 104px 1fr;
+    padding-inline: 4px;
+  }
+
+  .cp-head {
+    flex-wrap: wrap;
+  }
+
+  .vf-head {
+    gap: 14px;
+  }
+
+  .vf-head :is(img, .vf-blank) {
+    width: 72px;
+    height: auto;
+  }
+
+  .vf-head h2,
+  .sf-sum h2 {
+    font-size: 17px;
+  }
+
+  .vf-sheet,
+  .sf-sheet {
+    padding: 16px 16px 28px;
+  }
+
+  .cf-head {
+    gap: 6px;
+    padding: 0 6px 0 10px;
+  }
+
+  .cf-head > span,
+  .cf-head .btn .ico {
+    display: none;
+  }
+
+  .cl-look {
+    flex-direction: column;
+    max-height: none;
+    padding: 10px 12px;
+  }
+
+  .cl-facts,
+  .cl-picture {
+    flex: none;
+  }
+
+  .bt-look {
+    flex-basis: 45%;
+  }
+
+  .bt-page {
+    padding: 8px;
+  }
+
+  .pd {
+    grid-template-columns: minmax(0, 1fr) 200px;
+  }
+
+  .pd-form {
+    padding: 14px 16px;
+  }
+
+  .pd-preview {
+    padding: 12px 10px;
+  }
+
+  .pd-caption {
+    min-width: 0;
+  }
+
+  .keys {
+    column-gap: 20px;
+  }
+}
+
+@media (max-height: 520px) {
+  .sidebar {
+    gap: 6px;
+    padding-block: 8px;
+  }
+
+  .nav-slim .sidebar {
+    padding-block: 6px;
+  }
+
+  .nav-slim .brand {
+    padding: 0;
+  }
+
+  .nav-slim .brand-icon {
+    display: none;
+  }
+
+  .nav-slim .theme-toggle {
+    padding-block: 6px;
+  }
+
+  .tl-foot {
+    min-height: 44px;
+    padding-block: 6px;
+  }
+
+  .rd-drop {
+    padding-block: 18px;
+  }
+
+  .tl-start,
+  .rd-start {
+    gap: 14px;
+  }
+
+  .modal-backdrop {
+    padding: 8px;
+  }
+
+  .modal-header {
+    padding-block: 8px;
+  }
+
+  .dlg {
+    max-height: calc(100vh - 16px);
+  }
+
+  .dlg-body:not(.pd-body) {
+    padding-block: 12px;
+  }
+
+  .dlg-actions {
+    padding-block: 8px;
+  }
+
+  .pd {
+    height: calc(100vh - 124px);
+  }
+
+  .props-page {
+    min-height: 180px;
+  }
+}
+
+/* ==========================================================================
+   Kontras tinggi Windows. Warna latar dan bayangan milik aplikasi dibuang Windows, jadi yang aktif, terpilih, dan
+   sedang berjalan ditandai dengan warna sorotan sistem. Isi halaman PDF dan contoh warna tetap memakai warna aslinya.
+   ========================================================================== */
+@media (forced-colors: active) {
+  :is(.nav-item.active, .rd-tab.active, .tb.on, .seg-item.on, .tl-modes button.on, .fm-tools button.on, .tl-anchor button.on, .rd-head-role.main),
+  :is(.th.now .th-label, .ol-row.picked, .cm.picked, .fr.picked, .fm-item.on, .cf-row.now, .ed-found.on, .sgc.now, .fl-row.now),
+  .pop-item:hover:not(:disabled),
+  .pop-item:focus-visible {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  :is(.nav-item.active, .rd-tab.active, .ol-row.picked, .cm.picked, .fr.picked, .fm-item.on, .cf-row.now, .ed-found.on, .sgc.now, .fl-row.now) *,
+  .pop-item:hover:not(:disabled) *,
+  .pop-item:focus-visible * {
+    background: transparent;
+    color: HighlightText;
+  }
+
+  .rd-tab.active::after {
+    background: Highlight;
+  }
+
+  .rd-pane:focus-within > .rd-head {
+    border-bottom-color: Highlight;
+  }
+
+  /* Garis fokus tetap terbaca juga di samping yang disorot. */
+  :focus-visible {
+    outline-color: CanvasText !important;
+  }
+
+  /* Tautan, kolom, dan kotak di atas kertas: di tema gelap CanvasText putih, dan kertasnya juga. */
+  .dv-overlay :focus-visible {
+    outline-color: #2563eb !important;
+  }
+
+  .th.picked .th-box,
+  :is(.sg-card, .sg-mark, .sg-font).on {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .cl-table td.now,
+  .cl-col.on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .th-box,
+  .dv-page,
+  .pd-sheet canvas,
+  .bt-page img {
+    outline: 1px solid CanvasText;
+  }
+
+  /* Yang bentuknya hanya terlihat dari warna latarnya */
+  .progress-track,
+  .seg,
+  .th-tag,
+  .nav-badge,
+  .tl-anchor button {
+    border: 1px solid CanvasText;
+  }
+
+  .progress-fill,
+  .cp-bar,
+  .th-marker,
+  .fl-marker {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .rd-tab-dot,
+  .rd-sep,
+  .pop-sep,
+  .toast::before {
+    background: currentColor;
+    forced-color-adjust: none;
+  }
+
+  .swatch {
+    border-color: CanvasText;
+  }
+
+  .swatch,
+  .dv-page,
+  .sg-sheet,
+  .sg-card,
+  .sg-mark,
+  .sg-font {
+    forced-color-adjust: none;
+  }
+
+  .ann-bar,
+  .dv-failure {
+    forced-color-adjust: auto;
+  }
+}

@@ -1,15 +1,70 @@
-// Uji "Proses Banyak File": urutan langkah, password antarlangkah, kegagalan sebagian, penamaan, dan ZIP.
+// Uji "Proses Banyak File": urutan langkah, password antarlangkah, kegagalan sebagian, penamaan, ZIP, dan pengaturan beberapa file sekaligus.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const core = require('../src/main/pdf-core');
-const { runBatch, ACTIONS, FORMATS } = require('../src/main/pdf-batch-engine');
+const engine = require('../src/main/pdf-batch-engine');
+const service = require('../src/main/batch-service');
 const { protectPdf } = require('../src/main/pdf-security-engine');
+const { letterItems, scanSheet, writeSheets } = require('./dirty-scan');
+const { writeScan } = require('./scan-page');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uji-massal-'));
 const at = (...parts) => path.join(dir, ...parts);
 const digest = (f) => require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+
+const { ACTIONS, FORMATS } = engine;
+/** Mesinnya dijalankan di proses ini; lewat proses mesin yang sebenarnya diuji di engine-client.test.js. */
+const runBatch = (payload, onProgress, context) => service.runBatch(payload, onProgress, { callJob: (api, request, { onProgress: tell } = {}) => engine[api](request, tell), ...context });
+
+const GB = 1024 ** 3;
+/** Mesin tiruan: setiap file menunggu dijawab dari tes, jadi urutan selesainya bisa ditentukan. */
+function fakeEngine() {
+  const calls = [];
+  const waiting = new Map(); // jobId → selesaikan
+  const callJob = (api, request, { jobId } = {}) => {
+    if (api === 'zipBatch') return engine.zipBatch(request);
+    const name = path.basename(request.filePath);
+    return new Promise((resolve) => {
+      const answer = (res) => {
+        waiting.delete(jobId);
+        resolve(res);
+      };
+      waiting.set(jobId, answer);
+      calls.push({
+        name,
+        answer,
+        open: () => waiting.has(jobId),
+        done() {
+          const madePath = path.join(request.workDir, 'hasil', `${request.name}.pdf`);
+          fs.mkdirSync(path.dirname(madePath), { recursive: true });
+          fs.writeFileSync(madePath, `hasil ${name}`);
+          answer({ ok: true, madePath, size: 10, password: '', warnings: [], notes: [] });
+        },
+      });
+    });
+  };
+  const cancelJob = (jobId) => waiting.get(jobId)?.({ ok: false, cancelled: true });
+  const open = () => calls.filter((c) => c.open());
+  /** Tunggu sampai file yang sedang dikerjakan persis yang ini. */
+  async function during(...names) {
+    for (const until = Date.now() + 5000; open().map((c) => c.name).join() !== names.join(); ) {
+      if (Date.now() > until) assert.deepEqual(open().map((c) => c.name), names);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    return open();
+  }
+  return { calls, during, context: { callJob, cancelJob, cores: 16, freeMemory: () => 16 * GB } };
+}
+function plainFiles(folder, names) {
+  fs.mkdirSync(at(folder), { recursive: true });
+  return names.map((name, i) => {
+    fs.writeFileSync(at(folder, name), 'x');
+    return { id: i + 1, filePath: at(folder, name) };
+  });
+}
+const FLATTEN = [{ action: 'flatten' }];
 
 async function writePdf(target, texts, size = [300, 200]) {
   const mupdf = await core.getMuPDF();
@@ -56,7 +111,8 @@ test('langkah dijalankan berurutan di setiap file dan file asli tidak berubah', 
       outputDir: at('a', 'hasil'),
       suffix: '_jadi',
     },
-    (p) => seen.push(p)
+    (p) => seen.push(p),
+    { cores: 1 } // satu per satu, jadi setiap file sempat disebut di kemajuannya
   );
   assert.ok(res.ok, res.error);
   assert.equal(res.succeeded, 2);
@@ -69,6 +125,30 @@ test('langkah dijalankan berurutan di setiap file dan file asli tidak berubah', 
   assert.deepEqual([digest(a), digest(b)], before);
   assert.ok(seen.every((p, i) => p.total === 4 && p.current < 4 && (!i || p.current >= seen[i - 1].current)), 'kemajuan tidak boleh mundur');
   assert.ok(seen.some((p) => p.message.startsWith('nota.pdf: ')));
+});
+
+test('kode QR dipasang di halaman yang dipilih, dengan isi menurut nama filenya', async () => {
+  const session = require('../src/main/pdf-session-engine');
+  const { decodeCodes } = require('../src/main/qr-codes');
+  const { readPageCodes } = require('../src/main/qr-service');
+  const items = [{ filePath: await writePdf(at('qr', 'surat-07.pdf'), ['Satu', 'Dua', 'Tiga']) }, { filePath: await writePdf(at('qr', 'nota 8.pdf'), ['Nota']) }];
+  /** Isi kode di setiap halaman. */
+  async function codesIn(filePath) {
+    const { sessionId, pageCount } = await session.sessionOpen({ filePath });
+    const context = { callView: (api, request) => session[api](request), callJob: (_api, request) => decodeCodes(request) };
+    const pages = [];
+    for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) pages.push((await readPageCodes({ sessionId, pageIndex }, null, context)).codes.map((c) => c.text));
+    await session.sessionClose({ sessionId });
+    return pages;
+  }
+  const options = { text: 'https://contoh.go.id/cek?no={nama_file}', caption: 'Pindai untuk memeriksa', position: 'bottom-right', pages: 'akhir' };
+  const res = await runBatch({ items, steps: [{ action: 'qr', options }, { action: 'grayscale' }, { action: 'compress', options: { level: 'maximum' } }], suffix: '_qr' });
+  assert.ok(res.ok, res.error);
+  assert.deepEqual(res.results.flatMap((r) => r.warnings).filter((w) => /QR/.test(w)), []);
+  assert.deepEqual(await codesIn(res.results[0].outputPath), [[], [], ['https://contoh.go.id/cek?no=surat-07']]);
+  assert.deepEqual(await codesIn(res.results[1].outputPath), [['https://contoh.go.id/cek?no=nota%208']], 'spasi memutus alamatnya');
+  const empty = await runBatch({ items, steps: [{ action: 'qr', options: { ...options, text: ' ' } }] });
+  assert.match(empty.results[0].error, /^Kode QR: Isi kode QR masih kosong/);
 });
 
 test('password diteruskan antarlangkah: buka kunci, beri watermark, lalu kunci lagi', async () => {
@@ -105,12 +185,84 @@ test('file yang gagal dilaporkan bersama langkahnya dan tidak menghentikan yang 
   assert.match(none.error, /Ratakan/);
 });
 
+test('file yang unduhannya terputus: halaman yang hilang diperingatkan, juga bila semua langkahnya dilewati atau hasilnya bukan PDF', async () => {
+  const whole = await writePdf(at('c2', 'utuh.pdf'), ['Satu', 'Dua', 'Tiga']);
+  const doc = core.openAuthenticatedPdf(await core.getMuPDF(), whole, '');
+  doc.deleteObject(doc.findPage(2).asIndirect());
+  const cut = at('c2', 'terputus.pdf');
+  fs.writeFileSync(cut, doc.saveToBuffer('').asUint8Array());
+  doc.destroy();
+  const none = at('c2', 'nol.pdf');
+  fs.writeFileSync(none, new (await core.getMuPDF()).PDFDocument().saveToBuffer('').asUint8Array());
+  const items = [cut, none, whole].map((filePath, id) => ({ id, filePath }));
+  for (const work of [{ steps: [{ action: 'grayscale' }] }, { steps: [{ action: 'tidy' }] }, { steps: [], format: 'txt' }]) {
+    const res = await runBatch({ items, ...work, suffix: '_x' });
+    assert.ok(res.ok, res.error);
+    assert.deepEqual(res.results.map((r) => (r.warnings || []).filter((w) => /tidak ada di dalam filenya/.test(w)).length), [1, 0, 0], JSON.stringify(res.results));
+    assert.match(res.results[1].error, /^Dokumen ini tidak punya halaman yang bisa dibaca/);
+  }
+});
+
 test('langkah yang tidak dibutuhkan dilewati dengan catatan', async () => {
   const file = await writePdf(at('d', 'teks.pdf'), ['Sudah berteks, jadi tidak perlu dikenali lagi.']);
   const res = await runBatch({ items: [{ filePath: file }], steps: [{ action: 'unlock' }, { action: 'ocr' }], suffix: '_x' });
   assert.ok(res.ok, res.error);
   assert.equal(res.results[0].notes.length, 2, JSON.stringify(res.results[0]));
   assert.equal(digest(res.results[0].outputPath), digest(file));
+});
+
+test('arsip hasil scan dari folder campuran: yang bernomor tetap dikenali, sisanya dilewati dengan alasan yang benar', async () => {
+  const mupdf = await core.getMuPDF();
+  const folder = (name) => at('campuran', name);
+  fs.mkdirSync(at('campuran'), { recursive: true });
+  const words = [{ text: 'Nomor : INV-2026-17', x: 60, y: 110, size: 13 }];
+  const scan = writeScan(mupdf, folder('pindai.pdf'), words, { layer: 'tanpa' });
+  const numbered = folder('bernomor.pdf');
+  const { applyHeaderFooter } = require('../src/main/pdf-stamp-engine');
+  assert.ok((await applyHeaderFooter({ filePath: scan, footer: { center: 'Halaman {n} dari {total}' }, outputPath: numbered })).ok);
+  const locked = folder('terkunci.pdf');
+  assert.ok((await protectPdf({ filePath: scan, userPassword: 'rahasia', outputPath: locked })).ok);
+  const known = writeScan(mupdf, folder('sudah-dikenali.pdf'), words, { layer: 'kata' });
+  const typed = await writePdf(folder('ketikan.pdf'), ['Ketikan biasa']);
+  const empty = await writePdf(folder('kosong.pdf'), ['']);
+  const half = await writePdf(folder('setengah.pdf'), ['Ketikan', '']);
+  const files = [scan, numbered, locked, known, typed, empty, half];
+  const res = await runBatch({
+    items: files.map((filePath, id) => ({ id, filePath, password: filePath === locked ? 'rahasia' : '' })),
+    steps: [{ action: 'tidy' }, { action: 'ocr' }, { action: 'pdfa' }],
+    suffix: '_arsip',
+  });
+  assert.ok(res.ok, res.error);
+  assert.deepEqual(res.results.map((r) => r.error).filter(Boolean), []);
+  const read = [];
+  for (const r of res.results) read.push(await readBack(r.outputPath));
+  for (const i of [0, 1, 2]) assert.match(read[i].pages[0].text, /INV-2026-17/, path.basename(files[i]));
+  assert.ok(!read[2].locked, 'arsip PDF/A tidak boleh terkunci');
+  assert.match(res.results[2].warnings.join(), /Password dan pembatasan dokumen dilepas/);
+  const reason = (i) => /Kenali teks dilewati, (.+)$/m.exec(res.results[i].notes.join('\n'))?.[1];
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map(reason), [undefined, undefined, undefined, 'semua halamannya sudah punya teks', 'semua halamannya sudah punya teks', 'halamannya kosong', 'semua halamannya sudah punya teks atau kosong']);
+});
+
+test('hasil scan dirapikan; halaman kosong hanya dihapus bila diminta, dan nomornya disebut', async () => {
+  const mupdf = await core.getMuPDF();
+  const yellow = { paper: [240, 230, 205], dpi: 100 };
+  const scan = at('scan', 'pindai.pdf');
+  fs.mkdirSync(path.dirname(scan), { recursive: true });
+  writeSheets(mupdf, scan, [{ sheet: scanSheet(mupdf, letterItems(), yellow) }, { sheet: scanSheet(mupdf, [], { ...yellow, specks: 6 }) }, { sheet: scanSheet(mupdf, [{ text: 'Halaman 3', x: 280, y: 800, size: 11 }], yellow) }]);
+  const typed = await writePdf(at('scan', 'ketikan.pdf'), ['Ketikan biasa, bukan hasil scan.']);
+  const run = (options) => runBatch({ items: [{ filePath: scan }, { filePath: typed }], steps: [{ action: 'tidy', options }], outputMode: 'folder', outputDir: at('scan', 'hasil') });
+
+  const kept = await run({});
+  assert.ok(kept.ok, kept.error);
+  assert.equal((await readBack(kept.results[0].outputPath)).pages.length, 3, 'tanpa diminta, tidak ada halaman yang hilang');
+  assert.match(kept.results[0].notes.join(), /3 halaman dibersihkan, .+ menjadi .+/);
+  assert.match(kept.results[1].notes.join(), /tidak ada halaman yang perlu dirapikan/);
+  assert.equal(digest(kept.results[1].outputPath), digest(typed));
+
+  const dropped = await run({ whiten: 'none', straighten: false, edges: false, dropBlank: true });
+  assert.ok(dropped.ok, dropped.error);
+  assert.equal((await readBack(dropped.results[0].outputPath)).pages.length, 2);
+  assert.match(dropped.results[0].notes.join(), /halaman kosong dihapus: 2/);
 });
 
 test('nama yang sama dari folder berbeda tidak saling menimpa, di folder maupun ZIP', async () => {
@@ -230,6 +382,183 @@ test('arsip PDF/A: yang terpaksa dibuang disampaikan per file, dan dokumen biasa
   for (const part of [/^Password dan pembatasan/, /^1 kolom formulir diratakan/, /JavaScript .* dihapus/, /^Lampiran dihapus: rincian\.xml/, /^1 komentar tersembunyi dihapus/]) assert.ok(told.some((w) => part.test(w)), `${part}: ${JSON.stringify(told)}`);
   assert.deepEqual(quiet, []);
   assert.ok(!(await run('3b')).results[0].warnings.some((w) => /Lampiran/.test(w)), 'PDF/A-3b mempertahankan lampiran');
+});
+
+test('tiga file dikerjakan sekaligus, dan setiap hasil dilaporkan begitu selesai', async () => {
+  const { during, context } = fakeEngine();
+  const items = plainFiles('j', ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf']);
+  const seen = [];
+  const job = runBatch({ items, steps: FLATTEN, suffix: '_x' }, (p) => seen.push(p), context);
+  (await during('a.pdf', 'b.pdf', 'c.pdf'))[1].done();
+  const next = await during('a.pdf', 'c.pdf', 'd.pdf');
+  const [told] = seen.filter((p) => p.result);
+  assert.deepEqual([told.result.id, told.result.ok, told.result.outputFileName, told.running], [2, true, 'b_x.pdf', [1, 3]]);
+  assert.match(told.message, /^a\.pdf: .*, bersama 1 file lain$/);
+  assert.equal(fs.readFileSync(at('j', 'b_x.pdf'), 'utf8'), 'hasil b.pdf', 'hasilnya sudah tersimpan selagi file lain dikerjakan');
+  next.reverse().forEach((c) => c.done());
+  const res = await job;
+  assert.deepEqual(res.results.map((r) => r.id), [1, 2, 3, 4], 'urutan hasil mengikuti daftarnya');
+  assert.equal(seen.filter((p) => p.result).length, 4);
+  assert.ok(seen.every((p, i) => p.current < 4 && (!i || p.current >= seen[i - 1].current)));
+});
+
+test('jumlah file sekaligus mengikuti memori, ukuran file, dan prosesor', async () => {
+  const tight = fakeEngine();
+  const job = runBatch({ items: plainFiles('k', ['a.pdf', 'b.pdf']), steps: FLATTEN }, null, { ...tight.context, freeMemory: () => 1.5 * GB });
+  (await tight.during('a.pdf'))[0].done();
+  (await tight.during('b.pdf'))[0].done();
+  assert.ok((await job).ok);
+  assert.deepEqual([1, 2, 4, 6, 32].map((cores) => service.lanesFor(cores)), [1, 1, 2, 3, 3]);
+  assert.equal(service.lanesFor(32, [{ action: 'sign', options: { windowsCertificate: 'abc' } }]), 1, 'pertanyaan PIN tidak boleh bertumpuk');
+  assert.ok(service.memoryFor(500 * 1024 * 1024) > 2 * GB && service.memoryFor(1, true) > service.memoryFor(1), 'file besar dan pengenalan teks butuh lebih banyak');
+});
+
+test('file yang membuat mesin berhenti dicoba sekali lagi sendirian, lalu ditandai gagal tanpa mengganggu yang lain', async () => {
+  const { during, calls, context } = fakeEngine();
+  const crash = { ok: false, code: 'ENGINE_STOPPED', error: 'Mesin PDF berhenti mendadak.' };
+  const job = runBatch({ items: plainFiles('l', ['berat.pdf', 'sekali.pdf', 'biasa.pdf']), steps: FLATTEN, suffix: '_x' }, null, context);
+  const [berat, sekali, biasa] = await during('berat.pdf', 'sekali.pdf', 'biasa.pdf');
+  berat.answer(crash);
+  sekali.answer({ ok: false, code: 'OUT_OF_MEMORY', error: 'Memori habis.' });
+  await during('biasa.pdf');
+  biasa.done();
+  (await during('berat.pdf'))[0].answer(crash);
+  (await during('sekali.pdf'))[0].done();
+  const res = await job;
+  assert.deepEqual(res.results.map((r) => r.ok), [false, true, true]);
+  assert.match(res.results[0].error, /dua kali berhenti/);
+  assert.equal(calls.length, 5);
+
+  // File yang sedang disimpan program lain juga: sesudah file lainnya selesai, biasanya program itu sudah selesai.
+  const other = fakeEngine();
+  const changed = { ok: false, code: 'READ_FAILED', error: 'File ini berubah selagi dibaca.' };
+  const again = runBatch({ items: plainFiles('l2', ['disimpan.pdf', 'terputus.pdf']), steps: FLATTEN, suffix: '_x' }, null, other.context);
+  for (const call of await other.during('disimpan.pdf', 'terputus.pdf')) call.answer(changed);
+  (await other.during('disimpan.pdf'))[0].done();
+  (await other.during('terputus.pdf'))[0].answer(changed);
+  assert.deepEqual((await again).results.map((r) => [r.ok, r.code]), [[true, undefined], [false, 'READ_FAILED']]);
+  assert.equal(other.calls.length, 4);
+});
+
+test('membatalkan menyimpan dan menyebutkan yang sudah selesai; sisanya tidak meninggalkan apa pun', async () => {
+  for (const [outputMode, old] of [['same'], ['zip'], ['zip', 'arsip bulan lalu, lengkap']]) {
+    const { during, calls, context } = fakeEngine();
+    const folder = `m-${outputMode}${old ? '-lama' : ''}`;
+    const items = plainFiles(folder, ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf', 'e.pdf']);
+    if (old) fs.writeFileSync(at(folder, 'semua.zip'), old);
+    const abort = new AbortController();
+    const workDir = at(`kerja-${outputMode}`);
+    const job = runBatch({ items, steps: FLATTEN, suffix: '_x', outputMode, zipPath: at(folder, 'semua.zip') }, null, { ...context, signal: abort.signal, makeTempDir: () => (fs.mkdirSync(workDir), workDir) });
+    (await during('a.pdf', 'b.pdf', 'c.pdf'))[0].done();
+    await during('b.pdf', 'c.pdf', 'd.pdf');
+    abort.abort();
+    const res = await job;
+    assert.deepEqual([res.ok, res.stopped, res.succeeded, res.failed, res.unfinished], [true, true, 1, 0, 4]);
+    assert.deepEqual(res.results.map((r) => r.id), [1]);
+    assert.ok(!calls.some((c) => c.name === 'e.pdf'), 'yang belum mulai tidak dimulai');
+    const made = old ? 'semua (2).zip' : outputMode === 'zip' ? 'semua.zip' : 'a_x.pdf';
+    assert.deepEqual(fs.readdirSync(at(folder)).filter((n) => !items.some((i) => i.filePath.endsWith(n))), old ? [made, 'semua.zip'] : [made]);
+    if (outputMode === 'zip') assert.deepEqual(Object.keys((await require('jszip').loadAsync(fs.readFileSync(at(folder, made)))).files), ['a_x.pdf']);
+    if (old) {
+      assert.equal(fs.readFileSync(at(folder, 'semua.zip'), 'utf8'), old, 'arsip yang lengkap tidak ditukar dengan yang baru separuh jalan');
+      assert.match(res.warnings.join(), /^"semua\.zip" yang lama tidak diganti karena prosesnya dihentikan/);
+    } else if (outputMode === 'zip') assert.deepEqual(res.warnings, []);
+    assert.equal(fs.existsSync(workDir), false);
+  }
+  const { during, context } = fakeEngine();
+  const abort = new AbortController();
+  const job = runBatch({ items: plainFiles('m2', ['a.pdf']), steps: FLATTEN }, null, { ...context, signal: abort.signal });
+  await during('a.pdf');
+  abort.abort();
+  assert.equal((await job).cancelled, true);
+});
+
+test('file yang muncul di tengah pekerjaan tidak ditimpa, dan dua file bernama sama tidak berebut', async () => {
+  const { during, context } = fakeEngine();
+  const items = [...plainFiles('n1', ['sama.pdf']), ...plainFiles('n2', ['sama.pdf'])].map((item, i) => ({ ...item, id: i + 1 }));
+  const job = runBatch({ items, steps: FLATTEN, outputMode: 'folder', outputDir: at('n3') }, null, context);
+  const [first, second] = await during('sama.pdf', 'sama.pdf');
+  fs.mkdirSync(at('n3'));
+  fs.writeFileSync(at('n3', 'sama.pdf'), 'milik program lain');
+  second.done();
+  first.done();
+  const res = await job;
+  assert.deepEqual(res.results.map((r) => r.outputFileName), ['sama (3).pdf', 'sama (2).pdf']);
+  assert.equal(fs.readFileSync(at('n3', 'sama.pdf'), 'utf8'), 'milik program lain');
+  assert.equal(fs.readdirSync(at('n3')).length, 3, 'tidak ada sisa file kerja');
+});
+
+test('tambahan nama dengan karakter terlarang tetap menjadi satu nama file di folder yang benar', async () => {
+  const file = await writePdf(at('s', 'surat.pdf'), ['Surat']);
+  for (const suffix of [' 12/12', ' 10:30', '..\\luar', ' final?']) {
+    const res = await runBatch({ items: [{ filePath: file }], steps: [{ action: 'rotate' }], suffix });
+    assert.ok(res.ok, `${suffix}: ${res.error}`);
+  }
+  assert.deepEqual(fs.readdirSync(at('s')).sort(), ['surat 10_30.pdf', 'surat 12_12.pdf', 'surat final_.pdf', 'surat.._luar.pdf', 'surat.pdf']);
+});
+
+test('arsip ZIP yang gagal ditulis tidak menyebut filenya selesai', async () => {
+  const file = await writePdf(at('o', 'x.pdf'), ['X']);
+  const res = await runBatch({ items: [{ filePath: file }], steps: [{ action: 'rotate' }], outputMode: 'zip', zipPath: at('o', 'tidak-ada', 'semua.zip') });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /ZIP/);
+  assert.deepEqual([res.results.length, res.succeeded], [0, 0]);
+  assert.deepEqual(fs.readdirSync(at('o')), ['x.pdf']);
+});
+
+test('arsip ZIP lama yang sedang dibuka aplikasi lain: hasilnya disimpan dengan nama lain, tidak dibuang', async () => {
+  const file = await writePdf(at('q', 'x.pdf'), ['X']);
+  const zipPath = at('q', 'semua.zip');
+  fs.writeFileSync(zipPath, 'arsip lama');
+  const EXCLUSIVE = 0x10000000; // UV_FS_O_EXLOCK: dibuka tanpa berbagi, seperti aplikasi lain yang memakai filenya
+  const lock = fs.openSync(zipPath, fs.constants.O_RDWR | EXCLUSIVE);
+  let res;
+  try {
+    res = await runBatch({ items: [{ filePath: file }], steps: [{ action: 'rotate' }], outputMode: 'zip', zipPath });
+  } finally {
+    fs.closeSync(lock);
+  }
+  assert.ok(res.ok, res.error);
+  assert.deepEqual([res.outputFileName, res.succeeded], ['semua (2).zip', 1]);
+  assert.match(res.warnings.join(), /"semua\.zip" yang lama tidak bisa diganti.*"semua \(2\)\.zip"/);
+  assert.deepEqual(Object.keys((await require('jszip').loadAsync(fs.readFileSync(res.outputPath))).files), ['x.pdf']);
+  assert.equal(fs.readFileSync(zipPath, 'utf8'), 'arsip lama');
+  assert.deepEqual(fs.readdirSync(at('q')).sort(), ['semua (2).zip', 'semua.zip', 'x.pdf'], 'tidak ada sisa file kerja');
+  const free = await runBatch({ items: [{ filePath: file }], steps: [{ action: 'rotate' }], outputMode: 'zip', zipPath });
+  assert.deepEqual([free.outputPath, free.warnings], [zipPath, []], 'arsip lama yang tidak dipakai diganti seperti biasa');
+});
+
+test('file asli yang bertanda hanya-baca tetap bisa disimpan walau semua langkahnya dilewati', async () => {
+  const file = await writePdf(at('r', 'arsip.pdf'), ['Dari CD']);
+  fs.chmodSync(file, 0o444);
+  try {
+    const res = await runBatch({ items: [{ filePath: file }], steps: [{ action: 'unlock' }], suffix: '_x' });
+    assert.ok(res.ok, res.error);
+    assert.equal(digest(res.results[0].outputPath), digest(file));
+    fs.appendFileSync(res.results[0].outputPath, ' '); // hasilnya milik pengguna, jadi tidak ikut hanya-baca
+  } finally {
+    fs.chmodSync(file, 0o666);
+  }
+});
+
+test('kompres sampai ukuran tertentu: catatan, peringatan bila tidak tercapai, dan bila langkah sesudahnya menambah isi', async () => {
+  const targetBytes = 10 * 1024;
+  const small = await writePdf(at('p', 'kecil.pdf'), ['Sudah kecil']);
+  const noise = Array.from({ length: 900 }, (_, i) => require('node:crypto').createHash('sha256').update(String(i)).digest('hex'));
+  const stubborn = await writePdf(at('p', 'bandel.pdf'), noise);
+  const compress = { action: 'compress', options: { level: 'target', targetBytes } };
+  const res = await runBatch({ items: [{ filePath: small }, { filePath: stubborn }], steps: [compress], suffix: '_x' });
+  assert.ok(res.ok, res.error);
+  assert.match(res.results[0].notes.join(), /sudah di bawah ukuran yang diminta/);
+  assert.deepEqual(res.results[0].warnings, []);
+  assert.match(res.results[1].warnings.join(), /^Ukuran 10 KB tidak tercapai/);
+  assert.equal(res.results[1].ok, true, 'hasil terkecilnya tetap disimpan');
+  const again = await runBatch({ items: [{ filePath: res.results[1].outputPath }], steps: [compress], suffix: '_lagi' });
+  assert.equal(again.results[0].warnings.length, 1, 'tidak boleh menyalahkan langkah sesudahnya, karena tidak ada');
+  assert.match(again.results[0].warnings[0], /sudah optimal.*ukuran 10 KB tidak bisa dicapai/);
+  const archived = await runBatch({ items: [{ filePath: small }], steps: [compress, { action: 'pdfa' }], suffix: '_arsip' });
+  assert.ok(archived.results[0].outputSize > targetBytes, String(archived.results[0].outputSize));
+  assert.match(archived.results[0].warnings.join(), /Langkah sesudah Kompres menambah isi filenya, .* lebih dari 10 KB/);
 });
 
 test('permintaan yang tidak lengkap ditolak sebelum ada yang ditulis', async () => {

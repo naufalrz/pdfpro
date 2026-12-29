@@ -1217,7 +1217,7 @@ const WHOLE_PAGE = { xNorm: 0, yNorm: 0, wNorm: 1, hNorm: 1 };
 
 function openSide(mupdf, filePath, password, label, side) {
   try {
-    return core.openAuthenticatedPdf(mupdf, filePath, password);
+    return core.openAuthenticatedPdf(mupdf, filePath, password, { fromDisk: true });
   } catch (err) {
     const name = filePath ? ` (${path.basename(filePath)})` : '';
     throw Object.assign(new Error(`${label}${name}: ${err.message}`), { code: err.code, side });
@@ -1268,7 +1268,7 @@ async function comparePdfs(payload, onProgress) {
         page = documents[info.side].loadPage(info.index);
         return fn(page);
       } catch (err) {
-        if (/memory|RangeError/i.test(String(err))) throw err;
+        if (core.isOutOfMemory(err) || /memory|RangeError/i.test(String(err))) throw err;
         unreadable[info.side].add(info.index);
         return fallback;
       } finally {
@@ -1354,7 +1354,7 @@ async function comparePdfs(payload, onProgress) {
         p.percent = looks.percent;
         p.changes.push(...looks.changes, ...notes);
       } catch (err) {
-        if (/memory|RangeError/i.test(String(err))) throw err;
+        if (core.isOutOfMemory(err) || /memory|RangeError/i.test(String(err))) throw err;
         unreadable.a.add(p.a.index);
         unreadable.b.add(p.b.index);
       }
@@ -1366,6 +1366,7 @@ async function comparePdfs(payload, onProgress) {
     current = countA + countB + Math.max(countA, countB);
 
     // --- Rangkuman ---
+    Object.values(documents).forEach(core.confirmRead);
     let serial = 0;
     const summary = { same: 0, changed: 0, added: 0, removed: 0, moved: 0, textChanges: 0, visualChanges: 0, commentChanges: 0 };
     const isText = (c) => c.kind !== 'visual' && c.kind !== 'comment';
@@ -1480,9 +1481,10 @@ async function comparePdfs(payload, onProgress) {
     return result;
   } catch (err) {
     const message = String(err?.message || err);
-    if (/memory|allocation|RangeError|Invalid string length/i.test(message)) return { ok: false, error: 'Memori tidak cukup untuk membandingkan kedua dokumen ini. Tutup dokumen lain, atau bagi dokumennya per beberapa ratus halaman.' };
     // Kalimat dari mesin sendiri selalu berbahasa Indonesia; sisanya pesan teknis yang tidak berguna bagi pengguna.
-    const known = /^(Dokumen|Hasil|"|Ruang)/.test(message);
+    const known = err?.code === 'READ_FAILED' || /^(Dokumen|Hasil|"|Ruang)/.test(message);
+    if (!known) core.reportError('pdf-compare-engine', err);
+    if (core.isOutOfMemory(err) || /memory|allocation|RangeError|Invalid string length/i.test(message)) return { ok: false, code: 'OUT_OF_MEMORY', error: 'Memori tidak cukup untuk membandingkan kedua dokumen ini. Tutup dokumen lain, atau bagi dokumennya per beberapa ratus halaman.' };
     return { ...core.failure(known ? err : null, 'Gagal membandingkan kedua dokumen. Salah satunya mungkin rusak; coba perbaiki atau simpan ulang dokumen itu lalu ulangi.'), ...(err?.side ? { side: err.side } : {}) };
   } finally {
     destroyQuietly(documents.a, documents.b);

@@ -69,14 +69,13 @@
   async function addFromScanner(t) {
     if (t.scanning) return;
     t.scanning = true;
-    const { items } = t.files;
-    const res = await api.scanPages({ first: items.filter(isScan).length + 1 });
+    const res = await api.scanPages({ first: t.files.items.filter(isScan).length + 1 });
     t.scanning = false;
     if (!res.ok) {
       if (!res.cancelled) showToast(res.error, 'error');
       return;
     }
-    if (!items.length) {
+    if (!t.files.items.length) {
       t.form.size.value = 'auto';
       t.form.searchable.value = true;
       t.form.bookmarks.value = false;
@@ -185,9 +184,10 @@
       const perPage = kit.select({ label: 'Gambar per halaman', options: ['1', '2', '4', '6', '9'].map((n) => [n, n]) });
       const margin = kit.number({ label: 'Margin', value: 10, min: 0, max: 100, unit: 'mm' });
       const layout = kit.pair(margin, perPage);
+      const tidy = kit.check('Rapikan foto dan hasil scan', false, 'Kertas diputihkan, halaman miring diluruskan, dan tepi gelap dihapus. Foto biasa tidak diubah.');
       const searchable = kit.check('Kenali teksnya supaya bisa dicari', false, 'Untuk hasil scan dan foto dokumen.');
       const language = kit.select({ label: 'Bahasa tulisannya', options: kit.LANGUAGES });
-      const images = kit.section('Gambar', size, direction, fit, layout, searchable, language);
+      const images = kit.section('Gambar', size, direction, fit, layout, tidy, searchable, language);
 
       const converter = kit.hint('');
       const paper = kit.select({ label: 'Kertas untuk teks, halaman web, dan tabel', options: [['auto', 'Mengikuti dokumennya'], ...kit.PAPERS] });
@@ -197,7 +197,7 @@
 
       const ready = kit.hint('Halamannya sudah menjadi PDF. Simpan dengan tombol di bawah, atau tambahkan file lain untuk disatukan.');
       const result = kit.section('Hasil', ready, mode, bookmarks, output);
-      t.form = { ready, result, mode, bookmarks, output, size, direction, fit, perPage, margin, searchable, language, images, converter, paper, turn, papers, documents };
+      t.form = { ready, result, mode, bookmarks, output, size, direction, fit, perPage, margin, tidy, searchable, language, images, converter, paper, turn, papers, documents };
       return [result, documents, images];
     },
 
@@ -221,6 +221,7 @@
       f.language.hidden = !f.searchable.value;
       f.direction.hidden = f.fit.hidden = f.margin.hidden = f.size.value === 'auto';
       f.perPage.hidden = f.size.value === 'auto' || !t.joined || items.filter((i) => i.kind === 'image').length < 2;
+      f.tidy.hidden = !f.perPage.hidden && f.perPage.value !== '1'; // yang dirapikan hanya gambar yang memenuhi halamannya
       const note = converterNote(items, engines);
       f.converter.textContent = note;
       f.converter.hidden = !note;
@@ -262,29 +263,33 @@
           imagesPerPage: f.perPage.hidden ? 1 : Number(f.perPage.value),
         },
         office: { pageSize: f.paper.value.toLowerCase(), orientation: f.turn.value },
+        tidy: !f.images.hidden && !f.tidy.hidden && f.tidy.value,
         ocr: !f.images.hidden && f.searchable.value ? { language: f.language.value } : null,
         ...target,
       });
 
-      const outcomes = res.results || (res.filePath ? items.map((i) => (i.filePath === res.filePath ? res : null)) : []);
+      const refused = [...(res.failed || []), ...(res.skipped || []), ...(res.filePath && !res.ok ? [res] : [])];
+      const outcomes = res.results || items.map((i) => refused.find((r) => r.filePath === i.filePath));
       outcomes.forEach((r, i) => r && showOutcome(t, items[i], r));
       t.files.renderSummary();
+      if (joined && res.ok) return { ...res, sourceCount: items.length };
       if (!res.ok || !res.results || items.length === 1) return res;
+      const share = `${res.createdCount} dari ${items.length} file`;
       return {
         ...res,
-        title: `${res.failedCount ? `${res.createdCount} dari ${items.length} file` : `${res.createdCount} file`} menjadi PDF`,
+        title: res.stopped ? `Dihentikan. ${share} sudah menjadi PDF` : `${res.failedCount ? share : `${res.createdCount} file`} menjadi PDF`,
         warnings: [
           ...(res.failedCount ? [`${res.failedCount} file gagal. Alasannya ada di baris file itu.`] : []),
           ...res.results.flatMap((r) => (r.ok ? r.warnings.map((w) => `${baseName(r.filePath)}: ${w}`) : [])),
         ],
       };
     },
-    describe: (t, res) => (res.title ? '' : t.joined ? `${res.totalPages} halaman dari ${t.files.items.length} file` : ''),
+    describe: (_t, res) => [res.sourceCount ? `${res.totalPages} halaman dari ${res.sourceCount} file` : '', res.tidied ? `${res.tidied} halaman dirapikan` : ''].filter(Boolean).join(', '),
   });
 
   function showOutcome(t, item, r) {
     if (r.ok) t.files.setResult(item, { ok: true, text: `Menjadi ${r.outputFileName}`, outputPath: r.outputPath });
-    else if (r.code === 'PASSWORD_REQUIRED' || r.code === 'PASSWORD_WRONG') t.files.lock(item, item.password ? 'Password salah.' : 'Dokumen ini berpassword.');
-    else t.files.setResult(item, { ok: false, text: r.error });
+    else if (r.unfinished) t.files.setResult(item, { ok: false, skipped: true, text: 'Belum dibuat' });
+    else t.files.reject(item, r);
   }
 })();

@@ -71,7 +71,7 @@
       form.actions.protect.hidden = r.isEncrypted;
       form.actions.hidden.hidden = locked;
       if (!r.ok) {
-        sheet.replaceChildren(card('bad', 'File ini rusak atau bukan PDF', r.error));
+        sheet.replaceChildren(r.code === 'OUT_OF_MEMORY' ? card('warn', 'File ini belum bisa diperiksa', r.error) : card('bad', 'File ini rusak atau bukan PDF', r.error));
         return;
       }
       const [state, title, text] = verdict(r);

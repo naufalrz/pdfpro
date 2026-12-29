@@ -10,6 +10,7 @@
 
   const MAX_THUMBS = 260;
   const LOAD_AT_ONCE = 4;
+  let nextGrid = 1;
 
   class PageGrid {
     /**
@@ -27,6 +28,7 @@
      */
     constructor(options) {
       this.options = options;
+      this.name = `kisi-${nextGrid++}`;
       this.cells = new Map();
       this.cache = options.cache || new Map();
       this.selection = options.selection || new Set();
@@ -71,6 +73,10 @@
       const width = root.clientWidth;
       if (!width || this.dead) return;
       const edge = this.options.edge();
+      // Simpanan gambarnya bertahan antarbangun, jadi kerapatan layarnya dicatat di sana. Gambar lama tetap tampil sampai gantinya datang.
+      const { cache } = this;
+      if (cache.density && cache.density !== devicePixelRatio) cache.clear();
+      cache.density = devicePixelRatio;
       grid.w = edge + 20;
       grid.h = edge + 34;
       grid.cols = Math.max(1, Math.floor((width - 8) / grid.w));
@@ -90,11 +96,14 @@
       const edge = this.options.edge();
       const scale = edge / Math.max(p.width, p.height);
       const box = el('div.th-box', { style: { width: `${Math.max(8, p.width * scale)}px`, height: `${Math.max(8, p.height * scale)}px` } });
-      const node = el('div.th', { role: 'option', dataset: { i }, title: this.titleOf(i) }, el('div.th-frame', { style: { height: `${edge}px` } }, box), el('span.th-label', {}, this.labelOf(i)));
+      // Hanya sebagian halaman yang punya elemen, jadi nomor urutnya disebutkan sendiri untuk pembaca layar.
+      const place = { id: `${this.name}-${i}`, 'aria-posinset': i + 1, 'aria-setsize': this.pages.length };
+      const node = el('div.th', { role: 'option', ...place, dataset: { i }, title: this.titleOf(i) }, el('div.th-frame', { style: { height: `${edge}px` } }, box), el('span.th-label', {}, this.labelOf(i)));
       node.box = box;
       this.place(i, node);
       this.fill(i, node);
-      this.stage.append(node);
+      const later = Math.min(...[...this.cells.keys()].filter((k) => k > i)); // urutan elemennya tetap urutan halaman walau digulir ke atas
+      this.stage.insertBefore(node, this.cells.get(later) || null);
       this.cells.set(i, node);
     }
 
@@ -118,16 +127,24 @@
       this.loadMissing();
     }
 
-    /** Segarkan tanda pilihan, halaman sekarang, dan hiasan. */
+    /** Segarkan tanda pilihan, halaman sekarang, kursor papan ketik, dan hiasan. */
     mark() {
       const now = this.options.current?.() ?? -1;
+      const cursor = clamp(this.cursor, 0, Math.max(0, this.pages.length - 1));
       for (const [i, node] of this.cells) {
         const extra = this.options.decorate?.(i);
-        node.className = `th${this.selection.has(i) ? ' picked' : ''}${i === now ? ' now' : ''}${extra?.className ? ` ${extra.className}` : ''}`;
+        node.className = `th${this.selection.has(i) ? ' picked' : ''}${i === now ? ' now' : ''}${i === cursor ? ' cursor' : ''}${extra?.className ? ` ${extra.className}` : ''}`;
         node.setAttribute('aria-selected', String(this.selection.has(i)));
+        node.setAttribute('aria-label', extra?.tag ? `${this.titleOf(i)}, ${extra.tag}` : this.titleOf(i));
+        if (i === now) node.setAttribute('aria-current', 'page');
+        else node.removeAttribute('aria-current');
         node.querySelector('.th-tag')?.remove();
         if (extra?.tag) node.append(el('span.th-tag', { title: extra.tag }, extra.tag));
       }
+      // Fokusnya tetap di daftar; pembaca layar diberi tahu halaman mana yang sedang ditunjuk.
+      const active = this.cells.get(cursor);
+      if (active) this.root.setAttribute('aria-activedescendant', active.id);
+      else this.root.removeAttribute('aria-activedescendant');
       this.options.onMark?.();
     }
 
@@ -137,6 +154,7 @@
       if (!want.length) return;
       this.loading = true;
       const generation = this.options.generation?.() || 0;
+      const { density } = this.cache;
       let res = null;
       try {
         res = await this.options.load(want, Math.round(this.options.edge() * devicePixelRatio));
@@ -144,7 +162,7 @@
         this.loading = false; // pemuatan yang gagal tidak boleh menghentikan pemuatan berikutnya
       }
       if (this.dead) return;
-      if (generation === (this.options.generation?.() || 0)) {
+      if (generation === (this.options.generation?.() || 0) && density === this.cache.density) {
         if (!res?.ok) return;
         for (const item of res.items) {
           this.cache.set(item.pageIndex, item.node || (item.error ? el('span.th-bad', {}, icon('warning', 18)) : paintCanvas(el('canvas'), item)));
@@ -255,6 +273,8 @@
 
     bind() {
       const { root, options } = this;
+      // Jari menggulir kisi ini; sesudah ditekan lama, halamannya bisa diseret.
+      S.fingers(root, { rule: ({ target }) => ({ use: 'page', lift: options.onMove && target.closest('.th') }) });
       root.addEventListener('pointerdown', (e) => {
         const node = e.target.closest('.th');
         if (e.button !== 0 || !node) return;
@@ -271,7 +291,7 @@
           const glide = () => {
             if (!this.drag?.ghost) return;
             this.scrollEdges(d.y);
-            this.showMarker((d.slot = this.slotAt(d.x, d.y)));
+            this.showMarker(this.slotAt(d.x, d.y));
             d.frame = requestAnimationFrame(glide);
           };
           glide();
@@ -284,7 +304,7 @@
         if (!d) return;
         this.endDrag();
         if (d.ghost) {
-          if (d.slot) options.onMove(d.slot.at, e.ctrlKey);
+          options.onMove(this.slotAt(e.clientX, e.clientY).at, e.ctrlKey); // penandanya bisa tertinggal dari gerakan yang cepat
           return;
         }
         this.pick(d.i, { toggle: e.ctrlKey || Boolean(options.toggle?.()), range: e.shiftKey });
@@ -318,8 +338,10 @@
           const to = { ArrowLeft: this.cursor - 1, ArrowRight: this.cursor + 1, ArrowUp: this.cursor - cols, ArrowDown: this.cursor + cols, Home: 0, End: last }[e.key];
           if (to === undefined || e.altKey || e.ctrlKey) return;
           const i = clamp(to, 0, last);
-          if (options.toggle?.() && !e.shiftKey) this.cursor = this.anchor = i;
-          else this.pick(i, { range: e.shiftKey });
+          if (options.toggle?.() && !e.shiftKey) {
+            this.cursor = this.anchor = i;
+            this.mark();
+          } else this.pick(i, { range: e.shiftKey });
           this.show(i);
           if (!e.shiftKey) options.onJump?.(i, { keyboard: true });
         }
@@ -327,6 +349,15 @@
         e.stopPropagation();
       });
       root.addEventListener('scroll', () => this.draw(), { passive: true });
+      // Kursornya tertinggal di luar layar selagi pengguna membaca: mulai lagi dari halaman yang sedang dibaca.
+      root.addEventListener('focus', () => {
+        if (this.cells.has(this.cursor) || !this.cells.size) return;
+        const now = options.current?.() ?? -1;
+        this.cursor = this.cells.has(now) ? now : Math.min(...this.cells.keys());
+        // Shift+panah memilih dari sini, bukan dari halaman jauh yang terakhir dipilih. Shift+klik tetap memakai pangkal yang lama.
+        if (root.matches(':focus-visible')) this.anchor = this.cursor;
+        this.mark();
+      });
 
       // File dari Explorer bisa dijatuhkan di antara dua halaman.
       if (!options.onDropFiles) return;

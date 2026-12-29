@@ -1,6 +1,6 @@
 // ============================================================================
 // PDF STAMP ENGINE — watermark, latar, nomor halaman, header & footer, nomor Bates,
-// tanda tangan gambar, dan pemotongan halaman.
+// tanda tangan gambar, kode QR, dan pemotongan halaman.
 //
 // Setiap stempel disimpan sebagai satu Form XObject. Isi halaman hanya memanggilnya dari
 // dalam blok bertanda:
@@ -20,6 +20,7 @@ const { execFileSync } = require('node:child_process');
 const JSZip = require('jszip');
 const core = require('./pdf-core');
 const fontCatalog = require('./font-catalog');
+const qrCodes = require('./qr-codes');
 
 const { destroyQuietly, clamp, finiteOr, num, hexToRgb01 } = core;
 
@@ -29,10 +30,11 @@ const KIND_NAMES = {
   pageNumber: 'nomor halaman',
   headerFooter: 'header/footer',
   bates: 'nomor Bates',
+  qrCode: 'kode QR',
   signature: 'tanda tangan',
 };
 // Tanda tangan sengaja tidak termasuk: menghapusnya harus diminta secara eksplisit.
-const DEFAULT_REMOVABLE_KINDS = ['watermark', 'headerFooter', 'pageNumber', 'bates', 'background'];
+const DEFAULT_REMOVABLE_KINDS = ['watermark', 'headerFooter', 'pageNumber', 'bates', 'background', 'qrCode'];
 
 // ============================================================================
 // 1. KESALAHAN, PERINGATAN, SATUAN
@@ -48,12 +50,12 @@ class StampError extends Error {
 /** Hanya pesan yang memang ditulis untuk pengguna yang diteruskan; pesan teknis diganti kalimat `fallback`. */
 function fail(err, fallback) {
   if (err instanceof StampError || err instanceof core.PdfOpenError) return core.failure(err, fallback);
+  core.reportError('pdf-stamp-engine', err);
   if (/memory|alloc|out of bounds/i.test(String(err?.message || err))) {
     return core.failure(
       new StampError('Memori tidak cukup untuk memproses dokumen ini. Tutup dokumen lain, atau proses per bagian halaman.', 'OUT_OF_MEMORY')
     );
   }
-  console.error('[pdf-stamp-engine]', err);
   return { ok: false, error: fallback };
 }
 
@@ -1690,7 +1692,8 @@ function createStampJob({ mupdf, pdfDoc, notes }) {
       try {
         page = pdfDoc.loadPage(pageIndex);
         frames.set(pageIndex, core.getPageFrame(mupdf, page));
-      } catch {
+      } catch (err) {
+        if (core.isOutOfMemory(err)) throw err;
         throw new StampError(`Halaman ${pageIndex + 1} rusak dan tidak bisa dibaca.`, 'BAD_PAGE');
       } finally {
         destroyQuietly(page);
@@ -3044,7 +3047,9 @@ function measureMargins(mupdf, pdfDoc, pageIndex) {
       height,
       empty: false,
     };
-  } catch {
+  } catch (err) {
+    if (core.isOutOfMemory(err)) throw err;
+    core.confirmRead(pdfDoc); // bukan halamannya yang rusak bila filenya tidak terbaca
     throw new StampError(`Halaman ${pageIndex + 1} rusak dan tidak bisa dibaca.`, 'BAD_PAGE');
   } finally {
     destroyQuietly(pixmap, page);
@@ -3089,7 +3094,7 @@ async function detectContentMargins(payload = {}, onProgress = null) {
   let pdfDoc = null;
   try {
     const mupdf = await core.getMuPDF();
-    pdfDoc = core.openAuthenticatedPdf(mupdf, request.filePath, request.password || '');
+    pdfDoc = core.openAuthenticatedPdf(mupdf, request.filePath, request.password || '', { fromDisk: true });
     const pageCount = pdfDoc.countPages();
     const padding = distance(request.padding, request.units, 0, 'Jarak sisa di tepi');
     const targets = pagesFromScope(request, pageCount);
@@ -3116,6 +3121,7 @@ async function detectContentMargins(payload = {}, onProgress = null) {
       onProgress?.({ current: pages.length, total: targets.length, stage: 'halaman', message: `Memeriksa margin halaman ${pageIndex + 1}…` });
       await breathe();
     }
+    core.confirmRead(pdfDoc);
     const shared = uniformMargins(measured);
     const result = {
       ok: true,
@@ -4126,7 +4132,212 @@ function reviewDocumentCopies(pdfDoc, notes) {
 }
 
 // ============================================================================
-// 16. MENGHAPUS & MENDAFTAR STEMPEL
+// 16. KODE QR
+// ============================================================================
+const QR_TEXT_SIZE = 8;
+const QR_MIN_TEXT_SIZE = 5.5;
+const SCAN_SCALE = 200 / 72; // seperti pemindai kantor biasa
+const READ_BACK_PAGES = 40;
+
+/** Bagian halaman sebagai piksel RGBA. `hull` dalam titik dari kiri bawah halaman seperti yang terlihat. */
+function regionPixels(mupdf, pdfDoc, pageIndex, hull, scale) {
+  let page = null;
+  let pixmap = null;
+  let device = null;
+  try {
+    page = pdfDoc.loadPage(pageIndex);
+    const [x0, y0, x1, y1] = page.getBounds();
+    const left = Math.floor(clamp(hull[0], 0, x1 - x0) * scale);
+    const top = Math.floor(clamp(y1 - y0 - hull[3], 0, y1 - y0) * scale);
+    const box = [left, top, Math.max(left + 1, Math.ceil(clamp(hull[2], 0, x1 - x0) * scale)), Math.max(top + 1, Math.ceil(clamp(y1 - y0 - hull[1], 0, y1 - y0) * scale))];
+    pixmap = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, box, true);
+    pixmap.clear(255);
+    device = new mupdf.DrawDevice(mupdf.Matrix.identity, pixmap);
+    core.drawPage(mupdf, page, device, mupdf.Matrix.concat(mupdf.Matrix.translate(-x0, -y0), mupdf.Matrix.scale(scale, scale)));
+    device.close();
+    return { data: pixmap.getPixels().slice(), width: pixmap.getWidth(), height: pixmap.getHeight() };
+  } finally {
+    destroyQuietly(device, pixmap, page);
+  }
+}
+
+/** Ada tulisan atau gambar gelap di bidang itu, yang akan tertutup kotak putih kode QR. */
+function hasInk(mupdf, pdfDoc, pageIndex, hull) {
+  const { data } = regionPixels(mupdf, pdfDoc, pageIndex, hull, 1.5);
+  let dark = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11 < 150) dark++;
+  return dark > (data.length / 4) * 0.003;
+}
+
+/** Kode, kotak putihnya, dan tulisan di bawahnya sebagai satu bahan. Tulisan yang panjang mengecil dulu, baru kotaknya melebar. */
+function qrArt(job, scope, code, size, caption) {
+  const styleOf = (fontSize) => ({ family: 'Arial', bold: false, italic: false, size: fontSize });
+  let fontSize = QR_TEXT_SIZE;
+  let line = caption ? job.forge.layout(caption, styleOf(fontSize)) : null;
+  if (line?.width > size - 6) {
+    fontSize = Math.max(QR_MIN_TEXT_SIZE, Math.floor(((fontSize * (size - 6)) / line.width) * 20) / 20);
+    line = job.forge.layout(caption, styleOf(fontSize));
+  }
+  const band = line ? fontSize * 1.5 : 0;
+  const width = Math.max(size, line ? line.width + 6 : 0);
+  const height = size + band;
+  const ops = [`q 1 g 0 0 ${num(width)} ${num(height)} re f Q`, qrCodes.drawCode(code, { x: (width - size) / 2, y: band, size })];
+  if (line) ops.push(line.draw({ x: (width - line.width) / 2, y: fontSize * 0.5, color: '#000000' }));
+  return job.textArt(job.forge.addForm(scope, [0, 0, width, height], ops.join('\n')), width, height);
+}
+
+/** Di dalam alamat, isi penggantinya ditulis sebagai bagian alamat: spasi atau & di nama file tidak boleh memutus alamatnya. */
+function fillCodeText(template, expand) {
+  if (!/^https?:\/\//i.test(template)) return expand(template).trim();
+  return template.replace(/\{[^{}]+\}/g, (token) => {
+    const value = expand(token);
+    return value === token ? token : encodeURIComponent(value);
+  });
+}
+
+const encodeQr = async (text, level) => {
+  try {
+    return await qrCodes.makeCode(text, { level });
+  } catch (err) {
+    throw err instanceof qrCodes.CodeError ? new StampError(err.message, err.code) : err;
+  }
+};
+
+/**
+ * Pasang kode QR sebagai bentuk vektor hitam di atas kotak putih. Suffix nama otomatis: "_qr".
+ *
+ * { text, caption, level: 'L'|'M'|'Q'|'H', sizeMm (kosong = otomatis, termasuk tepi putih), position, margin, offsetX, offsetY,
+ *   units, pageRange, replaceExisting }. `text` dan `caption` menerima kode {n}, {total}, {tanggal}, {nama_file}, {judul}, {bates}.
+ * Sesudah disimpan kodenya dibaca lagi dari file hasil; halaman yang kodenya tidak terbaca disebut di peringatan.
+ */
+async function applyQrCode(payload = {}, onProgress = null) {
+  const request = payload || {};
+  const placed = new Map(); // halaman → { text, hull, isCut }
+  const result = await runOnDocument(request, { suffix: '_qr', fallback: 'Gagal memasang kode QR.' }, async (doc) => {
+    const { mupdf, pdfDoc, notes, pageCount, previewOnly } = doc;
+    const template = String(request.text ?? '').replace(/\r\n?/g, '\n').trim();
+    if (!template && !previewOnly) throw new StampError('Isi kode QR masih kosong. Tulis alamat, teks, atau nomor dokumennya.', 'EMPTY_TEXT');
+    const position = ANCHOR_ALIASES[request.position] || request.position || 'bottom-right';
+    if (!ANCHORS[position]) throw new StampError(`Posisi kode QR "${request.position}" tidak dikenal.`, 'BAD_VALUE');
+    const units = request.units || 'mm';
+    const place = { position, radians: 0, scale: null, margin: distance(request.margin, units, toPoints(10, 'mm'), 'Jarak dari tepi'), offsetX: toPoints(request.offsetX, units, 0), offsetY: toPoints(request.offsetY, units, 0) };
+    const pages = template ? pagesFromRange(request.pageRange, pageCount) : [];
+    const shown = Number(request.previewPageIndex ?? pages[0]);
+    const drawn = previewOnly ? pages.filter((i) => i === shown) : pages;
+
+    const expand = createTokens(doc, request);
+    const bates = batesCounter(request.bates);
+    const numbering = createNumbering({ start: 1, countFrom: 'document' }, pages, pageCount, notes);
+    const valuesOf = (i) => ({ n: numbering.at(i), total: numbering.total, bates: () => bates(numbering.orderOf(i)) });
+    const texts = new Map(pages.map((i) => [i, fillCodeText(template, (token) => expand(token, valuesOf(i)))]));
+    const codes = new Map();
+    // Ukuran otomatis mengikuti isi terpanjang, supaya kodenya sama besar di semua halaman dan sama dengan pratinjaunya.
+    const longest = [...texts.values()].reduce((a, b) => (Buffer.byteLength(b) > Buffer.byteLength(a) ? b : a), '');
+    for (const text of new Set(template ? [longest, ...drawn.map((i) => texts.get(i))] : [])) {
+      codes.set(text, await encodeQr(text, request.level || 'M'));
+      await breathe();
+    }
+    const most = (key) => Math.max(0, ...[...codes.values()].map((code) => code[key]));
+    const isAuto = request.sizeMm === undefined || request.sizeMm === null || request.sizeMm === '';
+    const sizeMm = isAuto ? most('goodMm') : bounded(request.sizeMm, most('goodMm'), 5, 500, 'Ukuran kode QR', notes);
+    if (codes.size && sizeMm < most('minMm')) {
+      notes.add(`Ukuran ${sizeMm.toLocaleString('id-ID')} mm terlalu kecil untuk isi sepanjang ini, jadi kodenya sulit dipindai setelah dicetak. Pakai paling kecil ${most('minMm')} mm, atau pendekkan isinya.`);
+    }
+
+    const id = newStampId();
+    const caption = firstLine(String(request.caption ?? '').trim());
+    const inspected = new Set(sample(drawn, 60));
+    const arts = new Map();
+    const job = createStampJob(doc);
+    try {
+      const part = {
+        pages: drawn, // halaman di luar pilihan tampil apa adanya di pratinjau
+        place: (i) => {
+          const { width, height } = job.frameOf(i);
+          const text = texts.get(i);
+          const below = caption ? expand(caption, valuesOf(i)).trim() : '';
+          const key = `${text}\n\n${below}`;
+          if (!arts.has(key)) arts.set(key, qrArt(job, id, codes.get(text), toPoints(sizeMm, 'mm'), below));
+          const art = arts.get(key);
+          const { matrices, hull, outside, overflow } = arrangeArt(art, place, width, height, notes);
+          if (outside) notes.page(`luar-${id}`, i, (where) => `Kode QR jatuh di luar ${where}. Kurangi geserannya.`);
+          if (overflow) notes.page(`potong-${id}`, i, (where) => `Kode QR melewati tepi ${where}, jadi sebagiannya terpotong. Kecilkan ukurannya atau kurangi geserannya.`);
+          // Kode lama yang akan diganti tidak dihitung sebagai isi halaman yang tertutup.
+          if (request.replaceExisting) removeFromPage(pdfDoc, pdfDoc.findPage(i).resolve(), (s) => s.kind === 'qrCode', new Map());
+          if (!outside && inspected.has(i) && hasInk(mupdf, pdfDoc, i, hull)) {
+            notes.page(`menutupi-${id}`, i, (where) => `Kotak putih kode QR menutupi isi yang sudah ada di ${where}. Geser letaknya bila isi itu masih perlu terbaca.`);
+          }
+          placed.set(i, { text, hull, isCut: outside || overflow });
+          job.put(i, {
+            kind: 'qrCode',
+            id,
+            label: firstLine(template),
+            artifact: '/Type/Pagination',
+            under: false,
+            visibility: 'both',
+            hull,
+            key: `${num(width)}x${num(height)}|${art.key}`,
+            build: () => job.wrap({ width, height, draws: matrices.map((matrix) => ({ art, matrix })) }),
+          });
+        },
+      };
+      const done = await job.run([part], {
+        pageCount,
+        previewOnly,
+        previewPageIndex: request.previewPageIndex,
+        replaceExisting: Boolean(request.replaceExisting),
+        onPage: progressReporter(onProgress, 'Memasang kode QR di'),
+      });
+      return {
+        result: { pageCount, pagesModified: done.pages.length, qr: { sizeMm, minMm: most('minMm'), goodMm: most('goodMm') } },
+        previewPageIndex: done.previewPageIndex,
+      };
+    } finally {
+      job.destroy();
+    }
+  });
+  if (!result.ok || request.previewOnly) return result;
+  const { checked, unreadable, warning } = await readBackCodes(result.outputPath, request.password || '', placed, onProgress);
+  Object.assign(result.qr, { checked, unreadable });
+  if (warning) result.warnings = [warning, ...(result.warnings || [])];
+  return result;
+}
+
+/** Baca kodenya dari file yang baru ditulis, digambar seperti hasil pindai biasa. Dokumen panjang diperiksa contohnya. */
+async function readBackCodes(filePath, password, placed, onProgress) {
+  const pages = sample([...placed.keys()], READ_BACK_PAGES);
+  const unreadable = [];
+  let checked = 0;
+  let pdfDoc = null;
+  // `saved`: filenya sudah tertulis, jadi tombol Batal disembunyikan. Membatalkan di sini akan tampak seperti tidak ada yang disimpan.
+  const report = (message) => onProgress?.({ current: checked, total: pages.length, message, saved: true });
+  try {
+    report('Memeriksa hasilnya…');
+    const mupdf = await core.getMuPDF();
+    pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password);
+    for (const pageIndex of pages) {
+      const { text, hull } = placed.get(pageIndex);
+      const scale = Math.min(SCAN_SCALE, 3000 / Math.max(hull[2] - hull[0], hull[3] - hull[1]));
+      const found = await qrCodes.readCodes(regionPixels(mupdf, pdfDoc, pageIndex, hull, scale));
+      if (!found.some((code) => code.text === text)) unreadable.push(pageIndex);
+      checked++;
+      report(`Membaca ulang kode QR di halaman ${pageIndex + 1}…`);
+      await breathe();
+    }
+  } catch (err) {
+    core.reportError('pdf-stamp-engine, membaca ulang kode QR', err);
+    return { checked, unreadable, warning: 'File sudah tersimpan, tetapi kode QR-nya tidak bisa diperiksa ulang. Coba pindai dengan ponsel sebelum dokumennya dibagikan.' };
+  } finally {
+    destroyQuietly(pdfDoc);
+  }
+  if (!unreadable.length) return { checked, unreadable };
+  // Yang terpotong tepi halaman sudah punya peringatan dan sarannya sendiri, dan sarannya justru mengecilkan.
+  const advice = unreadable.every((i) => placed.get(i).isCut) ? '' : ' Perbesar ukurannya, atau pindahkan ke tempat yang kosong, lalu simpan lagi.';
+  return { checked, unreadable, warning: `Kode QR di ${describePages(unreadable)} tidak terbaca setelah disimpan.${advice}` };
+}
+
+// ============================================================================
+// 17. MENGHAPUS & MENDAFTAR STEMPEL
 // ============================================================================
 function readKinds(kinds) {
   const list = Array.isArray(kinds) ? kinds : kinds ? [kinds] : DEFAULT_REMOVABLE_KINDS;
@@ -4185,7 +4396,7 @@ async function listStamps(payload = {}) {
   let pdfDoc = null;
   try {
     const mupdf = await core.getMuPDF();
-    pdfDoc = core.openAuthenticatedPdf(mupdf, request.filePath, request.password || '');
+    pdfDoc = core.openAuthenticatedPdf(mupdf, request.filePath, request.password || '', { fromDisk: true });
     const pageCount = pdfDoc.countPages();
     const found = new Map();
     const known = new Map();
@@ -4202,6 +4413,7 @@ async function listStamps(payload = {}) {
       }
       await breathe();
     }
+    core.confirmRead(pdfDoc);
     const stamps = [...found.values()].map((s) => ({ ...s, pageCount: s.pages.length }));
     const counts = {};
     stamps.forEach((s) => (counts[s.kind] = (counts[s.kind] || 0) + 1));
@@ -4236,6 +4448,7 @@ module.exports = {
   applyHeaderFooter,
   applyBatesNumbering,
   signPdf,
+  applyQrCode,
   cropPdfPages,
   detectContentMargins,
   removeStamps,

@@ -4,7 +4,7 @@
   const S = window.pdfStudio;
   const api = window.pdfApi;
   const { kit, showToast } = S;
-  const { el, icon, iconButton, menu, prompt, confirm, stem, dirName } = S.ui;
+  const { el, icon, iconButton, menu, dialog, prompt, confirm, stem, dirName } = S.ui;
   const { percent } = kit;
 
   // ---------------------------------------------------------------------------
@@ -13,8 +13,21 @@
   // `secret` tidak ikut tersimpan di susunan.
   // ---------------------------------------------------------------------------
   const PLACES = [['footer-center', 'Bawah tengah'], ['footer-left', 'Bawah kiri'], ['footer-right', 'Bawah kanan'], ['header-center', 'Atas tengah'], ['header-left', 'Atas kiri'], ['header-right', 'Atas kanan']];
+  const CORNERS = [['bottom-right', 'Kanan bawah'], ['bottom-left', 'Kiri bawah'], ['bottom-center', 'Tengah bawah'], ['top-right', 'Kanan atas'], ['top-left', 'Kiri atas'], ['top-center', 'Tengah atas']];
   const STEPS = {
     unlock: { label: 'Hapus Password dan Batasan', icon: 'unlock', hint: 'Isi password setiap file di barisnya.' },
+    tidy: {
+      label: 'Rapikan Hasil Scan',
+      icon: 'sparkle',
+      hint: 'Halaman berisi teks asli dan foto dibiarkan.',
+      fields: () => ({
+        whiten: kit.select({ label: 'Putihkan kertas', value: 'normal', options: [['none', 'Tidak'], ['light', 'Ringan'], ['normal', 'Sedang'], ['strong', 'Kuat']], hint: 'Kuat bisa menghilangkan pensil atau struk yang sudah sangat pudar.' }),
+        straighten: kit.check('Luruskan halaman yang miring', true),
+        edges: kit.check('Hapus tepi gelap', true),
+        dropBlank: kit.check('Hapus halaman kosong', false, 'Nomor halaman yang dihapus ditulis di baris filenya.'),
+      }),
+      problem: ({ whiten, straighten, edges, dropBlank }) => (whiten.value !== 'none' || straighten.value || edges.value || dropBlank.value ? '' : 'Pilih yang ingin dirapikan.'),
+    },
     ocr: {
       label: 'Kenali Teks (OCR)',
       icon: 'scanner',
@@ -47,6 +60,18 @@
         if (side) [place.value, text.value] = [`${band}-${side}`, value];
       },
     },
+    qr: {
+      label: 'Kode QR',
+      icon: 'qr',
+      hint: 'Ukurannya mengikuti panjang isinya. Setelah dipasang, kodenya dicoba dibaca kembali. Kode QR lama dari aplikasi ini di halaman yang sama diganti.',
+      fields: () => ({
+        text: kit.text({ label: 'Alamat atau teks', placeholder: 'https://', maxLength: 1000, hint: '{nama_file} diganti nama file, {tanggal} tanggal hari ini, {n} nomor halaman.' }),
+        caption: kit.text({ label: 'Tulisan di bawah kode', placeholder: 'Boleh dikosongkan', maxLength: 200 }),
+        position: kit.select({ label: 'Letak', options: CORNERS }),
+        pages: kit.select({ label: 'Halaman', options: [['1', 'Halaman pertama'], ['akhir', 'Halaman terakhir'], ['', 'Semua halaman']] }),
+      }),
+      problem: ({ text }) => (text.value.trim() ? '' : 'Isi alamat atau teks untuk kode QR.'),
+    },
     flatten: {
       label: 'Ratakan Formulir dan Komentar',
       icon: 'layers',
@@ -58,7 +83,14 @@
     compress: {
       label: 'Kompres',
       icon: 'fitWidth',
-      fields: () => ({ level: kit.select({ label: 'Tingkat', value: 'balanced', options: [['lossless', 'Tanpa mengubah mutu'], ['balanced', 'Seimbang, gambar 144 dpi'], ['maximum', 'Paling kecil, gambar 96 dpi']] }) }),
+      fields: () => ({
+        level: kit.select({ label: 'Tingkat', value: 'balanced', options: [['lossless', 'Tanpa mengubah mutu'], ['balanced', 'Seimbang, gambar 144 dpi'], ['maximum', 'Paling kecil, gambar 96 dpi'], ['target', 'Sampai ukuran tertentu']] }),
+        targetBytes: kit.fileSize({ label: 'Ukuran paling besar setiap file', value: 500 * 1024 }),
+      }),
+      sync({ level, targetBytes }) {
+        targetBytes.hidden = level.value !== 'target';
+      },
+      problem: ({ level, targetBytes }) => (level.value === 'target' ? targetBytes.problem() : ''),
     },
     pdfa: {
       label: 'Jadikan Arsip PDF/A',
@@ -92,13 +124,35 @@
 
   const READY_MADE = {
     email: { name: 'Siapkan untuk email', steps: [{ action: 'clean' }, { action: 'compress', options: { level: 'balanced' } }], suffix: '_email' },
-    scan: { name: 'Arsipkan hasil scan', steps: [{ action: 'ocr' }, { action: 'pdfa' }], suffix: '_arsip' },
+    scan: { name: 'Arsipkan hasil scan', steps: [{ action: 'tidy' }, { action: 'ocr' }, { action: 'pdfa' }], suffix: '_arsip' },
     final: { name: 'Finalkan dokumen', steps: [{ action: 'header' }, { action: 'flatten' }, { action: 'clean' }], suffix: '_final' },
     word: { name: 'Ubah ke Word', steps: [], format: 'docx' },
   };
 
   const FORMATS = [['pdf', 'PDF'], ['docx', 'Microsoft Word'], ['xlsx', 'Microsoft Excel'], ['pptx', 'Microsoft PowerPoint'], ['txt', 'Teks'], ['jpg', 'Gambar JPEG per halaman'], ['png', 'Gambar PNG per halaman']];
   const isPicture = (format) => format === 'jpg' || format === 'png';
+
+  /** Menandatangani hanya menambah, jadi tanda tangan yang sudah ada tetap berlaku. Langkah lain menulis ulang isi filenya. */
+  const breaksSignature = (action, { info }) => action !== 'sign' && (action !== 'unlock' || info.encrypted);
+  const NAMES_SHOWN = 8;
+  /** Tanda tangan digital yang akan hilang tidak boleh baru ketahuan sesudahnya. 'skip' | 'all' | null = batal. */
+  function askSigned(signed, count) {
+    const names = signed.slice(0, NAMES_SHOWN).map((i) => el('li', {}, i.fileName));
+    if (signed.length > NAMES_SHOWN) names.push(el('li', {}, `dan ${signed.length - NAMES_SHOWN} file lain`));
+    const others = count - signed.length;
+    return dialog({
+      title: 'Tanda tangan digitalnya akan tidak berlaku',
+      body: [
+        el('p.dlg-text', {}, `${others ? `${signed.length} dari ${count} file` : count === 1 ? 'File ini' : `Semua ${count} file ini`} bertanda tangan digital:`),
+        el('ul.dlg-list', {}, names),
+        el('p.dlg-text', {}, 'Langkah yang dipilih mengubah isinya, jadi tanda tangan itu tidak berlaku lagi di hasilnya. File aslinya tidak diubah, dan tanda tangan di sana tetap berlaku.'),
+      ],
+      actions: [{ label: 'Batal', value: null }, { label: others ? 'Proses Semua' : 'Tetap Proses', value: 'all', primary: !others }, ...(others ? [{ label: 'Lewati File Itu', value: 'skip', primary: true }] : [])],
+    });
+  }
+
+  /** Hasil satu file dari mesin, untuk baris filenya. */
+  const rowResult = (r) => (r.ok ? { ok: true, text: [`Selesai: ${r.outputFileName}`, ...(r.notes || [])].join('. '), outputPath: r.outputPath, password: r.password } : { ok: false, text: r.error });
 
   // ---------------------------------------------------------------------------
   // Susunan langkah
@@ -124,6 +178,7 @@
       action,
       node,
       read,
+      sync: () => spec.sync?.(fields),
       problem: () => spec.problem?.(fields) || '',
       /** Untuk disimpan: tanpa password. */
       keep: () => ({ action, options: Object.fromEntries(Object.entries(read()).filter(([key]) => !spec.secret?.includes(key))) }),
@@ -209,14 +264,35 @@
     },
 
     sync({ form, steps }) {
+      for (const s of steps) s.sync();
       form.dpi.hidden = !isPicture(form.format.value);
       form.numbers.hidden = form.format.value !== 'xlsx';
       form.saveButton.hidden = !steps.length && form.format.value === 'pdf'; // mengubah format saja juga susunan
     },
 
-    /** Dipakai alat lain yang menitipkan file beserta langkahnya. */
     prepare(t, actions) {
       for (const action of actions) if (!t.steps.some((s) => s.action === action)) addStep(t, action);
+    },
+
+    /**
+     * Alat lain menitipkan file beserta langkahnya. Yang sudah pernah diproses di sini keluar dari daftar, supaya tidak diproses lagi.
+     * @param files  [{ filePath, password }]
+     * @param back   { label, use(results) } tombol di hasilnya, untuk membawa salinannya kembali ke alat itu
+     */
+    async receive(t, { files, actions, back = null }) {
+      if (!t.busy) {
+        const waiting = t.files.items.filter((i) => !i.result || i.result.skipped);
+        if (!waiting.length) {
+          // Daftarnya mulai dari awal, jadi langkah dan jenis hasil pekerjaan sebelumnya tidak ikut berlaku untuk file ini.
+          t.steps = [];
+          t.form.format.value = 'pdf';
+        }
+        t.files.change(waiting);
+      }
+      // Titipan sebelumnya yang belum selesai diproses tetap bisa dibawa kembali.
+      t.back = back && { ...back, paths: new Set([...(t.back?.paths || []), ...files.map((f) => f.filePath)]) };
+      await t.files.add(files.map((f) => f.filePath), { passwords: new Map(files.map((f) => [f.filePath, f.password])) });
+      t.hook('prepare', actions);
     },
 
     runLabel: 'Proses Semua',
@@ -231,42 +307,52 @@
     },
     note: ({ files, steps }) => `${files.ready.length} file${steps.length ? `, ${steps.length} langkah` : ''}`,
 
-    progress(t, { itemId }) {
-      if (!itemId || t.running === itemId) return;
-      t.running = itemId;
-      for (const item of t.files.items) t.files.setBusy(item, item.id === itemId);
+    /** Beberapa file dikerjakan sekaligus; yang sudah selesai langsung bisa dibuka dari barisnya. */
+    progress(t, { running = [], result }) {
+      for (const item of t.files.items) {
+        t.files.setBusy(item, running.includes(item.id));
+        if (result?.id === item.id) t.files.setResult(item, rowResult(result));
+      }
     },
 
     async run(t) {
       const { form, files } = t;
+      const format = form.format.value;
+      const signed = format === 'pdf' ? files.items.filter((i) => i.info?.hasSignatures && t.steps.some((s) => breaksSignature(s.action, i))) : [];
+      const choice = signed.length ? await askSigned(signed, files.items.length) : 'all';
+      if (!choice) return null;
+      const skipped = choice === 'skip' ? signed : [];
+      const items = files.items.filter((i) => !skipped.includes(i));
       const target = await form.output.resolve();
       if (!target) return null;
-      for (const item of files.items) files.setResult(item, null);
-      const format = form.format.value;
+      for (const item of files.items) files.setResult(item, skipped.includes(item) ? { ok: false, skipped: true, text: 'Dilewati karena bertanda tangan digital' } : null);
       const res = await t.job('runBatch', {
-        items: files.items.map(({ id, filePath, password }) => ({ id, filePath, password })),
+        items: items.map(({ id, filePath, password }) => ({ id, filePath, password })),
         steps: t.steps.map((s) => ({ action: s.action, options: s.read() })),
         format,
         formatOptions: { dpi: Number(form.dpi.value), numbers: form.numbers.value },
         suffix: form.suffix.value.trim(),
         ...target,
       });
-      t.running = null;
-      for (const item of files.items) files.setBusy(item, false);
-      for (const r of res.results || []) {
-        const item = files.items.find((i) => i.id === r.id);
-        if (item) files.setResult(item, r.ok ? { ok: true, text: [`Selesai: ${r.outputFileName}`, ...(r.notes || [])].join('. '), outputPath: r.outputPath, password: r.password } : { ok: false, text: r.error });
+      for (const item of items) {
+        const r = res.results?.find((one) => one.id === item.id);
+        files.setBusy(item, false);
+        files.setResult(item, r ? rowResult(r) : res.stopped ? { ok: false, skipped: true, text: 'Belum diproses' } : null);
       }
       if (!res.ok) return res;
-      const only = res.results.length === 1 ? res.results[0] : null;
+      const only = items.length === 1 ? res.results[0] : null;
+      const share = `${res.succeeded} dari ${items.length} file`;
+      const { back } = t;
+      const returned = back && format === 'pdf' ? res.results.filter((r) => r.ok && r.outputPath && back.paths.has(r.filePath)) : [];
       return {
         ok: true,
-        title: res.failed ? `${res.succeeded} dari ${res.results.length} file selesai` : only ? null : `${res.succeeded} file selesai`,
+        title: res.stopped ? `Dihentikan. ${share} sudah selesai` : res.failed ? `${share} selesai` : only ? null : `${res.succeeded} file selesai`,
         outputPath: res.outputPath || (only && !isPicture(format) ? only.outputPath : null),
         outputSize: res.outputSize ?? only?.outputSize,
-        outputDir: only && isPicture(format) ? only.outputPath : target.outputDir || dirName(files.items[0].filePath),
+        outputDir: only && isPicture(format) ? only.outputPath : target.outputDir || dirName(items[0].filePath),
         openPassword: only?.password || '',
-        warnings: [...(res.failed ? [`${res.failed} file gagal. Alasannya ada di baris file itu.`] : []), ...res.results.flatMap((r) => (r.warnings || []).map((w) => `${stem(r.filePath)}: ${w}`))],
+        actions: returned.length ? [[back.label, () => back.use(returned)]] : [],
+        warnings: [...(res.warnings || []), ...(skipped.length ? [`${skipped.length} file bertanda tangan digital dilewati.`] : []), ...(res.failed ? [`${res.failed} file gagal. Alasannya ada di baris file itu.`] : []), ...res.results.flatMap((r) => (r.warnings || []).map((w) => `${stem(r.filePath)}: ${w}`))],
       };
     },
     describe: () => '',

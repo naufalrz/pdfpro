@@ -3,7 +3,7 @@
   'use strict';
   const S = window.pdfStudio;
   const { kit, formatBytes } = S;
-  const { el, icon } = S.ui;
+  const { el, icon, confirm } = S.ui;
 
   const PARTS = { images: 'Gambar', fonts: 'Font', content: 'Teks dan garis', forms: 'Formulir', attachments: 'Lampiran', metadata: 'Metadata', other: 'Lainnya' };
   const COUNTED = { images: 'gambar', fonts: 'font', attachments: 'file', forms: 'kolom' };
@@ -53,6 +53,18 @@
     return 'Hampir tidak ada gambar di file ini, jadi semua tingkat akan memberi hasil yang mirip.';
   }
 
+  /**
+   * Ukuran tujuannya tidak tercapai: hasil terkecilnya disimpan hanya bila pengguna mau, selain itu dibuang.
+   * Nama filenya disebut karena pertanyaannya bisa muncul saat pengguna sudah membaca dokumen lain.
+   */
+  async function offerSmallest(t, res, outputPath) {
+    t.showProgress({ message: 'Menunggu pilihan Anda' });
+    const keep = await confirm('Ukuran itu tidak tercapai', `${t.doc.fileName}: ${res.error} Hasil terkecil ini belum disimpan.`, { ok: 'Simpan yang Terkecil' });
+    const kept = await t.job('keepCompressed', { heldPath: res.heldPath, outputPath: keep ? outputPath : null });
+    if (!keep) return null;
+    return { ...kept, originalSize: res.originalSize, savedPercent: (1 - res.smallestSize / res.originalSize) * 100, warnings: res.warnings };
+  }
+
   S.tool('compress', {
     startTitle: 'Pilih PDF yang akan diperkecil',
     viewer: false,
@@ -70,9 +82,11 @@
           ['lossless', 'Tanpa mengubah mutu', 'Isi file dipadatkan ulang. Tampilannya tetap sama persis.'],
           ['balanced', 'Seimbang', 'Gambar diturunkan ke 144 dpi. Cocok untuk email dan dibaca di layar.'],
           ['maximum', 'Paling kecil', 'Gambar diturunkan ke 96 dpi. Akan terlihat agak buram bila dicetak.'],
+          ['target', 'Sampai ukuran tertentu', 'Untuk situs yang membatasi ukuran unggahan. Mutu gambarnya dipilih setinggi mungkin selama masih muat.'],
           ['custom', 'Atur sendiri', ''],
         ],
       });
+      const size = kit.fileSize({ label: 'Ukuran paling besar', value: 500 * 1024 });
       const dpi = kit.select({ label: 'Resolusi gambar', value: '150', options: [['0', 'Tidak diubah'], ['300', '300 dpi, siap cetak'], ['200', '200 dpi'], ['150', '150 dpi, dokumen kantor'], ['96', '96 dpi, layar'], ['72', '72 dpi']] });
       const again = kit.check('Kompres ulang gambar', true);
       const quality = kit.slider({ label: 'Mutu gambar', value: 76, min: 20, max: 95, format: (v) => `${v}%` });
@@ -82,8 +96,8 @@
       const flatten = kit.check('Ratakan formulir', false, 'Isiannya tetap terlihat, tetapi tidak bisa diubah lagi.');
       const custom = kit.section('Atur sendiri', dpi, again, quality, el('div.tl-checks', {}, gray, metadata, thumbnails, flatten));
       const signed = kit.check('Tetap kompres walau tanda tangan digitalnya menjadi tidak berlaku');
-      t.form = { level, dpi, again, quality, gray, metadata, thumbnails, flatten, custom, signed };
-      return [kit.section('Tingkat', level), custom, signed];
+      t.form = { level, size, dpi, again, quality, gray, metadata, thumbnails, flatten, custom, signed };
+      return [kit.section('Tingkat', level, size), custom, signed];
     },
 
     async opened(t) {
@@ -106,22 +120,33 @@
 
     sync(t) {
       const { form, doc } = t;
+      form.size.hidden = form.level.value !== 'target';
       form.custom.hidden = form.level.value !== 'custom';
       form.quality.hidden = !form.again.value;
       form.signed.hidden = !doc?.hasSignatures;
     },
 
     runLabel: 'Kompres',
-    problem: ({ form, doc }) => (doc.hasSignatures && !form.signed.value ? 'Dokumen ini bertanda tangan digital. Centang izinnya dulu untuk mengompres.' : ''),
-    note: ({ form }) => (form.level.value === 'lossless' ? 'Tampilan, teks, dan tautan tetap sama' : form.level.value === 'custom' ? '' : 'Hanya gambar yang berubah. Teks dan tautan tetap utuh.'),
+    problem({ form, doc }) {
+      if (doc.hasSignatures && !form.signed.value) return 'Dokumen ini bertanda tangan digital. Centang izinnya dulu untuk mengompres.';
+      return form.level.value === 'target' ? form.size.problem() : '';
+    },
+    note({ form, doc }) {
+      const level = form.level.value;
+      if (level === 'target' && doc.fileSize <= form.size.value) return `File ini sudah di bawah ${formatBytes(form.size.value)}, jadi hanya akan dirapikan.`;
+      if (level === 'custom') return '';
+      return level === 'lossless' ? 'Tampilan, teks, dan tautan tetap sama' : 'Hanya gambar yang berubah. Teks dan tautan tetap utuh.';
+    },
 
     async run(t) {
       const outputPath = await t.saveAs('_kecil');
       if (!outputPath) return null;
       const { form: f } = t;
       const custom = { imageDpi: Number(f.dpi.value), jpegQuality: f.again.value ? f.quality.value : 0, grayscale: f.gray.value, removeMetadata: f.metadata.value, removeThumbnails: f.thumbnails.value, flattenForms: f.flatten.value };
-      return t.job('compressPdf', { ...t.source, level: f.level.value, ...(f.level.value === 'custom' ? { custom } : {}), breakSignatures: Boolean(t.doc.hasSignatures && f.signed.value), outputPath });
+      const settings = { custom: { custom }, target: { targetBytes: f.size.value } }[f.level.value];
+      const res = await t.job('compressPdf', { ...t.source, level: f.level.value, ...settings, breakSignatures: Boolean(t.doc.hasSignatures && f.signed.value), outputPath });
+      return res.heldPath ? offerSmallest(t, res, outputPath) : res;
     },
-    describe: (t, res) => (res.unchanged ? '' : `Dari ${formatBytes(res.originalSize)} menjadi ${formatBytes(res.outputSize)}${res.savedPercent > 0 ? `, hemat ${decimal(res.savedPercent)}%` : ''}`),
+    describe: (t, res) => (res.unchanged ? '' : `${res.alreadySmall ? `Sudah di bawah ${formatBytes(res.targetBytes)}, hanya dirapikan. ` : ''}Dari ${formatBytes(res.originalSize)} menjadi ${formatBytes(res.outputSize)}${res.savedPercent > 0 ? `, hemat ${decimal(res.savedPercent)}%` : ''}`),
   });
 })();

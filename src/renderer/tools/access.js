@@ -63,6 +63,9 @@
   // ---------------------------------------------------------------------------
   // Perbaikan
   // ---------------------------------------------------------------------------
+  /** Ciri gambar untuk mengenalinya lagi di file yang sudah berubah: rupanya cukup diwakili panjang dan ujung pratinjaunya. */
+  const lookOfFigure = ({ previewDataUrl: url }) => (url ? `${url.length}${url.slice(-64)}` : '');
+
   function figureRow(t, figure) {
     const text = el('textarea.textarea', { rows: 3, maxLength: 1000, placeholder: 'Jelaskan isi gambar ini', 'aria-label': `Teks pengganti gambar di halaman ${figure.pageIndex + 1}`, value: figure.problem === 'file' ? '' : figure.alt, oninput: () => t.touch() });
     const node = el(
@@ -71,7 +74,7 @@
       el('button', { type: 'button', title: 'Buka halamannya di pembaca', onclick: () => openAt(t, figure.pageIndex) }, figure.previewDataUrl ? el('img', { src: figure.previewDataUrl, alt: '' }) : icon('image', 22), el('span', {}, `Halaman ${figure.pageIndex + 1}${figure.whole ? ', letaknya tidak diketahui' : ''}`)),
       text
     );
-    return { id: figure.id, was: figure.alt, text, node };
+    return { id: figure.id, was: figure.alt, first: text.value, page: figure.pageIndex, look: lookOfFigure(figure), text, node };
   }
   const alts = (t) => t.form.figures.filter((f) => f.text.value.trim() && f.text.value.trim() !== f.was).map((f) => ({ id: f.id, text: f.text.value.trim() }));
 
@@ -138,6 +141,27 @@
     opened(t) {
       fillForm(t);
       drawReport(t);
+    },
+
+    draft({ form }) {
+      const figures = form.figures.filter((f) => f.text.value !== f.first).map(({ id, was, page, look, text }) => ({ id, was, page, look, text: text.value }));
+      return { title: form.title.value, language: form.language.value, tag: form.tag.value, figures };
+    },
+    restore(t, { title, language, tag, figures }, { changed }) {
+      const { form } = t;
+      const lost = [];
+      for (const kept of figures) {
+        // Di file yang sama nomor gambarnya sudah pasti; di file yang berubah gambarnya harus benar-benar sama.
+        const same = form.figures.filter((f) => (changed ? f.page === kept.page && f.was === kept.was && f.look && f.look === kept.look : f.id === kept.id));
+        const figure = same.find((f) => f.id === kept.id) || (same.length === 1 ? same[0] : null);
+        if (figure) figure.text.value = kept.text;
+        else lost.push(`Halaman ${kept.page + 1}: teks pengganti "${kept.text.slice(0, 80)}"`);
+      }
+      form.title.value = title;
+      if ([...form.language.input.options].some((o) => o.value === language)) form.language.value = language;
+      if (!form.tag.hidden) form.tag.value = tag;
+      t.touch();
+      return lost;
     },
 
     runLabel: 'Simpan Perbaikan',

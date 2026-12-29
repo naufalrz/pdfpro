@@ -60,6 +60,7 @@
     single: 'M6 3h12v18H6z',
     continuous: 'M6 2h12v8H6zM6 14h12v8H6z',
     two: 'M3 5h8v14H3zM13 5h8v14h-8z',
+    split: 'M3 4h18v16H3zM12 4v16',
     rotateCw: 'M21 2v6h-6M21 13a9 9 0 1 1-3-7.7L21 8',
     rotateCcw: 'M3 2v6h6M3 13a9 9 0 1 0 3-7.7L3 8',
     cursor: 'M4 3l7.5 18 2.3-7.2L21 11.500z',
@@ -109,7 +110,9 @@
     file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6',
     filePlus: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M12 11v7M8.500 14.500h7',
     clipboard: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z',
+    sparkle: 'M12 3l1.900 5.100L19 10l-5.100 1.900L12 17l-1.900-5.100L5 10l5.100-1.900zM19 15v4M17 17h4M5 3v4M3 5h4',
     scanner: 'M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M3 12h18',
+    qr: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3M21 14v3M14 21h3M21 21h.01',
     copy: 'M9 9h12v12H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
     download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
     upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
@@ -170,11 +173,50 @@
     return svg;
   }
 
-  /** Tombol ikon: label menjadi tooltip sekaligus nama aksesibel. */
+  /** Tooltip sekaligus nama aksesibel, tanpa pintasannya. Tombol yang artinya berganti diberi nama baru di sini juga. */
+  function rename(node, label) {
+    node.title = label;
+    node.setAttribute('aria-label', label.replace(/\s*\(.*\)$/, ''));
+  }
+
   function iconButton(name, label, onclick, props = {}) {
     const { text, ...rest } = props;
-    const node = el('button.tb', { type: 'button', title: label, onclick, ...rest }, icon(name), text ? el('span', {}, text) : null);
-    node.setAttribute('aria-label', label.replace(/\s*\(.*\)$/, ''));
+    const node = el('button.tb', { type: 'button', onclick, ...rest }, icon(name), text ? el('span', {}, text) : null);
+    rename(node, label);
+    return node;
+  }
+
+  /** Tombol yang bisa menyala: tampak dari warnanya dan disebut "ditekan" oleh pembaca layar. */
+  function press(node, on) {
+    node.classList.toggle('on', on);
+    node.setAttribute('aria-pressed', String(on));
+  }
+
+  const spoken = el('div.sr', { 'aria-live': 'polite' });
+  document.body.append(spoken);
+  let toSay = [];
+  let sayTimer = 0;
+  /** Kabar yang hanya untuk pembaca layar. Yang datang hampir bersamaan digabung, dan setiap kabar diucapkan sekali. */
+  function say(text) {
+    toSay.push(text);
+    clearTimeout(sayTimer);
+    sayTimer = setTimeout(() => {
+      spoken.textContent = toSay.join(' ');
+      toSay = [];
+      sayTimer = setTimeout(() => (spoken.textContent = ''), 4000); // supaya kabar yang sama nanti terdengar lagi
+    }, 120);
+  }
+
+  /** Bilah kemajuan; show(0..1), atau show(null) selama jumlahnya belum diketahui. */
+  function progressTrack(label) {
+    const fill = el('div.progress-fill');
+    const node = el('div.progress-track', { role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, hidden: true }, fill);
+    node.show = (part) => {
+      node.hidden = part === null;
+      const percent = Math.min(100, (part || 0) * 100);
+      fill.style.width = `${percent}%`;
+      node.setAttribute('aria-valuenow', Math.round(percent));
+    };
     return node;
   }
 
@@ -217,41 +259,42 @@
     openMenuNode = null;
   }
 
+  const menuItems = (items) =>
+    items.filter(Boolean).map((item) => {
+      if (item === '-') return el('div.pop-sep');
+      if (item.node) return item.node;
+      if (item.heading) return el('div.pop-heading', {}, item.heading);
+      if (item.columns) return el('div.pop-columns', {}, item.columns.map((group) => el('div.pop-group', {}, menuItems(group))));
+      return el(
+        `button.pop-item${item.danger ? '.danger' : ''}`,
+        {
+          type: 'button',
+          role: item.checked === undefined ? 'menuitem' : 'menuitemcheckbox',
+          'aria-checked': item.checked === undefined ? null : String(Boolean(item.checked)),
+          disabled: Boolean(item.disabled),
+          title: item.title,
+          onclick: () => {
+            closeMenu();
+            item.action?.();
+          },
+        },
+        el('span.pop-icon', {}, item.checked ? icon('check', 14) : item.icon ? icon(item.icon, 15) : null),
+        el('span.pop-label', {}, item.label),
+        item.shortcut ? el('kbd', {}, item.shortcut) : null
+      );
+    });
+
   /**
    * @param at  elemen jangkar atau { x, y } layar
-   * @param items [{ label, icon, shortcut, checked, disabled, danger, action } | '-' | { heading } | { node }]
+   * @param items [{ label, icon, shortcut, checked, disabled, danger, action } | '-' | { heading } | { node } | { columns: [items, …] }]
    */
   function menu(at, items) {
     const sameAnchor = openMenuNode?.anchor && openMenuNode.anchor === at;
     closeMenu();
     if (sameAnchor) return;
-    const list = el('div.pop-menu', { role: 'menu', tabIndex: -1 });
-    for (const item of items.filter(Boolean)) {
-      if (item === '-') list.append(el('div.pop-sep'));
-      else if (item.node) list.append(item.node);
-      else if (item.heading) list.append(el('div.pop-heading', {}, item.heading));
-      else {
-        list.append(
-          el(
-            `button.pop-item${item.danger ? '.danger' : ''}`,
-            {
-              type: 'button',
-              role: item.checked === undefined ? 'menuitem' : 'menuitemcheckbox',
-              'aria-checked': item.checked === undefined ? null : String(Boolean(item.checked)),
-              disabled: Boolean(item.disabled),
-              title: item.title,
-              onclick: () => {
-                closeMenu();
-                item.action?.();
-              },
-            },
-            el('span.pop-icon', {}, item.checked ? icon('check', 14) : item.icon ? icon(item.icon, 15) : null),
-            el('span.pop-label', {}, item.label),
-            item.shortcut ? el('kbd', {}, item.shortcut) : null
-          )
-        );
-      }
-    }
+    const anchor = at instanceof Element ? at : null;
+    const list = el('div.pop-menu', { role: 'menu', tabIndex: -1, 'aria-label': anchor?.getAttribute('aria-label') || anchor?.textContent.trim() || 'Pilihan' }, menuItems(items));
+    anchor?.setAttribute('aria-expanded', 'true');
     document.body.append(list);
     const anchorRect = at instanceof Element ? at.getBoundingClientRect() : null;
     const box = list.getBoundingClientRect();
@@ -280,8 +323,9 @@
     list.addEventListener('keydown', onKey);
     list.focus({ preventScroll: true });
     openMenuNode = {
-      anchor: at instanceof Element ? at : null,
+      anchor,
       cleanup() {
+        anchor?.removeAttribute('aria-expanded');
         document.removeEventListener('pointerdown', onDown, true);
         window.removeEventListener('blur', closeMenu);
         if (list.contains(document.activeElement)) previousFocus?.focus?.({ preventScroll: true });
@@ -294,6 +338,7 @@
   // Dialog
   // ---------------------------------------------------------------------------
   const dialogs = [];
+  let nextField = 1; // nomor untuk id yang menghubungkan isian dan pesan dengan labelnya
 
   /**
    * Dialog modal. `actions` [{ label, primary, danger, value, run }]; run yang mengembalikan false
@@ -341,8 +386,24 @@
         el(`div.dlg-body${className ? `.${className}` : ''}`, {}, body),
         buttons.length ? el('div.dlg-actions', {}, buttons) : null
       );
+      // Fokusnya langsung ke tombol atau isian, jadi isi pesannya harus ikut dibacakan bersama judulnya.
+      const messages = [...panel.querySelectorAll('.dlg-body > .dlg-text')];
+      for (const node of messages) node.id ||= `pesan-${nextField++}`;
+      if (messages.length) panel.setAttribute('aria-describedby', messages.map((node) => node.id).join(' '));
       const backdrop = el('div.modal-backdrop.open', { onpointerdown: (e) => (backdrop.pressed = e.target === backdrop), onclick: (e) => e.target === backdrop && backdrop.pressed && finish(null) }, panel);
       const entry = { close: finish, panel, title: head };
+      // Klik kedua dari klik ganda yang membuka dialog ini bukan jawaban, di latar maupun di tombol yang kebetulan ada di bawah penunjuk.
+      let clicked = false;
+      backdrop.addEventListener(
+        'click',
+        (e) => {
+          clicked ||= e.detail < 2;
+          if (clicked) return;
+          e.preventDefault();
+          e.stopPropagation();
+        },
+        true
+      );
       panel.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && e.target.matches('input:not([type=checkbox]):not([type=radio]), select')) {
           const primary = panel.querySelector('.dlg-actions .btn-primary:not(:disabled)');
@@ -399,12 +460,12 @@
 
   /** Minta satu nilai teks. Mengembalikan null bila dibatalkan. */
   async function prompt(title, { label, value = '', placeholder = '', type = 'text', ok = 'OK', hint = '', validate } = {}) {
-    const input = el('input.input', { type, value, placeholder, autocomplete: 'off' });
+    const input = el('input.input', { type, value, placeholder, autocomplete: 'off', id: `isian-${nextField++}`, 'aria-label': label ? null : title });
     const error = el('div.field-error', { role: 'alert' });
     const done = await dialog({
       title,
       width: 420,
-      body: [el('div.field', {}, label ? el('label', {}, label) : null, input, hint ? el('div.field-hint', {}, hint) : null, error)],
+      body: [el('div.field', {}, label ? el('label', { htmlFor: input.id }, label) : null, input, hint ? el('div.field-hint', {}, hint) : null, error)],
       onOpen: () => setTimeout(() => input.select(), 0),
       actions: [
         { label: 'Batal', value: false },
@@ -426,7 +487,6 @@
   // ---------------------------------------------------------------------------
   // Kotak isian siap pakai
   // ---------------------------------------------------------------------------
-  let nextField = 1;
   const field = (label, control, hint) => {
     const input = control.matches('input, select, textarea') ? control : control.querySelector('input, select, textarea');
     if (input) input.id ||= `isian-${nextField++}`;
@@ -480,19 +540,37 @@
     return node;
   }
 
-  const COLORS = ['#facc15', '#4ade80', '#38bdf8', '#f472b6', '#fb923c', '#dc2626', '#2563eb', '#059669', '#7c3aed', '#111827', '#6b7280', '#ffffff'];
+  const COLORS = [['#facc15', 'Kuning'], ['#4ade80', 'Hijau muda'], ['#38bdf8', 'Biru langit'], ['#f472b6', 'Merah muda'], ['#fb923c', 'Jingga'], ['#dc2626', 'Merah'], ['#2563eb', 'Biru'], ['#059669', 'Hijau'], ['#7c3aed', 'Ungu'], ['#111827', 'Hitam'], ['#6b7280', 'Abu-abu'], ['#ffffff', 'Putih']];
+  const HUES = [[15, 'Merah'], [42, 'Jingga'], [68, 'Kuning'], [165, 'Hijau'], [192, 'Toska'], [255, 'Biru'], [292, 'Ungu'], [340, 'Merah muda'], [361, 'Merah']];
+  /** Nama warna untuk tooltip dan pembaca layar. Warna di luar daftar cepat dinamai menurut rona dan terangnya. */
+  function colorName(hex) {
+    if (!hex) return 'Tanpa warna';
+    const listed = COLORS.find(([value]) => value === hex.toLowerCase());
+    if (listed) return listed[1];
+    const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+    const [top, low] = [Math.max(r, g, b), Math.min(r, g, b)];
+    const [light, spread] = [(top + low) / 2, top - low];
+    if (light > 0.96) return 'Putih';
+    if (light < 0.08) return 'Hitam';
+    if (spread < 0.09) return light < 0.3 ? 'Abu-abu tua' : light > 0.75 ? 'Abu-abu muda' : 'Abu-abu';
+    const hue = (60 * (top === r ? (g - b) / spread + 6 : top === g ? (b - r) / spread + 2 : (r - g) / spread + 4)) % 360;
+    const [, name] = HUES.find(([end]) => hue < end);
+    return light < 0.3 ? `${name} tua` : light > 0.78 && name !== 'Merah muda' ? `${name} pucat` : name;
+  }
+
   /** Tombol warna dengan pilihan cepat dan pemilih warna sistem. `allowNone` menambah "tanpa warna". */
   function colorButton({ label, value, allowNone = false, onchange }) {
     const swatch = el('span.swatch');
     const paint = (v) => {
       swatch.style.background = v || 'transparent';
       swatch.classList.toggle('none', !v);
+      node.title = `${label}: ${v === undefined ? 'Beragam' : colorName(v)}`;
+      node.setAttribute('aria-label', node.title);
     };
     const node = el(
       'button.tb.color-btn',
       {
         type: 'button',
-        title: label,
         onclick: () => {
           const pick = (v) => {
             closeMenu();
@@ -505,15 +583,13 @@
           const grid = el(
             'div.color-grid',
             {},
-            COLORS.map((c) => el('button.swatch', { type: 'button', title: c, style: { background: c }, onclick: () => pick(c) })),
-            allowNone ? el('button.swatch.none', { type: 'button', title: 'Tanpa warna', onclick: () => pick(null) }) : null
+            [...COLORS.map(([value]) => value), ...(allowNone ? [null] : [])].map((c) => el(`button.swatch${c ? '' : '.none'}`, { type: 'button', title: colorName(c), 'aria-label': colorName(c), style: { background: c || '' }, onclick: () => pick(c) }))
           );
           menu(node, [{ heading: label }, { node: grid }, { node: el('label.color-custom', {}, 'Warna lain', custom) }]);
         },
       },
       swatch
     );
-    node.setAttribute('aria-label', label);
     node.value = value;
     node.set = (v) => {
       node.value = v;
@@ -537,6 +613,6 @@
   }
 
   Object.assign(S, {
-    ui: { el, add, icon, iconButton, menu, closeMenu, dialog, confirm, prompt, field, select, checkbox, segments, colorButton, announce, paintCanvas, debounce, clamp, baseName, stem, dirName, formatDate, formatWhen, isDialogOpen: () => dialogs.length > 0 || Boolean(document.querySelector('.modal-backdrop.open')) },
+    ui: { el, add, icon, iconButton, rename, press, say, progressTrack, menu, closeMenu, dialog, confirm, prompt, field, select, checkbox, segments, colorButton, announce, paintCanvas, debounce, clamp, baseName, stem, dirName, formatDate, formatWhen, isDialogOpen: () => dialogs.length > 0 || Boolean(document.querySelector('.modal-backdrop.open')) },
   });
 })();

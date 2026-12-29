@@ -16,7 +16,7 @@
   const R = S.reader;
   const api = window.pdfApi;
   const { showToast, pushHistory, formatBytes } = S;
-  const { el, icon, iconButton, confirm, field, segments, colorButton, announce, debounce, clamp, baseName, stem, dirName, parseRange, rangeText } = S.ui;
+  const { el, icon, iconButton, say, progressTrack, confirm, field, segments, colorButton, announce, debounce, clamp, baseName, stem, dirName, parseRange, rangeText } = S.ui;
 
   // ---------------------------------------------------------------------------
   // Daftar alat: satu sumber untuk beranda, judul halaman, dan riwayat.
@@ -40,16 +40,17 @@
         ['split', 'two', 'Pisah & Ekstrak', 'Pecah per halaman, rentang, ukuran file, atau daftar isi.', 'split potong ambil'],
         ['organize', 'grid', 'Atur Halaman', 'Susun ulang, putar, sisipkan, ganti, dan hapus halaman.', 'urutan rotasi thumbnail'],
         ['page-tools', 'rectangle', 'Potong & Ukuran Halaman', 'Potong margin, ubah ukuran kertas, susun lembar cetak, dan ratakan isi.', 'crop resize flatten nup booklet buku'],
-        ['watermark', 'stamp', 'Watermark, Header & Nomor', 'Pasang cap, latar, header, footer, dan nomor halaman.', 'tanda air penomoran kop background'],
+        ['watermark', 'stamp', 'Watermark, Header & Nomor', 'Pasang cap, latar, header, footer, nomor halaman, dan kode QR.', 'tanda air penomoran kop background tambah buat kode qr qrcode barcode tautan'],
       ],
     ],
     [
       'Edit & Konversi',
       [
-        ['create', 'filePlus', 'Buat PDF', 'Dari Word, Excel, PowerPoint, scanner, gambar, halaman web, atau halaman kosong.', 'konversi word excel powerpoint docx xlsx pptx jpg png foto scan pindai baru url alamat situs website internet'],
+        ['create', 'filePlus', 'Buat PDF', 'Dari Word, Excel, PowerPoint, scanner, gambar, halaman web, atau halaman kosong.', 'konversi word excel powerpoint docx xlsx pptx jpg png webp heic foto scan pindai baru url alamat situs website internet'],
         ['editor', 'edit', 'Edit PDF', 'Ubah teks dan gambar asli, atau tambahkan teks, gambar, dan bentuk.', 'sunting ganti tulisan cari ganti stempel coret'],
         ['convert', 'refresh', 'Ekspor PDF', 'Ubah PDF menjadi Word, Excel, PowerPoint, HTML, gambar, atau teks.', 'konversi word excel powerpoint jpg png docx xlsx pptx'],
         ['ocr', 'scanner', 'Kenali Teks (OCR)', 'Jadikan hasil scan bisa dicari dan disalin, tanpa internet.', 'scan pindai'],
+        ['tidy-scan', 'sparkle', 'Rapikan Hasil Scan', 'Putihkan kertas, luruskan halaman, dan buang tepi gelap serta halaman kosong.', 'pindai foto bersihkan putih bayangan miring kosong scanner'],
         ['compress', 'fitPage', 'Kompres PDF', 'Perkecil ukuran tanpa membuang teks dan tautan.', 'optimasi kecil ukuran'],
         ['compare', 'single', 'Bandingkan Dokumen', 'Tandai perbedaan teks dan tampilan dua versi.', 'compare beda revisi'],
       ],
@@ -71,6 +72,7 @@
         ['access', 'person', 'Aksesibilitas', 'Periksa dan perbaiki dokumen supaya bisa dibaca lewat pembaca layar.', 'difabel tunanetra tag pdf/ua screen reader teks pengganti alt'],
         ['batch', 'play', 'Proses Banyak File', 'Jalankan rangkaian alat yang sama ke banyak file sekaligus.', 'batch massal otomatis wizard'],
         ['search', 'search', 'Cari di Banyak File', 'Cari kata di semua PDF dalam folder, lalu buka tepat di halamannya.', 'pencarian folder arsip temukan find'],
+        ['collect', 'table', 'Kumpulkan Data ke Excel', 'Ambil nomor, tanggal, total, atau isian formulir dari banyak PDF ke satu tabel.', 'rekap tabel ekstrak data faktur invoice kuitansi formulir csv xlsx'],
       ],
     ],
   ];
@@ -79,6 +81,11 @@
     return { icon: entry[1], name: entry[2], description: entry[3] };
   };
   S.toolInfo = toolInfo;
+  /** Alat yang bisa menerima dokumen yang sedang dibaca. */
+  S.takesPdf = (view) => {
+    const { kind, config } = S.tools[view]?.tool || {};
+    return kind === 'free' ? Boolean(config.takesDocument) : Boolean(kind) && (config.files?.accept || ['pdf']).includes('pdf');
+  };
 
   // ---------------------------------------------------------------------------
   // Isian siap pakai. Semuanya punya `.value` yang bisa dibaca dan diisi, dan mengabarkan
@@ -113,6 +120,29 @@
       good = clamp(Number(v), min, max);
       input.value = String(good);
     });
+  };
+
+  const MIN_FILE_SIZE = 10 * 1024;
+  /** Batas ukuran file dengan pilihan cepat. `.value` dalam byte (1 KB = 1024 byte); `.problem()` berisi alasan bila belum benar. */
+  kit.fileSize = ({ label, value, hint, quick = [200, 500, 1000, 2048] }) => {
+    const units = { KB: 1024, MB: 1048576 };
+    const input = el('input.input', { type: 'number', min: 0, step: 'any' });
+    const unit = S.ui.select([['KB', 'KB'], ['MB', 'MB']], 'KB');
+    unit.setAttribute('aria-label', 'Satuan ukuran');
+    const node = field(label, el('div.tl-unit', {}, input, unit), hint);
+    withValue(node, () => Math.round(Number(input.value) * units[unit.value]), (bytes) => {
+      unit.value = bytes >= units.MB ? 'MB' : 'KB';
+      input.value = String(Number((bytes / units[unit.value]).toFixed(2)));
+    });
+    const pick = (kb) => {
+      node.value = kb * 1024;
+      announce(node);
+    };
+    node.append(el('div.tl-chips', { role: 'group', 'aria-label': 'Ukuran yang sering diminta' }, quick.map((kb) => kit.button(kb >= 1024 ? `${kb / 1024} MB` : `${kb} KB`, null, () => pick(kb)))));
+    node.problem = () => (node.value >= MIN_FILE_SIZE ? '' : `Isi ukuran yang ingin dicapai, paling kecil ${MIN_FILE_SIZE / 1024} KB.`);
+    node.input = input;
+    node.value = value;
+    return node;
   };
 
   kit.slider = ({ label, value, min, max, step = 1, format = String }) => {
@@ -198,8 +228,11 @@
     const name = el('span.tl-path', {}, empty);
     const pick = async () => {
       const [next] = await api.pickFiles({ title, filters });
-      if (!next) return;
-      node.value = next;
+      const usable = next && (filters === kit.IMAGES ? await S.pictureFile(next) : next);
+      if (!usable) return;
+      node.value = usable;
+      name.textContent = baseName(next); // yang diubah dari WebP atau HEIC tetap disebut dengan nama aslinya
+      name.title = next;
       announce(node);
     };
     const button = el('button.btn.btn-sm', { type: 'button', onclick: pick }, 'Pilih');
@@ -212,7 +245,7 @@
       button.textContent = filePath ? 'Ganti' : 'Pilih';
     });
   };
-  kit.IMAGES = [{ name: 'Gambar', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff'] }];
+  kit.IMAGES = [{ name: 'Gambar', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff', 'webp', 'heic', 'heif'] }];
   kit.PDFS = [{ name: 'Dokumen PDF', extensions: ['pdf'] }];
   kit.LANGUAGES = [['ind+eng', 'Indonesia dan Inggris'], ['ind', 'Indonesia'], ['eng', 'Inggris']];
   kit.DOCUMENT_LANGUAGES = [['', 'Tidak ditentukan'], ['id-ID', 'Indonesia'], ['en-US', 'Inggris (AS)'], ['en-GB', 'Inggris (Britania)'], ['ms-MY', 'Melayu'], ['ar-SA', 'Arab'], ['zh-CN', 'Mandarin'], ['ja-JP', 'Jepang']];
@@ -300,22 +333,30 @@
     };
   };
 
-  /** Pilihan halaman. `.value` = '' untuk semua, atau teks rentang ("1-3, 7"); `.problem()` berisi alasan bila tidak sah. */
-  kit.pages = (t, { label = 'Halaman', value = 'all', parity = false, now = true } = {}) => {
+  /**
+   * Pilihan halaman. `.value` = '' untuk semua, atau teks rentang ("1-3, 7"); `.problem()` berisi alasan bila tidak sah.
+   * `ends` menambah halaman pertama dan terakhir; pilihannya lalu berupa daftar, karena tidak muat sebagai tombol berjajar.
+   */
+  kit.pages = (t, { label = 'Halaman', value = 'all', parity = false, now = true, ends = false } = {}) => {
     const total = () => t.doc?.pageCount || 1;
     const input = el('input.input', { type: 'text', placeholder: 'Contoh: 1-3, 7', spellcheck: false, 'aria-label': 'Nomor halaman' });
     const error = el('div.field-error', { role: 'alert' });
     const range = el('div.tl-range-box', { hidden: true }, input, error);
-    const mode = segments(label, [['all', 'Semua'], now && ['now', 'Halaman ini'], ['range', 'Pilih']].filter(Boolean), value);
+    const mode = ends
+      ? S.ui.select([['all', 'Semua halaman'], ['first', 'Halaman pertama'], ['last', 'Halaman terakhir'], now && ['now', 'Halaman yang sedang tampil'], ['range', 'Pilih nomor halaman']].filter(Boolean), value)
+      : segments(label, [['all', 'Semua'], now && ['now', 'Halaman ini'], ['range', 'Pilih']].filter(Boolean), value);
+    if (ends) mode.setAttribute('aria-label', label);
     const odd = parity ? S.ui.select([['all', 'Ganjil dan genap'], ['odd', 'Hanya halaman ganjil'], ['even', 'Hanya halaman genap']], 'all') : null;
     if (odd) odd.setAttribute('aria-label', 'Ganjil atau genap');
     const node = el('div.field', {}, el('span.tl-label', {}, label), mode, range, odd);
     mode.addEventListener('change', () => {
       range.hidden = mode.value !== 'range';
       if (mode.value === 'range') input.focus();
+      else if (mode.value === 'first' || mode.value === 'last') t.viewer?.goTo(node.list()[0]); // supaya hasilnya langsung terlihat
     });
     node.list = () => {
-      const picked = mode.value === 'all' ? Array.from({ length: total() }, (_, i) => i) : mode.value === 'now' ? [t.viewer?.current ?? 0] : parseRange(input.value, total());
+      const one = { now: t.viewer?.current ?? 0, first: 0, last: total() - 1 }[mode.value];
+      const picked = mode.value === 'all' ? Array.from({ length: total() }, (_, i) => i) : one !== undefined ? [one] : parseRange(input.value, total());
       return picked && odd && odd.value !== 'all' ? picked.filter((i) => i % 2 === (odd.value === 'odd' ? 0 : 1)) : picked;
     };
     node.problem = () => {
@@ -332,7 +373,12 @@
     };
     return withValue(node, () => (mode.value === 'all' && (!odd || odd.value === 'all') ? '' : rangeText(node.list() || [])), (v) => {
       input.value = v || '';
-      mode.querySelector(`[data-key="${v ? 'range' : 'all'}"]`).click();
+      const key = v ? 'range' : 'all';
+      if (!ends) mode.querySelector(`[data-key="${key}"]`).click();
+      else {
+        mode.value = key;
+        announce(mode);
+      }
     });
   };
 
@@ -386,9 +432,11 @@
       this.panel.classList.add('tl');
       this.state = this.kind === 'free' ? 'ready' : 'empty';
       this.doc = null;
+      this.filePath = null; // file yang dipegang alat ini, juga selama masih dibuka atau menunggu kata sandi
       this.busy = false;
       this.locked = false;
       this.dirty = false;
+      this.reported = ''; // `unfinished` yang terakhir diketahui proses utama
       this.mode = config.modes ? Object.keys(config.modes)[0] : null;
       this.opening = 0;
       this.refreshPreview = debounce(() => this.viewer?.refresh('all'), PREVIEW_DELAY_MS);
@@ -426,6 +474,7 @@
       this.built = true;
       const dom = {
         file: el('div.tl-file'),
+        offer: el('div.tl-offer', { role: 'status', hidden: true }),
         cover: el('div.tl-cover'),
         side: el('div.tl-side'),
         stage: el('div.tl-stage'),
@@ -437,6 +486,7 @@
       this.dom = dom;
       this.panel.replaceChildren(
         el('header.view-header', {}, el('div', {}, el('h1.view-title', {}, this.name), el('p.view-subtitle', {}, this.description)), dom.file),
+        dom.offer,
         dom.cover,
         // Halaman yang terkunci tidak menerima roda tetikus, padahal selagi menunggu tetap perlu bisa digulir.
         el('div.tl-main', { onwheel: (e) => this.locked && !e.ctrlKey && this.viewer?.root.scrollBy(e.deltaX, e.deltaY) }, dom.side, dom.stage),
@@ -511,7 +561,7 @@
 
     buildViewer() {
       const { stage } = this.dom;
-      this.viewer = new S.DocView({ render: (request) => this.renderPage(request) });
+      this.viewer = new S.DocView({ render: (request) => this.renderPage(request), retry: (pageIndex) => this.retryPage(pageIndex) });
       const page = el('input.rd-page', { type: 'text', inputMode: 'numeric', 'aria-label': 'Nomor halaman' });
       const total = el('span.rd-total');
       const zoom = el('span.rd-zoom', { title: 'Perbesaran' });
@@ -676,8 +726,27 @@
         icon(doc.encrypted ? 'lock' : 'file', 17),
         el('div.tl-file-text', { title: doc.filePath }, el('strong', {}, doc.fileName), el('span', {}, [doc.pageCount ? `${doc.pageCount} halaman` : '', formatBytes(doc.fileSize)].filter(Boolean).join(' · '))),
         el('button.btn.btn-sm', { type: 'button', onclick: () => this.pick() }, 'Ganti File'),
-        iconButton('close', 'Tutup file ini', () => this.clear())
+        this.has('quit') ? iconButton('close', `Keluar dari ${this.name}`, () => this.hook('quit')) : iconButton('close', 'Tutup file ini', () => this.clear())
       );
+    }
+
+    /** Tawarkan dokumen yang sedang dibaca tanpa melepas file yang masih dipegang alat ini. */
+    offer({ filePath, fileName }) {
+      if (this.declined === filePath) return;
+      this.dom.offer.hidden = false;
+      this.dom.offer.replaceChildren(
+        icon('book', 16),
+        el('span', {}, 'Alat ini masih memakai file lain.'),
+        el('button.btn.btn-sm', { type: 'button', title: filePath, onclick: () => S.openTool(this.view) }, 'Pakai ', el('strong', {}, fileName), ' yang sedang dibaca'),
+        iconButton('close', 'Tetap pakai file yang ada di sini', () => {
+          this.declined = filePath;
+          this.hideOffer();
+        })
+      );
+    }
+
+    hideOffer() {
+      if (this.built) this.dom.offer.hidden = true;
     }
 
     // -------------------------------------------------------------------------
@@ -688,8 +757,15 @@
         await this.files.pick();
         return;
       }
-      const filePath = await api.pickSinglePdf();
+      if (this.kind === 'single' && this.refuseWhileBusy()) return;
+      const picked = await api.pickSinglePdf();
+      const [filePath] = await this.askUnsaved(picked ? [picked] : []);
       if (filePath) await this.open(filePath);
+    }
+
+    /** File yang dipilih atau dijatuhkan sendiri di alat ini. Alat yang bekerja di dalam pembaca memang memakai perubahan yang belum disimpan. */
+    askUnsaved(paths) {
+      return this.config.redirect ? paths : S.askUnsaved(paths);
     }
 
     /** Terima file dari seret-lepas, daftar terakhir, atau pembaca. */
@@ -740,6 +816,11 @@
       if (this.state === 'ready') this.hook('settle');
     }
 
+    /** Daftar yang sudah disusun tetapi belum dikerjakan, dalam kata-kata untuk pertanyaan sebelum menutup; '' bila tidak ada. */
+    get unfinished() {
+      return (this.state === 'ready' && this.hook('unfinished')) || '';
+    }
+
     async mayDiscard() {
       this.settle();
       return !this.dirty || confirm('Buang pekerjaan ini?', `Yang sudah Anda siapkan di ${this.name} belum disimpan.`, { ok: 'Buang', danger: true });
@@ -753,10 +834,14 @@
       }
       if (!force && (this.refuseWhileBusy() || !(await this.mayDiscard()))) return false;
       const turn = ++this.opening;
+      if (filePath !== this.restoring?.filePath) S.drafts.leave(this);
+      this.declined = null;
+      this.hideOffer();
       this.closeSession();
       this.hideResult();
       this.setDirty(false);
       this.doc = null;
+      this.filePath = filePath;
       this.setState('opening', { filePath });
       const info = await this.readDocument(filePath, password);
       if (turn !== this.opening) {
@@ -768,6 +853,7 @@
         return false;
       }
       if (!info.ok) {
+        S.drafts.leave(this);
         this.setState('failed', { filePath, error: info.error });
         return false;
       }
@@ -779,6 +865,7 @@
         if (this.visible) this.viewer.activate();
         if (pageIndex > 0) this.viewer.goTo(pageIndex, { silent: true });
       });
+      await S.drafts.arrive(this);
       return true;
     }
 
@@ -792,7 +879,7 @@
     /** Alat mengosongkan rancangan lamanya dulu, baru halamannya digambar: pratinjau dokumen ini tidak boleh memuat rancangan dokumen sebelumnya. */
     begin(showPages) {
       const start = () => {
-        this.hook('opened');
+        this.starting = this.hook('opened');
         this.hook('enter');
         this.syncSheets();
       };
@@ -849,12 +936,16 @@
       });
     }
 
-    async clear() {
-      if (this.refuseWhileBusy() || !(await this.mayDiscard())) return;
+    /** @param sure pekerjaannya sudah disimpan, atau pengguna sudah setuju membuangnya */
+    async clear({ sure = false } = {}) {
+      if (this.refuseWhileBusy() || !(sure || (await this.mayDiscard()))) return;
       this.opening++;
+      S.drafts.leave(this);
+      this.hideOffer();
       this.closeSession();
       this.setDirty(false);
       this.doc = null;
+      this.filePath = null;
       this.hideResult();
       this.viewer?.setPages([]);
       this.hook('cleared');
@@ -862,7 +953,8 @@
     }
 
     filesChanged() {
-      const state = this.files.items.length ? 'ready' : 'empty';
+      // Daftar yang dikosongkan selagi bekerja tidak menghentikan pekerjaannya: kemajuan dan tombol Batalkan tetap harus terlihat.
+      const state = this.files.items.length || this.busy ? 'ready' : 'empty';
       if (this.state !== state) {
         if (state === 'empty') this.hideResult();
         this.setState(state);
@@ -920,6 +1012,7 @@
       if (!doc?.mtimeMs || this.state !== 'ready' || (doc.outdated && this.dirty)) return true;
       const now = await api.statFile(doc.filePath);
       if (this.doc !== doc) return false;
+      if (now.away) return true; // belum tentu berubah; diperiksa lagi lain kali
       if (doc.outdated ? !now.ok : now.ok ? sameStamp({ fileSize: now.size, mtimeMs: now.mtimeMs }, doc) : !this.dirty) return true;
       if (!this.dirty) {
         await this.reload();
@@ -946,6 +1039,7 @@
 
     leave() {
       if (!this.built) return;
+      this.hideOffer();
       this.viewer?.deactivate();
       this.hook('hidden');
       clearTimeout(this.idleTimer);
@@ -961,7 +1055,7 @@
     }
 
     async renderPage(request) {
-      if (this.previewing) {
+      if (this.doc && this.previewing) {
         const page = this.viewer.pages[request.pageIndex];
         const maxEdge = page ? Math.round(clamp(Math.max(page.width, page.height) * request.scale, 64, 3600)) : 800;
         const res = await this.hook('preview', { pageIndex: request.pageIndex, maxEdge });
@@ -976,6 +1070,13 @@
         else if (!res) this.setPreviewError('');
       }
       return this.call('sessionRender', { ...request, ...this.hook('layer') });
+    }
+
+    /** Pengguna meminta lagi halaman yang ditahan karena membuat pembacanya macet, lihat reader-watch.js. */
+    async retryPage(pageIndex) {
+      if (!this.doc) return;
+      await api.retryPage({ ...this.source, pageIndex });
+      this.hook('retried', pageIndex);
     }
 
     /** Jumlah atau ukuran halaman hasil bisa berbeda dari dokumen asalnya (ubah ukuran, susun lembar). */
@@ -998,6 +1099,7 @@
     // Pilihan berubah → ringkasan, tombol utama, dan pratinjau
     // -------------------------------------------------------------------------
     changed() {
+      if (this.dirty) S.drafts.changed(this, true); // pilihan di kolom kiri ikut dicatat
       this.sync();
       this.syncSheets();
       if (this.previewing && this.state === 'ready' && !this.config.ownRepaint) {
@@ -1010,6 +1112,12 @@
       if (!this.built) return;
       const { run, note, bar } = this.dom;
       this.hook('sync');
+      const { unfinished } = this;
+      if (unfinished !== this.reported) {
+        // Pesan saat tampilannya berhenti menyebut daftar yang hilang, jadi proses utama perlu tahu sebelum itu terjadi.
+        this.reported = unfinished;
+        S.reportUnsaved?.();
+      }
       if (this.viewer) this.viewer.noDetail = this.previewing && (this.config.flat ? (i) => this.config.flat(this, i) : true);
       if (this.compare) this.compare.hidden = !this.has('preview') || Boolean(this.hook('previewOff'));
       if (bar) bar.hidden = this.state !== 'ready';
@@ -1022,17 +1130,20 @@
       this.problem = problem;
       run.disabled = this.state !== 'ready' || Boolean(problem);
       note.className = `tl-note${this.previewError && !problem ? ' warn' : ''}`;
+      note.setAttribute('aria-live', 'polite');
       note.replaceChildren(...(this.state === 'ready' ? [el('span', {}, problem || this.previewError || this.hook('note') || '')] : []));
     }
 
+    /** Alat memanggilnya pada setiap perubahan, juga bila keadaannya sama, supaya drafnya ikut diperbarui. */
     setDirty(on) {
+      S.drafts.changed(this, on);
       if (this.dirty === on) return;
       this.dirty = on;
       S.reportUnsaved?.();
     }
 
-    touch() {
-      this.setDirty(true);
+    touch(on = true) {
+      this.setDirty(on);
       this.hideResult();
       this.changed();
     }
@@ -1072,29 +1183,46 @@
         return await promise;
       } finally {
         jobOwners.delete(id);
-        if (this.jobId === id) this.jobId = null;
+        if (this.jobId === id) {
+          this.jobId = null;
+          if (this.progress) this.progress.stop.hidden = true; // hasilnya masih dibuka atau diperiksa, tetapi pekerjaannya sudah selesai
+        }
       }
     }
 
-    showProgress({ current, total, message }) {
+    /** @param {boolean} progress.saved hasilnya sudah atau pasti tertulis, jadi tidak ada lagi yang bisa dibatalkan */
+    showProgress({ current, total, message, saved = false }) {
       const { note } = this.dom;
       const known = total > 0 && current >= 0;
-      note.className = 'tl-note busy';
-      note.replaceChildren(
-        el('span.spinner'),
-        el('div.tl-progress', {}, el('span', {}, message || (known ? `${current} dari ${total}` : 'Memproses')), el('div.progress-track', { hidden: !known }, el('div.progress-fill', { style: { width: known ? `${Math.min(100, (current / total) * 100)}%` : '0%' } }))),
-        this.jobId ? el('button.btn.btn-sm', { type: 'button', onclick: (e) => { e.currentTarget.disabled = true; api.cancelJob(this.jobId); } }, 'Batalkan') : null
-      );
+      if (!note.classList.contains('busy')) {
+        const text = el('span');
+        const track = progressTrack(this.name);
+        const stop = el('button.btn.btn-sm', { type: 'button', onclick: () => { stop.disabled = true; api.cancelJob(this.jobId); } }, 'Batalkan');
+        // Barisnya dipakai terus sampai selesai: tombolnya tetap memegang fokus, dan pembaca layar tidak membacakan setiap angka.
+        note.className = 'tl-note busy';
+        note.setAttribute('aria-live', 'off');
+        note.replaceChildren(el('span.spinner'), el('div.tl-progress', {}, text, track), stop);
+        this.progress = { text, track, stop, job: null };
+      }
+      const { text, track, stop, job } = this.progress;
+      text.textContent = message || (known ? `${current} dari ${total}` : 'Memproses');
+      track.show(known ? current / total : null);
+      stop.hidden = !this.jobId || Boolean(saved);
+      if (job !== this.jobId) stop.disabled = false;
+      this.progress.job = this.jobId;
     }
 
-    async execute() {
-      if (this.busy || this.state !== 'ready') return null;
+    /** @param options untuk alat yang mengurus penyimpanannya sendiri (kait `save`), misalnya menanyakan tujuannya lebih dulu */
+    async execute(options = {}) {
+      if (this.busy) return this.saving ?? null; // yang menutup aplikasi menunggu penyimpanan yang sudah berjalan
+      if (this.state !== 'ready') return null;
+      this.settle(); // ketikan atau potongan yang masih terbuka juga pekerjaan yang bisa disimpan
       this.sync();
       if (this.problem) {
         showToast(this.problem, 'info');
         return null;
       }
-      return this.work(() => this.hook('run'));
+      return this.has('save') ? this.hook('save', options) : this.work(() => this.hook('run'));
     }
 
     /** Halaman dan pilihannya dikunci selagi hasilnya ditulis: yang diubah sesudah pekerjaan dimulai tidak akan ikut tersimpan. */
@@ -1122,7 +1250,9 @@
       this.panel.classList.add('busy');
       this.dom.run.disabled = true;
       const from = this.doc?.filePath || null; // sebagian alat membuka hasilnya sendiri, jadi asalnya dicatat dulu
+      const steps = this.files ? [...this.files.past, ...this.files.future] : [];
       let res = null;
+      const slow = setTimeout(() => say(`${this.name}, sedang berjalan.`), 600);
       try {
         const same = await this.checkDisk();
         if (this.lost) res = { ok: false, error: `${CHANGED} Muat ulang dulu.` };
@@ -1132,19 +1262,23 @@
         } else showToast(`${baseName(from || '')} baru saja berubah di disk dan sudah dimuat ulang. Periksa lagi, lalu ulangi.`, 'warning');
       } catch (err) {
         console.error(err);
+        S.logError(err, `alat ${this.view}`);
         res = { ok: false, error: 'Terjadi kesalahan di aplikasi. Coba lagi.' };
       } finally {
+        clearTimeout(slow);
         this.busy = false;
         this.panel.classList.remove('busy');
       }
       try {
         if (res?.ok) {
           if (!keepDirty) this.setDirty(false);
+          this.files?.forget(steps);
           await this.finish(res, describe?.(res) || '', from);
         } else if (res && !res.cancelled) this.fail(res.error || 'Proses gagal.');
       } finally {
         this.lock(false);
       }
+      if (this.files && !this.files.items.length && this.state === 'ready') this.setState('empty');
       this.sync();
       return res;
     }
@@ -1194,9 +1328,15 @@
         iconButton('close', 'Tutup pesan', () => this.hideResult())
       );
       if (!target) return;
-      pushHistory({ kind: isPdf ? 'pdf' : 'file', badgeText: this.has('label') || this.name, view: this.view, fileName: name, sourcePath: from, outputPath: target, outputSize: res.outputSize });
-      S.refreshReaderIfOpen(target);
+      this.record(res, from);
       if (this.doc && !res.reloaded && target.toLowerCase() === this.doc.filePath.toLowerCase()) await this.reload();
+    }
+
+    /** Catat hasilnya di riwayat, dan segarkan tab pembaca yang menampilkan file itu. `refresh`: lihat S.refreshReaderIfOpen. */
+    record(res, from = this.doc?.filePath || null, refresh = {}) {
+      const target = res.outputPath || res.outputDir;
+      pushHistory({ kind: /\.pdf$/i.test(target) ? 'pdf' : 'file', badgeText: this.has('label') || this.name, view: this.view, fileName: res.outputFileName || baseName(target), sourcePath: from, outputPath: target, outputSize: res.outputSize });
+      return S.refreshReaderIfOpen(target, refresh);
     }
 
     // -------------------------------------------------------------------------
@@ -1212,11 +1352,12 @@
       });
       panel.addEventListener('dragleave', (e) => !panel.contains(e.relatedTarget) && panel.classList.remove('dropping'));
       panel.addEventListener('drop', () => panel.classList.remove('dropping'), true); // juga bila bagian di dalamnya menerima file itu sendiri
-      panel.addEventListener('drop', (e) => {
+      panel.addEventListener('drop', async (e) => {
         if (!carries(e)) return;
         e.preventDefault();
-        const paths = [...e.dataTransfer.files].map((f) => api.getPathForFile(f)).filter(Boolean);
-        if (paths.length) this.take(paths, { dropped: { x: e.clientX, y: e.clientY } });
+        const dropped = { x: e.clientX, y: e.clientY };
+        const paths = await this.askUnsaved([...e.dataTransfer.files].map((f) => api.getPathForFile(f)).filter(Boolean));
+        if (paths.length) this.take(paths, { dropped });
       });
     }
   }
@@ -1225,20 +1366,22 @@
     if (!document.getElementById(`view-${view}`)) return null;
     const tool = new Tool(view, config);
     const command = (name) => () => !tool.locked && tool.hook(name);
+    /** Alat dengan daftar file tanpa riwayat sendiri: yang diurungkan perubahan daftarnya. */
+    const travel = (name) => () => !tool.locked && (tool.has(name) ? tool.hook(name) : tool.files?.[name]());
     S.tools[view] = {
       kit: true,
       tool,
       hasFile: () => (tool.kind === 'multi' ? Boolean(tool.files?.items.length) : tool.state !== 'empty'),
       load: (file, options) => tool.load(file, options),
-      run: () => tool.execute(),
-      undo: command('undo'),
-      redo: command('redo'),
+      run: (options) => tool.execute(options),
+      undo: travel('undo'),
+      redo: travel('redo'),
       selectAll: command('selectAll'),
       saveAs: config.saveAs && command('saveAs'),
       print: config.print && command('print'),
       find: config.find && ((options) => !tool.locked && tool.hook('find', options)),
       viewer: () => (tool.state === 'ready' ? tool.viewer : null),
-      isDirty: () => tool.dirty,
+      isDirty: () => tool.dirty || Boolean(tool.unfinished),
     };
     return tool;
   };
@@ -1270,7 +1413,8 @@
       const res = await api.clipboardImageFile();
       if (res.ok) paths.push(res.filePath);
     }
-    if (paths.length) tool.take(paths);
+    const kept = await tool.askUnsaved(paths);
+    if (kept.length) tool.take(kept);
   });
 
   api.onEngineJob((event) => {

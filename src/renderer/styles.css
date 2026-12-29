@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg-app: #f4f6fb;
   --bg-sidebar: #ffffff;
   --bg-card: #ffffff;
@@ -40,6 +41,7 @@
 }
 
 [data-theme='dark'] {
+  color-scheme: dark;
   --bg-app: #0b1120;
   --bg-sidebar: #0f172a;
   --bg-card: #111c33;
@@ -318,7 +320,8 @@ select {
   height: 8px;
 }
 
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
@@ -408,6 +411,10 @@ select {
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
+::placeholder {
+  color: var(--text-muted);
+}
+
 .input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
@@ -494,10 +501,10 @@ select {
 }
 
 /* Toast Notifications */
-/* Di bawah tengah supaya tidak menutupi bilah alat di atas dan tombol utama di kanan bawah. */
+/* Di bawah tengah supaya tidak menutupi bilah alat di atas, dan di atas kaki alat karena di sana ada kemajuan dan tombol-tombolnya. Tidak lebih tinggi dari itu: tumpukannya bisa menghalangi klik di halaman. */
 .toast-container {
   position: fixed;
-  bottom: 22px;
+  bottom: calc(anchor(--kaki top, 10px) + 12px);
   left: 50%;
   z-index: 2000;
   display: flex;
@@ -508,9 +515,13 @@ select {
   pointer-events: none;
 }
 
-/* Jendela sempit: beri tempat untuk daftar pekerjaan di kanan bawah. */
+/* Jendela sempit: tombol di bilah hasil sampai ke tengah, dan daftar pekerjaan di kanan bawah perlu tempat. */
 @media (max-width: 1180px) {
-  body:has(.job) .toast-container {
+  .toast-container {
+    bottom: calc(anchor(--hasil top, anchor(--kaki top, 10px)) + 12px);
+  }
+
+  body:has(.job:not([hidden])) .toast-container {
     left: 18px;
     align-items: flex-start;
     transform: none;

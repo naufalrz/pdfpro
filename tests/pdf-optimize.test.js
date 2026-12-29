@@ -733,6 +733,29 @@ async function runTests() {
       assert.ok(gray.ok && gray.imagesProcessed === 1 && Math.max(...picture) - Math.min(...picture) <= 2, `piksel ${picture}`);
     });
 
+    await test('Kompres membuang data privat aplikasi lain, tetapi nama stempel dari aplikasi ini tetap bisa dibaca Hapus Stempel', async () => {
+      const stamp = require('../src/main/pdf-stamp-engine');
+      const px = photo(1200, 900);
+      const make = (name, foreign) => makePdf(name, (doc) => ({
+        pages: [{ ops: [draw('Foto', 60, 300, 400, 300)], images: { Foto: rawImage(doc, px, 1200, 900) } }],
+        after: () => foreign && doc.findPage(0).put('PieceInfo', { Illustrator: { Private: doc.addStream('rahasia '.repeat(50), {}) } }),
+      }));
+      for (const foreign of [false, true]) {
+        const stamped = await stamp.applyWatermarkAndPageNumbers({ filePath: make(`stempel-${foreign}.pdf`, foreign), watermark: { enabled: true, text: 'RAHASIA KANTOR' }, outputPath: p(`stempel-${foreign}-cap.pdf`) });
+        assert.equal(stamped.ok, true, stamped.error);
+        const names = async (file) => (await stamp.listStamps({ filePath: file })).stamps.map((m) => [m.label, Boolean(m.created)]);
+        const before = await names(stamped.outputPath);
+        assert.ok(before.length && before[0][0], 'stempelnya bernama');
+        const small = await optimizer.compressPdf({ filePath: stamped.outputPath, level: 'maximum', outputPath: p(`stempel-${foreign}-kecil.pdf`) });
+        assert.equal(small.ok, true, small.error);
+        assert.deepEqual(await names(small.outputPath), before);
+        assert.equal((small.warnings || []).some((w) => /Data khusus aplikasi/.test(w)), foreign);
+        assert.ok(open(small.outputPath).findPage(0).get('PieceInfo').isNull());
+        const bare = await optimizer.compressPdf({ filePath: stamped.outputPath, level: 'custom', custom: { imageDpi: 150, jpegQuality: 70, removeMetadata: true }, outputPath: p(`stempel-${foreign}-polos.pdf`) });
+        assert.equal((await names(bare.outputPath))[0][0], '', 'bila metadata diminta dibuang, nama stempelnya ikut');
+      }
+    });
+
     await test('Pilihan abu-abu menyebut halaman yang masih berwarna karena teks dan garisnya', async () => {
       const source = makePdf('abu.pdf', (doc) => {
         const images = { Foto: jpegImage(doc, jpegOf(photo(400, 300), 400, 300), 400, 300) };
@@ -774,6 +797,179 @@ async function runTests() {
         assert.ok(!fs.existsSync(p('gagal.pdf')));
       }
       assert.equal((await optimizer.compressPdf()).ok, false);
+    });
+
+    // ---------------------------------------------------------------- sampai ukuran tertentu
+    const KB = 1024;
+    /** Piksel dengan rincian kasar sampai halus, sehingga ukurannya turun setahap demi setahap seperti foto sungguhan. */
+    function scenery(width, height, seed) {
+      const px = photo(width, height, seed);
+      const cell = (x, y, size) => ((Math.imul(Math.floor(x / size) * 73856093 + Math.floor(y / size) * 19349663 + seed, 2654435761) >>> 24) % 41) - 20;
+      for (let y = 0, o = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const detail = cell(x, y, 5) + cell(x, y, 11) + cell(x, y, 29);
+          for (let c = 0; c < 3; c++, o++) px[o] = byte(px[o] + detail);
+        }
+      }
+      return px;
+    }
+    /** Dokumen dengan foto yang berbeda di tiap halaman; `sides` = lebar piksel tiap foto. */
+    const album = (name, sides, more = null) =>
+      makePdf(name, (doc) => ({
+        pages: sides.map((w, i) => {
+          const h = Math.round(w * 0.75);
+          return { ops: [line(`Foto nomor ${i + 1}`, 60, 760), draw('Foto', 60, 300, 440, 330)], images: { Foto: jpegImage(doc, jpegOf(scenery(w, h, i + 1), w, h), w, h) } };
+        }),
+        after: () => more?.(doc),
+      }));
+    const toSize = (filePath, targetBytes, extra = {}, onProgress = undefined) => optimizer.compressPdf({ filePath, level: 'target', targetBytes, outputPath: p('ukuran.pdf'), ...extra }, onProgress);
+
+    await test('Sampai ukuran tertentu: hasilnya muat, jatahnya terpakai, dan batas yang longgar memberi gambar lebih bagus', async () => {
+      const source = album('album.pdf', [1200, 900]);
+      const original = fs.statSync(source).size;
+      let sharper = 0;
+      for (const target of [40 * KB, 100 * KB, 260 * KB]) {
+        assert.ok(original > target * 1.1, `contohnya harus lebih besar: ${original}`);
+        const steps = [];
+        const res = await toSize(source, target, {}, (s) => steps.push(s.current));
+        assert.equal(res.ok, true, res.error);
+        // Pas menurut dua hitungan: 1 KB = 1024 byte dan 1 KB = 1000 byte
+        assert.ok(res.outputSize <= (target / 1024) * 1000 && fs.statSync(res.outputPath).size === res.outputSize, `${res.outputSize} dari ${target}`);
+        assert.ok(res.outputSize > target * 0.75, `jatahnya tidak dipakai: ${res.outputSize} dari ${target}`);
+        assert.deepEqual([res.alreadySmall, res.targetBytes, res.targetMissed], [false, target, undefined]);
+        assert.equal(allText(res.outputPath), allText(source));
+        const alike = likeness(render(source, 0, 2), render(res.outputPath, 0, 2));
+        assert.ok(alike > sharper, `batas ${target}: ${alike} setelah ${sharper}`);
+        sharper = alike;
+        assert.ok(steps.at(-1) === 100 && steps.every((v, i) => !i || v >= steps[i - 1]), 'kemajuan tidak boleh mundur');
+      }
+    });
+
+    await test('Sampai ukuran tertentu: tiap gambar cukup diurai sekali walau beberapa mutu dicoba', async () => {
+      const source = album('sekali-urai.pdf', [1000, 900, 800]);
+      const original = mupdf.Image.prototype.toPixmap;
+      let decoded = 0;
+      mupdf.Image.prototype.toPixmap = function (...args) {
+        decoded++;
+        return original.apply(this, args);
+      };
+      try {
+        const res = await toSize(source, 90 * KB);
+        assert.ok(res.ok, res.error);
+      } finally {
+        mupdf.Image.prototype.toPixmap = original;
+      }
+      assert.equal(decoded, 3);
+    });
+
+    await test('Sampai ukuran tertentu: dokumen dengan banyak gambar dicari dari sebagian gambarnya dan tetap muat', async () => {
+      const source = album('banyak.pdf', Array.from({ length: 21 }, (_, i) => [700, 420, 240][i % 3]));
+      for (const target of [270 * KB, 420 * KB]) {
+        const res = await toSize(source, target);
+        assert.ok(res.ok && res.outputSize <= target && res.outputSize > target * 0.75, `${res.error || res.outputSize} dari ${target}`);
+        assert.equal(allText(res.outputPath), allText(source));
+      }
+    });
+
+    await test('File yang sudah di bawah ukuran tujuan hanya dirapikan, gambarnya tidak berubah satu piksel pun', async () => {
+      const source = album('sudah-kecil.pdf', [600]);
+      const res = await toSize(source, 2048 * KB);
+      assert.ok(res.ok && res.alreadySmall && res.outputSize <= res.originalSize, res.error);
+      assert.equal(likeness(render(source, 0, 2), render(res.outputPath, 0, 2)), 99);
+      const again = await toSize(res.outputPath, 2048 * KB, { outputPath: p('sudah-kecil-2.pdf') });
+      assert.equal(again.unchanged, true);
+      assert.ok(hasWarning(again, /sudah di bawah 2 MB dan tidak bisa dipadatkan lagi, jadi yang disimpan adalah salinan file asli/), String(again.warnings));
+    });
+
+    await test('Ukuran yang tidak tercapai: tidak ada yang tertulis sampai pengguna memilih menyimpan yang terkecil', async () => {
+      const source = album('mustahil.pdf', [800, 700]);
+      const target = 12 * KB;
+      const out = p('mustahil-hasil.pdf');
+      const res = await toSize(source, target, { outputPath: out });
+      assert.deepEqual([res.ok, res.code, fs.existsSync(out)], [false, 'TARGET_MISSED', false]);
+      assert.match(res.error, /^Ukuran 12 KB tidak tercapai\. Yang terkecil dari file ini \d+(,\d)? KB\.$/);
+      assert.ok(res.smallestSize > target && res.smallestSize < res.originalSize && fs.statSync(res.heldPath).size === res.smallestSize);
+      assert.ok(res.warnings.some((w) => /diturunkan sampai 72 dpi/.test(w)));
+
+      const kept = optimizer.keepCompressed({ heldPath: res.heldPath, outputPath: out });
+      assert.deepEqual([kept.ok, kept.outputPath, kept.outputSize], [true, out, res.smallestSize]);
+      assert.equal(allText(out), allText(source));
+      assert.equal(fs.existsSync(path.dirname(res.heldPath)), false, 'salinan sementaranya tertinggal');
+      assert.match(optimizer.keepCompressed({ heldPath: res.heldPath, outputPath: out }).error, /sudah terhapus/);
+
+      const dropped = await toSize(source, target, { outputPath: p('tidak-jadi.pdf') });
+      assert.deepEqual(optimizer.keepCompressed({ heldPath: dropped.heldPath }), { ok: true });
+      assert.ok(!fs.existsSync(dropped.heldPath) && !fs.existsSync(p('tidak-jadi.pdf')));
+      // Lokasinya datang dari jendela, jadi folder lain tidak boleh tersentuh
+      assert.equal(optimizer.keepCompressed({ heldPath: source }).ok, false);
+      assert.ok(fs.existsSync(source));
+
+      const forced = await toSize(source, target, { allowLarger: true, outputPath: p('terkecil.pdf') });
+      assert.ok(forced.ok && forced.targetMissed && hasWarning(forced, /^Ukuran 12 KB tidak tercapai/), forced.error);
+      assert.equal(forced.outputSize, res.smallestSize);
+    });
+
+    await test('Sampai ukuran tertentu: isi selain gambar yang sudah terlalu besar disebut, dan pindaian hitam-putih ikut diperkecil', async () => {
+      let seed = 3;
+      const noise = (n) => Buffer.from(Array.from({ length: n }, () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >> 16) & 255));
+      const heavy = album('lampiran-besar.pdf', [900], (doc) => doc.getTrailer().get('Root').put('Names', { EmbeddedFiles: { Names: [doc.newString('data.bin'), core.createFileSpec(doc, { name: 'data.bin', bytes: noise(60000) })] } }));
+      const res = await toSize(heavy, 30 * KB);
+      assert.equal(res.code, 'TARGET_MISSED');
+      assert.match(res.error, /karena isi selain gambarnya saja sudah \d+(,\d)? KB/);
+      optimizer.keepCompressed({ heldPath: res.heldPath });
+
+      // 300 dpi, 1 bit: di tingkat lain dibiarkan, di sini boleh turun sampai 200 dpi
+      const [w, h] = [2480, 3508];
+      const bits = Buffer.alloc((w / 8) * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w / 8; x++) bits[y * (w / 8) + x] = y % 40 < 24 && (Math.imul((y >> 2) * 131 + (x >> 1), 2654435761) >>> 29) > 3 ? 0x0f : 0xff;
+      const fax = makePdf('hitam-putih.pdf', (doc) => ({ pages: [{ ops: draw('Pindai', 0, 0, 595, 842), images: { Pindai: rawImage(doc, bits, w, h, { BitsPerComponent: 1, ColorSpace: 'DeviceGray' }) } }] }));
+      const lossless = await optimizer.compressPdf({ filePath: fax, level: 'lossless', outputPath: p('hitam-putih-utuh.pdf') });
+      const small = await toSize(lossless.outputPath, Math.round(lossless.outputSize * 0.8));
+      assert.ok(small.ok, small.error);
+      const [image] = imagesIn(small.outputPath);
+      assert.deepEqual([image.width, image.bpc], [1653, 1]);
+    });
+
+    await test('Sampai ukuran tertentu: jatah gambar dihitung ulang bila font ternyata tidak boleh dipangkas', async () => {
+      const source = album('font-utuh.pdf', [1400, 1000], (doc) => {
+        let seed = 5;
+        doc.getTrailer().get('Root').put('XXFont', doc.addStream(Buffer.from(Array.from({ length: 50000 }, () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >> 16) & 255)), {}));
+      });
+      const original = mupdf.PDFDocument.prototype.subsetFonts;
+      let calls = 0;
+      // Pustaka sengaja dibuat keliru: 50 KB "font" hilang bersama teks halaman kedua
+      mupdf.PDFDocument.prototype.subsetFonts = function () {
+        calls++;
+        this.getTrailer().get('Root').delete('XXFont');
+        this.findPage(1).put('Contents', this.addStream('', {}));
+      };
+      try {
+        const res = await toSize(source, 100 * KB);
+        assert.ok(res.ok && calls > 0, res.error);
+        assert.ok(res.outputSize <= 100 * KB && res.outputSize > 60 * KB, String(res.outputSize));
+        assert.equal(allText(res.outputPath), allText(source));
+      } finally {
+        mupdf.PDFDocument.prototype.subsetFonts = original;
+      }
+    });
+
+    await test('Sampai ukuran tertentu: ukuran yang tidak wajar ditolak, dan dokumen bertanda tangan tidak diam-diam disalin', async () => {
+      const source = album('biasa.pdf', [900]);
+      for (const targetBytes of [undefined, 0, 'dua', 500]) {
+        const res = await toSize(source, targetBytes, { outputPath: p('tolak.pdf') });
+        assert.ok(!res.ok && /^Isi ukuran yang ingin dicapai, paling kecil 10 KB\.$/.test(res.error), res.error);
+      }
+      const signed = album('biasa-ttd.pdf', [900], (doc) => {
+        const value = doc.addObject({ Type: 'Sig', Filter: 'Adobe.PPKLite', SubFilter: 'adbe.pkcs7.detached', ByteRange: [0, 10, 20, 10] });
+        const field = doc.addObject({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: '(TandaTangan)', V: value, Rect: [60, 100, 200, 140], F: 4 });
+        doc.findPage(0).put('Annots', [field]);
+        doc.getTrailer().get('Root').put('AcroForm', { Fields: [field], SigFlags: 3 });
+      });
+      const res = await toSize(signed, 20 * KB, { outputPath: p('tolak.pdf') });
+      assert.ok(!res.ok && /bertanda tangan digital.*ukuran 20 KB tidak bisa dicapai\. Belum ada yang disimpan\./.test(res.error), res.error);
+      assert.equal(fs.existsSync(p('tolak.pdf')), false);
+      const forced = await toSize(signed, 40 * KB, { breakSignatures: true });
+      assert.ok(forced.ok && forced.outputSize <= 40 * KB && hasWarning(forced, /tidak berlaku lagi/), forced.error);
     });
 
     // ============================================================== auditSpaceUsage

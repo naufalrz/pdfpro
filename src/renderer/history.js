@@ -59,6 +59,10 @@
 
   async function open(entry) {
     const stat = await api.statFile(entry.outputPath);
+    if (stat.away) {
+      showToast(`"${entry.fileName}" belum bisa dibuka. ${stat.error}`, 'warning');
+      return;
+    }
     if (!stat.ok) {
       if (await confirm('File tidak ditemukan', `"${entry.fileName}" sudah dipindah atau dihapus dari ${dirName(entry.outputPath)}.`, { ok: 'Hapus dari Riwayat', cancel: 'Tutup' })) remove(entry);
       return;
@@ -114,8 +118,8 @@
     }
     if (!nodes.length) nodes.push(el('div.hs-empty', {}, icon(items.length ? 'search' : 'folder', 26), el('p', {}, items.length ? `Tidak ada hasil untuk "${search.value.trim()}".` : 'Belum ada hasil. File yang Anda buat dengan alat mana pun akan tercatat di sini.')));
     list.replaceChildren(...nodes);
-    // Yang sudah tidak ada di tempatnya diredupkan.
-    await Promise.all(shown.map(async (entry) => !(await api.statFile(entry.outputPath)).ok && entry.node.classList.add('gone')));
+    // Yang sudah tidak ada di tempatnya, atau sedang tidak terjangkau, diredupkan.
+    await Promise.all(shown.map(async (entry) => !(await api.statFile(entry.outputPath, { quick: true })).ok && entry.node.classList.add('gone')));
   }
   search.addEventListener('input', debounce(draw, 120));
   document.addEventListener('app:view', ({ detail }) => detail === 'history' && ready.then(draw));

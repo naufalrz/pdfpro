@@ -6,7 +6,7 @@ const core = require('../src/main/pdf-core');
 
 /**
  * texts: [{ text, x, y (dari atas), size, family, bold, color }]; rules: [[x0, x1, y]]
- * layer  'kata' seperti OCR aplikasi ini, 'baris' satu operator per baris seperti program lain
+ * layer  'kata' seperti OCR aplikasi ini, 'baris' satu operator per baris seperti program lain, 'tanpa' belum pernah dikenali
  * kind   'foto' JPEG berwarna, 'bit' hitam-putih 1 bit, 'lapis' kertas JPEG dengan tulisan sebagai topeng di atasnya
  * turned halaman tegak yang diputar 90°; last gambar digambar sesudah teksnya
  */
@@ -46,7 +46,7 @@ function writeScan(mupdf, filePath, texts, { rules = [], layer = 'kata', kind = 
   };
 
   const quote = (s) => s.replace(/[()\\]/g, '\\$&');
-  const layerOps = texts.map((l) => {
+  const layerOps = (layer === 'tanpa' ? [] : texts).map((l) => {
     const size = l.size || 12;
     const wide = (s, st) => painter.measure(s, st) || 1;
     const stretch = (s) => (100 * wide(s, styleOf(l))) / wide(s, { family: 'Arial', size });

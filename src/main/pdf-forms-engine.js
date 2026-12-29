@@ -59,13 +59,14 @@ const IO_MESSAGE = {
   ENAMETOOLONG: 'Nama file atau foldernya terlalu panjang. Pilih lokasi atau nama yang lebih pendek.',
 };
 
-const MEMORY_ERROR = /memory|malloc|\bOOM\b/i;
+const isMemoryError = (err) => core.isOutOfMemory(err) || /memory|\bOOM\b/i.test(err?.message || '');
 
 function toFailure(err, fallback) {
   const message = String(err?.message || '');
   if (err instanceof FormError || err instanceof core.PdfOpenError || CORE_MESSAGE.test(message)) return core.failure(err, fallback);
-  if (MEMORY_ERROR.test(message)) {
-    return { ok: false, error: 'Memori tidak cukup untuk memproses file ini. Tutup dokumen lain lalu coba lagi.' };
+  core.reportError('pdf-forms-engine', err);
+  if (isMemoryError(err)) {
+    return { ok: false, code: 'OUT_OF_MEMORY', error: 'Memori tidak cukup untuk memproses file ini. Tutup dokumen lain lalu coba lagi.' };
   }
   return { ok: false, error: IO_MESSAGE[err?.code] || fallback };
 }
@@ -3569,14 +3570,16 @@ async function flattenPages(editor, { pageIndexes, forms, annots }, report) {
 // ============================================================================
 // 11. FUNGSI UNTUK DOKUMEN DI DISK
 // ============================================================================
-/** Buka dokumen, jalankan `work`, lalu lepas memorinya. Galat apa pun menjadi { ok: false, error, code? }. */
-function documentTask(fallback, work) {
+/** Buka dokumen, jalankan `work`, lalu lepas memorinya. Galat apa pun menjadi { ok: false, error, code? }. `fromDisk`: hanya dibaca. */
+function documentTask(fallback, work, { fromDisk = false } = {}) {
   return async (payload, onProgress) => {
     const task = { payload: payload || {}, report: typeof onProgress === 'function' ? onProgress : () => {} };
     try {
       task.mupdf = await core.getMuPDF();
-      task.pdfDoc = core.openAuthenticatedPdf(task.mupdf, task.payload.filePath, task.payload.password || '');
-      return await work(task);
+      task.pdfDoc = core.openAuthenticatedPdf(task.mupdf, task.payload.filePath, task.payload.password || '', { fromDisk });
+      const result = await work(task);
+      if (fromDisk) core.confirmRead(task.pdfDoc);
+      return result;
     } catch (err) {
       return toFailure(err, fallback);
     } finally {
@@ -3668,7 +3671,7 @@ const inspectFormFields = documentTask('Gagal membaca kolom formulir.', async ({
   const doubled = model.fields.filter((f) => f.name && f.nodes.length > 1).map((f) => f.name);
   if (doubled.length) warnings.push(`Nama ${listNames(doubled)} tercatat ganda di dokumen ini sehingga isinya bisa saling menimpa. Ganti nama salah satunya.`);
   return { ok: true, pageCount, fieldCount: fields.length, fields, tabOrder, ...(warnings.length ? { warnings } : {}) };
-});
+}, { fromDisk: true });
 
 /**
  * Isi, buat, ubah, dan hapus kolom dalam satu kali simpan. Nomor widget selalu menurut dokumen asalnya.
@@ -4197,6 +4200,52 @@ function fieldMatcher(model) {
 }
 
 const isPassword = (field) => field.type === 'text' && Boolean(flagsOf(field) & FF.PASSWORD);
+
+/** Angka atau tanggal yang pasti menurut format kolomnya sendiri; null bila kolomnya tidak berformat atau isinya tidak cocok. */
+function exactValue(field, raw) {
+  const format = formatOf(field);
+  if (!raw || !['number', 'percent', 'date'].includes(format?.type)) return null;
+  if (format.type === 'date') {
+    const d = /yyyy/.test(format.pattern) && /\d{4}/.test(raw) ? parseDateText(raw, format.pattern) : null;
+    return { kind: 'date', date: d && `${String(d.y).padStart(4, '0')}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}` };
+  }
+  const canonical = CANONICAL_NUMBER.test(raw) && raw.replace(/\D/g, '').length <= 15;
+  const places = format.decimals ? `.${'0'.repeat(format.decimals)}` : '';
+  return { kind: 'number', number: canonical ? Number(raw) : null, numFmt: `${SEPARATORS[format.separatorStyle].group && format.type === 'number' ? '#,##0' : '0'}${places}${format.type === 'percent' ? '%' : ''}` };
+}
+
+/**
+ * Isian formulir sebuah dokumen yang sudah terbuka, untuk dikumpulkan ke tabel; kolom kata sandi tidak ikut.
+ * Teksnya bisa dibaca lagi oleh fillFromTable(), karena itu kotak centang ditulis "Ya" atau "Tidak".
+ * @returns [{ name, label, type, kind:'text'|'number'|'date', text, exact, place:{ pageIndex, widgetIndex }|null }]
+ *   label = keterangan kolomnya, bila ada; kind = menurut format kolomnya
+ */
+function readFormEntries(pdfDoc) {
+  hasStaticXfa(pdfDoc);
+  const model = loadModel(pdfDoc);
+  const known = new Map(collectEntries(model).map((e) => [e.name, e]));
+  const out = [];
+  for (const field of model.fields) {
+    const entry = known.get(field.name);
+    if (!entry || !isFillable(field.type) || isPassword(field)) continue;
+    known.delete(field.name); // nama yang sama dengan jenis berbeda dihitung satu
+    const on = isToggleType(field.type) && field.widgets.find(isChecked);
+    let text = entry.shown;
+    if (isToggleType(field.type) && !on && text === 'Off') text = field.type === 'radio' ? '' : 'Tidak';
+    else if (field.type === 'checkbox' && field.widgets.length === 1 && ON_WORDS.test(text)) text = 'Ya';
+    const widget = on || field.widgets[0];
+    out.push({
+      name: field.name,
+      label: textOf(inherited(field, 'TU')),
+      type: field.type,
+      kind: (field.type === 'text' && { number: 'number', percent: 'number', date: 'date' }[formatOf(field)?.type]) || 'text',
+      text,
+      exact: field.type === 'text' ? exactValue(field, String(entry.value)) : null,
+      place: widget ? { pageIndex: widget.pageIndex, widgetIndex: widget.widgetIndex } : null,
+    });
+  }
+  return out;
+}
 
 /** { dataPath, format?, rowIndex?, flatten?, outputPath? } — isi formulir dari file FDF, XFDF, CSV, atau JSON. */
 const importFormData = documentTask('Gagal mengimpor data formulir.', async (task) => {
@@ -5527,7 +5576,7 @@ const detectFormFields = documentTask('Gagal mendeteksi kolom formulir.', async 
   if (notes.crowded.length) warnings.push(`${pages(notes.crowded)} berisi gambar garis yang sangat rapat, jadi garis dan kotak isian di halaman itu tidak diperiksa. Buat kolomnya sendiri bila ada.`);
   if (notes.grids.length) warnings.push(`${pages(notes.grids)} berisi ratusan petak atau lingkaran kosong yang rapat (kertas kotak-kotak, tabel absensi, grafik). Bagian itu dilewati; buat kolomnya sendiri bila memang untuk diisi.`);
   return { ok: true, pageCount, suggestions, suggestionCount: suggestions.length, ...(warnings.length ? { warnings } : {}) };
-});
+}, { fromDisk: true });
 
 // ============================================================================
 // 16. TAMPILAN TERSIMPAN
@@ -5619,7 +5668,7 @@ function drawsOnlyText(mupdf, page, form) {
     page.run(device, mupdf.Matrix.identity);
     device.close();
   } catch (err) {
-    if (MEMORY_ERROR.test(err?.message || '')) throw err;
+    if (isMemoryError(err)) throw err;
     honest = false;
   } finally {
     core.destroyQuietly(device);
@@ -5697,7 +5746,7 @@ function settleAppearances(mupdf, pdfDoc) {
     if (locked.length) editor.warn(`Kolom ${listNames([...new Set(locked)])} dikunci oleh tanda tangan digital, jadi tampilannya tidak disesuaikan dengan isinya.`);
     return [...editor.notes];
   } catch (err) {
-    if (MEMORY_ERROR.test(err?.message || '')) throw err;
+    if (isMemoryError(err)) throw err;
     return ['Sebagian tampilan isian formulir tidak bisa disiapkan, jadi pembaca PDF lain bisa menampilkannya sedikit berbeda.'];
   } finally {
     editor.destroy();
@@ -5717,4 +5766,7 @@ module.exports = {
   setWidgetValue,
   resetWidgets,
   settleAppearances,
+  readFormEntries,
+  csvCell,
+  systemDelimiter,
 };

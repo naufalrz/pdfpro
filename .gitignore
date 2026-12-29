@@ -10,3 +10,7 @@ npm-debug.log*
 Thumbs.db
 .env
 .env.*
+
+# Kunci rahasia rilis (build/kunci-rilis.js) tidak boleh pernah ikut di-commit
+*.pem
+*.key

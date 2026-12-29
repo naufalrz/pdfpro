@@ -1984,7 +1984,7 @@ function guarded(message, fn) {
   try {
     return fn();
   } catch (err) {
-    if (err instanceof AnnotError) throw err;
+    if (err instanceof AnnotError || core.isOutOfMemory(err)) throw err; // memori habis bukan salah komentar atau halamannya
     const wrapped = new AnnotError(message);
     wrapped.cause = err;
     throw wrapped;

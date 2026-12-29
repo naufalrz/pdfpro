@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const JSZip = require('jszip');
 const core = require('./pdf-core');
+const { DiskSource, MAX_SIZE } = require('./disk-source');
 
 const { getMuPDF, destroyQuietly } = core;
 
@@ -21,26 +22,45 @@ class EngineError extends Error {
 /** Pesan mentah MuPDF/Node berbahasa Inggris tidak pernah diteruskan ke pengguna. */
 function describeError(err, fallback) {
   if (err instanceof EngineError || err instanceof core.PdfOpenError) return { error: err.message, code: err.code };
+  core.reportError('pdf-engine', err);
   const raw = `${err?.code || ''} ${err?.message || err || ''}`;
   if (/ENOSPC/.test(raw)) return { error: 'Ruang penyimpanan penuh. File tidak disimpan.', code: 'DISK_FULL' };
   if (/EACCES|EPERM|EBUSY|EROFS/.test(raw)) {
     return { error: 'Folder atau file tujuan tidak bisa ditulis. Tutup file yang sedang terbuka, atau pilih folder lain.', code: 'WRITE_FAILED' };
   }
   if (/ENOENT|ENOTDIR|EEXIST/.test(raw)) return { error: 'Folder tujuan tidak ditemukan, atau yang dipilih bukan folder.', code: 'WRITE_FAILED' };
-  if (/memory|allocation|malloc|Array buffer/i.test(raw)) {
+  if (core.isOutOfMemory(err) || /memory|allocation/i.test(raw)) {
     return { error: 'Memori tidak cukup untuk membuka dokumen sebesar ini. Tutup dokumen lain lalu coba lagi.', code: 'OUT_OF_MEMORY' };
   }
   return { error: fallback, code: 'FAILED' };
 }
 
-function readSource(filePath) {
+function readSource(filePath, read = fs.readFileSync) {
   if (!filePath || !fs.existsSync(filePath)) throw new EngineError('NOT_FOUND', 'File tidak ditemukan di disk.');
   try {
-    return fs.readFileSync(filePath);
+    return read(filePath);
   } catch (err) {
     if (err?.code === 'EISDIR') throw new EngineError('INVALID', 'Yang dipilih adalah folder, bukan file PDF.');
     if (err?.code === 'ERR_FS_FILE_TOO_LARGE') throw new EngineError('OUT_OF_MEMORY', 'File lebih besar dari 2 GB dan tidak bisa diproses.');
+    if (core.isOutOfMemory(err)) throw err; // pesannya dari describeError()
     throw new EngineError('INVALID', 'File tidak bisa dibaca karena terkunci aplikasi lain atau Anda tidak punya izin.');
+  }
+}
+
+/** Untuk pekerjaan yang hanya membaca: filenya tidak disalin seluruhnya ke memori. `work` menerima { stream, size }. */
+async function withSource(filePath, work) {
+  const source = readSource(filePath, (name) => new DiskSource(name));
+  let stream = null;
+  try {
+    if (source.stat.size > MAX_SIZE) throw new EngineError('TOO_LARGE', 'File lebih besar dari 2 GB dan tidak bisa diproses.');
+    const mupdf = await getMuPDF();
+    stream = new mupdf.Stream(source);
+    const result = await work(mupdf, { stream, size: source.stat.size });
+    core.confirmRead(source);
+    return result;
+  } finally {
+    destroyQuietly(stream);
+    source.close();
   }
 }
 
@@ -147,6 +167,7 @@ function invalidReport({ filePath, fileName, fileSize }, title, summary, error, 
   };
 }
 
+/** @param bytes isi filenya, atau Stream MuPDF (`fileSize` lalu harus disebut) */
 function analyzePdfBytes(mupdf, bytes, { filePath = '', fileSize = bytes.length, testPassword = '', includePreview = true, expectedPageCount = null } = {}) {
   const fileName = filePath ? path.basename(filePath) : 'document.pdf';
   const file = { filePath, fileName, fileSize };
@@ -155,7 +176,8 @@ function analyzePdfBytes(mupdf, bytes, { filePath = '', fileSize = bytes.length,
   try {
     try {
       baseDoc = mupdf.Document.openDocument(bytes, 'application/pdf');
-    } catch {
+    } catch (err) {
+      if (core.isOutOfMemory(err)) throw err; // bukan bukti bahwa filenya rusak
       baseDoc = null;
     }
     if (!baseDoc || !baseDoc.isPDF()) {
@@ -291,6 +313,7 @@ function analyzePdfBytes(mupdf, bytes, { filePath = '', fileSize = bytes.length,
     };
   } catch (err) {
     const { error, code } = describeError(err, 'Gagal membuka PDF: file rusak atau tidak lengkap.');
+    if (code === 'OUT_OF_MEMORY') return invalidReport(file, 'Belum Bisa Diperiksa', error, error, 'Pemeriksaan berhenti karena memori tidak cukup.', code);
     return invalidReport(file, 'Gagal Membaca PDF', 'File rusak, tidak lengkap, atau bukan dokumen PDF yang valid.', error, 'Parser PDF gagal membaca dokumen.', code);
   } finally {
     destroyQuietly(baseDoc);
@@ -303,9 +326,7 @@ async function inspectPdf(filePath) {
 
 async function verifyPdf(filePath, testPassword = '') {
   try {
-    const bytes = readSource(filePath);
-    const mupdf = await getMuPDF();
-    return analyzePdfBytes(mupdf, bytes, { filePath, testPassword });
+    return await withSource(filePath, (mupdf, { stream, size }) => analyzePdfBytes(mupdf, stream, { filePath, fileSize: size, testPassword }));
   } catch (err) {
     return { ok: false, filePath, ...describeError(err, 'Gagal memeriksa file PDF.') };
   }
@@ -337,7 +358,8 @@ function openForReading(mupdf, bytes, password) {
   let doc = null;
   try {
     doc = mupdf.Document.openDocument(bytes, 'application/pdf');
-  } catch {
+  } catch (err) {
+    if (core.isOutOfMemory(err)) throw err;
     doc = null;
   }
   if (!doc || !doc.isPDF()) {
@@ -438,6 +460,7 @@ async function decryptPdfToBuffer(filePath, password = '') {
     pdfDoc = null;
 
     const verification = analyzePdfBytes(mupdf, outputBytes, { filePath, expectedPageCount: pageCount });
+    if (verification.code === 'OUT_OF_MEMORY') throw new EngineError(verification.code, verification.error);
     if (!verification.ok || verification.needsUserPassword || verification.isEncrypted) {
       throw new EngineError('VERIFY_FAILED', 'Verifikasi gagal: PDF hasil masih terdeteksi memiliki proteksi.');
     }

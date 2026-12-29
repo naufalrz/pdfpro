@@ -105,6 +105,52 @@
     return { newFields, edits, deletions };
   }
 
+  // ---------------------------------------------------------------------------
+  // Draf untuk pemulihan
+  //
+  // Nomor kolom (uid) hanya urutannya di halaman. Karena itu ciri kolomnya ikut dicatat, dan yang dicatat hanya bedanya dari
+  // isi file: kolom yang cirinya tidak lagi sama dibiarkan, dan kolom yang belum ada waktu itu tidak dianggap dihapus.
+  // ---------------------------------------------------------------------------
+  const markOf = (f) => ({ type: f.type, name: f.name, page: f.pageIndex, at: [f.xNorm, f.yNorm, f.wNorm, f.hNorm].map((v) => Math.round(v * 1e4)), exportValue: f.exportValue || '' });
+
+  function draftOf(t) {
+    const { base, boxes: { boxes } } = t;
+    const order = t.design?.order.value || '';
+    const added = boxes.filter((b) => !base.has(b.uid)).map(({ id, ...b }) => b);
+    const deleted = changes(t).deletions.map(({ uid }) => ({ uid, mark: markOf(base.get(uid)) }));
+    const edits = [];
+    for (const b of boxes) {
+      const before = base.get(b.uid);
+      const keys = before ? [...KEYS[b.type], ...PLACE].filter((k) => !same(b[k], before[k])) : [];
+      if (keys.length) edits.push({ uid: b.uid, mark: markOf(before), patch: pick(b, keys) });
+    }
+    return order || added.length || deleted.length || edits.length ? { order, added, edits, deleted } : null;
+  }
+
+  function restoreDraft(t, { order, added, edits, deleted }) {
+    t.setMode('design');
+    const twinOf = ({ uid, mark }) => {
+      const twins = [...t.base.values()].filter((f) => same(markOf(f), mark));
+      return (twins.find((f) => f.uid === uid) || (twins.length === 1 ? twins[0] : null))?.uid;
+    };
+    const { fits, lost } = S.drafts.sift(t, added, (b) => `kolom baru "${b.name}"`);
+    const patches = new Map();
+    const gone = new Set();
+    for (const [list, what, use] of [[edits, 'perubahan', (uid, { patch }) => patches.set(uid, patch)], [deleted, 'penghapusan', (uid) => gone.add(uid)]]) {
+      for (const item of list) {
+        const uid = twinOf(item);
+        if (uid) use(uid, item);
+        else lost.push(`Halaman ${item.mark.page + 1}: ${what} kolom "${item.mark.name}"`);
+      }
+    }
+    if (order) {
+      t.design.order.value = order;
+      t.setDirty(true);
+    }
+    if (fits.length || patches.size || gone.size) t.boxes.restore([...t.boxes.boxes.filter((b) => !gone.has(b.uid)).map((b) => ({ ...b, ...patches.get(b.uid) })), ...fits]);
+    return lost;
+  }
+
   async function readFields(t) {
     const { doc } = t;
     const res = await t.job('inspectFormFields', t.source);
@@ -856,6 +902,8 @@
     },
     cleared: (t) => t.boxes.set([]),
     hidden: (t) => arm(t, null),
+    draft: draftOf,
+    restore: restoreDraft,
 
     undo: ({ boxes, mode }) => mode === 'design' && boxes.undo(),
     redo: ({ boxes, mode }) => mode === 'design' && boxes.redo(),

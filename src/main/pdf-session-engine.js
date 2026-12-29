@@ -10,18 +10,40 @@
 // dan nomor objeknya bisa berubah. Langkah seperti itu dicapai dengan memutar ulang catatan
 // tadi di dokumen yang baru dibuka, jadi catatan tidak boleh menyebut nomor objek atau
 // bergantung pada file lain yang bisa hilang (lihat keepFile).
+//
+// Dokumen di bawah batas DISK_LIMIT disalin utuh ke memori, jadi aman apa pun yang terjadi pada filenya. Yang lebih besar dibaca dari
+// disk seperlunya (lihat disk-source.js) dan bergantung pada filenya selama terbuka: checkSource() memastikan file itu masih
+// yang dibuka sebelum setiap panggilan, dan troubleAfter() membuang hasil yang dibaca dari file yang ternyata berubah atau terputus.
 // ============================================================================
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const core = require('./pdf-core');
-const { buildTextLayer, buildOverlayLayer, buildSearchPattern, searchLayer, stripAccents } = require('./pdf-text-layer');
+const { readMark, writeMark, programWarning } = require('./zone-mark');
+const { readTextLayer, readOverlayLayer, linesOf, markHeadings, rectsForRange, buildSearchPattern, findOnPage, foldAccents } = require('./pdf-text-layer');
+const { KINDS, createPageText, reverseArrangement } = require('./page-text');
+const { createDiskCheck, QUICK_MS, PATIENT_MS } = require('./disk-check');
+const { differs } = require('./disk-source');
 
 const MAX_DISPLAY_LISTS = 10;
 const MAX_PIXELS = 24e6;
 const MAX_MATCHES = 5000;
+// Dari disk, 250 MB terbuka dalam 20 ms dan memakai puluhan MB memori; disalin dulu perlu setengah detik dan dua kali ukurannya.
+const DISK_LIMIT = 200 * 1024 * 1024;
+const diskLimit = () => Number(process.env.PDFPRO_DISK_LIMIT ?? DISK_LIMIT);
+const TRUST_MS = 500; // selama ini jawaban "filenya masih yang dibuka" tidak ditanyakan lagi
 const sessions = new Map();
+/** id → sesi yang sedang dibuka lagi oleh takeOver(); panggilan untuknya menunggu. */
+const returning = new Map();
+/** Id sesi yang tidak jadi dibuka lagi karena filenya keburu diganti program lain. */
+const outdated = new Set();
+/** id → sesi yang belum bisa dibuka lagi oleh takeOver() karena filenya sedang tidak terjangkau; setiap panggilan mencobanya lagi. */
+const parked = new Map();
+async function sessionOf(id) {
+  if (parked.has(id) && !returning.has(id)) returning.set(id, bringBack(parked.get(id)));
+  return sessions.get(id) || (await returning.get(id)) || null;
+}
+const disk = createDiskCheck();
 let nextSession = 1;
 
 // Dimuat saat dibutuhkan supaya membuka dokumen tetap cepat.
@@ -37,16 +59,136 @@ const LOST = {
 };
 const BUSY = 'Perubahan sebelumnya masih diproses. Coba lagi sebentar.';
 
+/** Lepas gambar halaman siap pakai milik semua tab; false bila tidak ada yang bisa dilepas. */
+function releaseLists() {
+  let any = false;
+  for (const { lists } of sessions.values()) {
+    for (const { list } of lists.values()) core.destroyQuietly(list);
+    any ||= lists.size > 0;
+    lists.clear();
+  }
+  return any;
+}
+
+/**
+ * Semua tab berbagi satu ruang memori MuPDF, dan gambar halaman siap pakai bisa memakai puluhan MB per tab. Bila memorinya habis,
+ * semua gambar itu dilepas lalu `work` dicoba sekali lagi. Tanpa yang bisa dilepas, mengulang tidak ada gunanya.
+ */
+async function withRoom(work) {
+  try {
+    return await work();
+  } catch (err) {
+    if (!core.isOutOfMemory(err) || !releaseLists()) throw err;
+    return work();
+  }
+}
+
 function withSession(fn, fallbackMessage) {
   return async (payload = {}, onProgress) => {
-    const session = sessions.get(payload.sessionId);
-    if (!session) return { ...LOST };
+    const session = await sessionOf(payload.sessionId);
+    if (!session) return absent(payload.sessionId);
     try {
-      return await fn(session, payload, onProgress);
+      const refused = onDisk(session) && (await checkSource(session));
+      return refused || troubleAfter(session, await fn(session, payload, onProgress));
     } catch (err) {
-      return core.failure(err, fallbackMessage);
+      if (core.isOutOfMemory(err)) releaseLists(); // supaya percobaan berikutnya lebih mungkin berhasil
+      return troubleAfter(session, core.failure(err, fallbackMessage));
     }
   };
+}
+
+/** Jawaban untuk sesi yang tidak terbuka di proses ini. */
+function absent(id) {
+  const waiting = parked.get(id);
+  return waiting ? unreachable(waiting, waiting.away) : { ...LOST, ...(outdated.has(id) && { reason: 'changed' }) };
+}
+
+// ---------------------------------------------------------------------------
+// Dokumen besar yang dibaca dari disk
+// ---------------------------------------------------------------------------
+/** Sumbernya di disk, atau null bila seluruh isinya ada di memori. */
+const onDisk = (session) => core.sourceOf(session.doc);
+
+/** Catat bagian yang dilewati karena rusak. Selama filenya tidak terjangkau semua bagian gagal, dan sebabnya sudah tercatat. */
+const reportPart = (session, part, err) => onDisk(session)?.trouble || core.reportError(`pdf-session-engine, ${part}`, err);
+
+/** Cara membuka isi sebuah file, dari memori atau dari disk menurut ukurannya. Boleh dipanggil lebih dari sekali. */
+function openerFor(filePath, size = stampOf(filePath)?.size ?? 0) {
+  if (size >= diskLimit()) return (mupdf, password) => core.openPdfSource(mupdf, core.diskSource(filePath), password);
+  return openerOf(core.readPdfFile(filePath));
+}
+const openerOf = (bytes) => Object.assign((mupdf, password) => core.openPdfBytes(mupdf, bytes, password), { size: bytes.length });
+
+/**
+ * Filenya masih yang dibuka? Ditanyakan lewat disk-check, supaya drive yang mati tidak menahan tab lain. Panggilan yang datang
+ * bersamaan menunggu jawaban yang sama, jadi urutannya tetap.
+ * @returns jawaban untuk tampilan bila dokumennya sedang tidak bisa dipakai, atau null
+ */
+function checkSource(session) {
+  if (!session.checking && !onDisk(session).trouble && Date.now() - session.checkedAt < TRUST_MS) return null;
+  return (session.checking ||= askSource(session).finally(() => (session.checking = null)));
+}
+
+/** Seperti checkSource(), tanpa mempercayai jawaban yang baru saja didapat. */
+function checkSourceNow(session) {
+  session.checkedAt = 0;
+  return checkSource(session);
+}
+
+async function askSource(session) {
+  const source = onDisk(session);
+  // Drive yang tertidur perlu beberapa detik. Yang sudah pernah tidak menjawab tidak ditunggu selama itu lagi.
+  const now = await disk.check(source.filePath, session.silent ? QUICK_MS : PATIENT_MS);
+  session.silent = Boolean(now.away);
+  if (!sessions.has(session.id)) return { ...LOST };
+  if (onDisk(session) !== source) return null; // disimpan atau dibuka ulang selagi ditanyakan
+  if (!now.ok) return unreachable(session, now.away);
+  if (differs(now, source.stat)) return replaced(session);
+  if (source.trouble && !session.busy) {
+    // Sempat terputus. Yang gagal dibaca waktu itu sudah dianggap kosong oleh MuPDF, jadi dokumennya dibuka lagi dari awal.
+    try {
+      await reopen(session, session.position, { keepText: false });
+    } catch (err) {
+      return core.failure(err, 'Dokumen ini gagal dibuka ulang.');
+    }
+  }
+  session.checkedAt = Date.now();
+  return null;
+}
+
+/** Hasil sebuah panggilan hanya berlaku bila semua yang dibacanya memang ada dan berasal dari file yang dibuka. */
+function troubleAfter(session, result) {
+  const source = sessions.has(session.id) && onDisk(session);
+  if (!source || (source.fd === null && !source.trouble)) return result; // tidak ada yang dibaca sejak terakhir dicocokkan
+  const trouble = source.check();
+  if (!trouble) return result;
+  return trouble === 'changed' ? replaced(session) : unreachable(session, true);
+}
+
+function unreachable(session, away) {
+  const name = `"${path.basename(session.filePath)}"`;
+  const kept = state(session).dirty ? ' Perubahan Anda tetap ada di tab ini.' : '';
+  const reason = session.stat.size >= diskLimit() ? 'Dokumen sebesar ini dibaca langsung dari filenya, jadi kembalikan' : 'Kembalikan';
+  const error = away
+    ? `${name} sedang tidak bisa dibaca. Mungkin drive atau jaringannya terputus, atau file itu dikunci program lain. Periksa keduanya, lalu coba lagi.${kept}`
+    : `${name} tidak ada lagi di tempatnya. ${reason} file itu ke tempat dan nama semula, lalu coba lagi.${kept}`;
+  return { ok: false, code: 'SOURCE_AWAY', error };
+}
+
+/**
+ * Program lain mengganti isi filenya, jadi sisa dokumen yang dibuka tidak ada lagi di mana pun. Sesinya ditutup seperti saat
+ * mesinnya berhenti: tampilan membuka file yang baru dan menerapkan perubahan yang belum disimpan dari catatan pemulihan.
+ */
+function replaced(session) {
+  if (session.busy) return { ok: false, code: 'SOURCE_AWAY', error: BUSY }; // yang sedang mengerjakannya akan menemukan hal yang sama
+  const name = `"${path.basename(session.filePath)}"`;
+  const { dirty } = state(session);
+  if (dirty && !writeRecovery(session) && recoveryDir()) {
+    // Tanpa catatan itu, menutup sesinya berarti membuang pekerjaan pengguna.
+    return { ok: false, code: 'SOURCE_AWAY', error: `${name} diubah program lain selagi terbuka, jadi perlu dibuka ulang, tetapi perubahan Anda belum bisa dicatat, mungkin karena drive C penuh. Kosongkan sebagian ruangnya, lalu coba lagi. Perubahan Anda tetap ada di tab ini.` };
+  }
+  sessionClose({ sessionId: session.id, keepRecovery: dirty });
+  return { ...LOST, reason: 'changed', error: `${name} diubah program lain selagi terbuka, jadi perlu dibuka ulang.` };
 }
 
 // ---------------------------------------------------------------------------
@@ -141,6 +283,9 @@ function readLayers(doc) {
   }
   return layers;
 }
+
+/** Dilihat dari kamusnya: readLayers() membuat MuPDF mengunci daftar layernya, dan layer yang disisipkan sesudah itu selalu tampil. */
+const hasLayers = (doc) => !core.getCatalog(doc).get('OCProperties').isNull();
 
 function readAttachments(doc) {
   const out = [];
@@ -269,10 +414,10 @@ function state(session) {
 // ---------------------------------------------------------------------------
 // Buka & tutup
 // ---------------------------------------------------------------------------
-/** Dokumen siap pakai dari isi sebuah file, dengan riwayat perubahan yang masih kosong. */
-async function loadDocument(bytes, password) {
+/** Dokumen siap pakai dari isi sebuah file (lihat openerFor), dengan riwayat perubahan yang masih kosong. */
+async function loadDocument(open, password) {
   const mupdf = await core.getMuPDF();
-  const doc = core.openPdfBytes(mupdf, bytes, password);
+  const doc = open(mupdf, password);
   try {
     if (!doc.countPages()) throw new core.PdfOpenError('INVALID', 'Dokumen ini tidak memiliki halaman yang bisa ditampilkan.');
     // MuPDF memperbaiki daftar isi yang janggal saat pertama dibaca; lakukan sebelum jurnal aktif
@@ -284,15 +429,16 @@ async function loadDocument(bytes, password) {
       formsEngine().settleAppearances(mupdf, doc);
       core.readOutline(doc);
     } else {
-      const copy = core.openPdfBytes(mupdf, bytes, password);
+      const copy = open(mupdf, password);
       try {
         outline = outlineOf(copy);
+        core.confirmRead(copy);
       } finally {
         core.destroyQuietly(copy);
       }
     }
     doc.enableJournal();
-    return {
+    const loaded = {
       mupdf,
       doc,
       pages: readPageSizes(doc),
@@ -303,20 +449,25 @@ async function loadDocument(bytes, password) {
       repaired: typeof doc.wasRepaired === 'function' ? Boolean(doc.wasRepaired()) : false,
       outline,
       lists: new Map(),
-      text: new Map(),
-      overlay: new Map(),
+      text: createPageText(),
     };
+    core.confirmRead(doc);
+    return loaded;
   } catch (err) {
     core.destroyQuietly(doc);
     throw err;
   }
 }
 
-/** Ganti dokumen sesi dengan hasil loadDocument(). */
-function adopt(session, next, stat = session.stat) {
+/** Ganti dokumen sesi dengan hasil loadDocument(). `keepText`: isi halamannya sama, hanya dokumennya yang dibuka ulang. */
+function adopt(session, next, { stat = session.stat, keepText = false } = {}) {
+  const { text } = session;
+  // Layer yang baru disisipkan bisa tampil sampai dokumennya dibuka ulang, lalu tersembunyi menurut pilihan di filenya.
+  const same = keepText && ![session, next].some(({ doc }) => hasLayers(doc));
   closeCaches(session);
   core.destroyQuietly(session.doc);
-  Object.assign(session, next, { stat, revision: session.revision + 1 });
+  Object.assign(session, next, { stat, revision: session.revision + 1, ...(same ? { text } : {}) });
+  if (same) text.forget('overlay');
   restoreLayers(session);
 }
 
@@ -335,8 +486,7 @@ function restoreLayers({ doc, layers }) {
 function closeCaches(session) {
   for (const entry of session.lists?.values() || []) core.destroyQuietly(entry.list);
   session.lists = new Map();
-  session.text = new Map();
-  session.overlay = new Map();
+  session.text = createPageText();
 }
 
 /** Ukuran dan waktu ubah file di disk; null bila file tidak ada atau tidak bisa diperiksa. */
@@ -351,22 +501,25 @@ function stampOf(filePath) {
 
 function diskChanged({ filePath, stat }) {
   const now = stampOf(filePath);
-  return !now || now.size !== stat.size || Math.abs(now.mtimeMs - stat.mtimeMs) > 1;
+  return !now || differs(now, stat);
 }
 
 async function sessionOpen({ filePath, password = '', recoverId = null } = {}) {
   const session = { id: `s${process.pid}-${nextSession++}`, filePath: filePath ? path.resolve(filePath) : '', password: String(password || ''), searchToken: 0, revision: 0 };
   try {
     const stamp = stampOf(session.filePath); // diambil sebelum dibaca: file yang berubah selagi dibaca akan dikenali sebagai berubah
-    const bytes = core.readPdfFile(session.filePath);
-    adopt(session, await loadDocument(bytes, session.password), { size: bytes.length, mtimeMs: stamp?.mtimeMs ?? 0 });
+    const open = openerFor(session.filePath, stamp?.size);
+    session.zoneMark = readMark(session.filePath); // dibaca sekarang: menyimpan di atas file ini menghapus tandanya
+    const loaded = await withRoom(() => loadDocument(open, session.password));
+    adopt(session, loaded, { stat: { ...(onDisk(loaded)?.stat || { size: open.size, mtimeMs: stamp?.mtimeMs ?? 0 }) } });
     const lost = core.lostPages(session.doc);
     let warnings = session.repaired
       ? [`Struktur file ini rusak dan sudah diperbaiki di memori.${lost ? ` ${lost} halaman tercatat di dokumen ini tetapi tidak ada di dalam filenya.` : ''} Simpan ulang untuk memperbaiki filenya.`]
       : [];
     if (recoverId) warnings = warnings.concat(await replayRecovery(session, recoverId));
-    sessions.set(session.id, session);
     const info = describe(session);
+    core.confirmRead(session.doc);
+    sessions.set(session.id, session);
     if (warnings.length) info.warnings = warnings;
     return info;
   } catch (err) {
@@ -384,7 +537,7 @@ async function probePdf({ filePath, password = '', thumbEdge = 0 } = {}) {
   const probe = { lists: new Map() };
   try {
     probe.mupdf = await core.getMuPDF();
-    probe.doc = core.openAuthenticatedPdf(probe.mupdf, filePath, password);
+    probe.doc = await withRoom(() => core.openAuthenticatedPdf(probe.mupdf, filePath, password, { fromDisk: true }));
     const { doc } = probe;
     const result = {
       ok: true,
@@ -405,6 +558,7 @@ async function probePdf({ filePath, password = '', thumbEdge = 0 } = {}) {
         // halaman pertama rusak: daftar file tetap bisa dipakai tanpa gambar mini
       }
     }
+    core.confirmRead(doc);
     return result;
   } catch (err) {
     return core.failure(err, 'File PDF ini tidak bisa dibaca.');
@@ -415,9 +569,10 @@ async function probePdf({ filePath, password = '', thumbEdge = 0 } = {}) {
 }
 
 async function sessionClose({ sessionId, keepRecovery = false } = {}) {
-  const session = sessions.get(sessionId);
+  const session = (await sessionOf(sessionId)) || parked.get(sessionId);
   if (!session) return { ok: true };
   sessions.delete(sessionId);
+  parked.delete(sessionId);
   closeCaches(session);
   core.destroyQuietly(session.doc);
   if (!keepRecovery) removeRecovery(session);
@@ -426,12 +581,13 @@ async function sessionClose({ sessionId, keepRecovery = false } = {}) {
 }
 
 const sessionInfo = withSession(async (session, { checkDisk = false }) => {
-  const info = describe(session);
-  if (checkDisk) {
-    if (stampOf(session.filePath)) info.changedOnDisk = diskChanged(session);
-    else info.missingOnDisk = true;
-  }
-  return info;
+  if (!checkDisk) return describe(session);
+  if (onDisk(session)) return (await checkSourceNow(session)) || { ...describe(session), changedOnDisk: false };
+  const { stat } = session;
+  const now = await disk.check(session.filePath, QUICK_MS);
+  if (!sessions.has(session.id)) return { ...LOST }; // tabnya ditutup selagi diperiksa
+  if (!now.ok) return { ...describe(session), missingOnDisk: !now.away };
+  return { ...describe(session), changedOnDisk: session.stat === stat && differs(now, stat) }; // disimpan selagi diperiksa: yang berubah oleh kita sendiri
 }, 'Gagal membaca informasi dokumen.');
 
 // ---------------------------------------------------------------------------
@@ -497,23 +653,33 @@ const sessionRender = withSession(async (session, { pageIndex, scale = 1, rotati
   let s = core.clamp(core.finiteOr(scale, 1), 0.02, 64);
   const pixels = clip ? clip.w * clip.h : page.width * page.height * s * s;
   if (pixels > MAX_PIXELS) s *= Math.sqrt(MAX_PIXELS / pixels);
-  const out = renderRgba(session, { pageIndex, scale: s, rotation, clip: s === scale || !clip ? clip : null, layers: annotations === false ? 'content' : fields === false ? 'nofields' : 'all' });
+  const request = { pageIndex, scale: s, rotation, clip: s === scale || !clip ? clip : null, layers: annotations === false ? 'content' : fields === false ? 'nofields' : 'all' };
+  const out = await withRoom(() => renderRgba(session, request));
   return { ok: true, pageIndex, scale: s, rotation, revision: session.revision, ...out };
 }, 'Halaman gagal ditampilkan.');
 
-const sessionThumbnails = withSession(async (session, { pageIndexes = [], maxEdge = 160 }) => {
+const sessionThumbnails = withSession(async (session, { pageIndexes = [], maxEdge = 160 }, onProgress) => {
   const items = [];
+  let full = null;
   for (const pageIndex of pageIndexes.slice(0, 40)) {
     const page = session.pages[pageIndex];
     if (!page) continue;
+    onProgress?.({ working: pageIndex });
     try {
-      const { width, height, data } = renderRgba(session, { pageIndex, scale: maxEdge / Math.max(page.width, page.height) });
+      const { width, height, data } = await withRoom(() => renderRgba(session, { pageIndex, scale: maxEdge / Math.max(page.width, page.height) }));
       items.push({ pageIndex, width, height, data });
-    } catch {
+    } catch (err) {
+      reportPart(session, 'gambar mini', err);
+      if (core.isOutOfMemory(err)) full = err;
       items.push({ pageIndex, error: true });
     }
     await new Promise(setImmediate);
+    // Ditutup selagi digambar: halaman sisanya tidak rusak. Tanpa SESSION_LOST, supaya peminta yang sudah pergi tidak membukanya lagi.
+    if (!sessions.has(session.id)) return { ok: false, cancelled: true, error: 'Dokumen sudah ditutup.' };
   }
+  // Satu halaman yang tidak muat di memori tidak boleh menahan gambar halaman lain. Bila tidak satu pun jadi, memorinya memang
+  // penuh dan halaman-halamannya tidak rusak; gambarnya diminta lagi nanti.
+  if (full && items.every((item) => item.error)) throw full;
   return { ok: true, revision: session.revision, items };
 }, 'Gambar mini halaman gagal dibuat.');
 
@@ -535,30 +701,25 @@ const sessionCopyRegion = withSession(async (session, { pageIndex, xNorm, yNorm,
 // ---------------------------------------------------------------------------
 // Teks, tautan, objek halaman
 // ---------------------------------------------------------------------------
-function textLayer(session, pageIndex) {
-  let layer = session.text.get(pageIndex);
-  if (!layer) {
-    const page = session.doc.loadPage(pageIndex);
-    try {
-      layer = buildTextLayer(page);
-    } finally {
-      core.destroyQuietly(page);
-    }
-    session.text.set(pageIndex, layer);
+/**
+ * Membaca teks halaman yang belum tersimpan di session.text; jenisnya lihat KINDS di page-text.js. Dokumennya diambil dari sesi
+ * setiap kali: menyimpan atau mengurungkan selagi pencarian berjalan menggantinya dengan yang baru.
+ */
+const pageReader = (session) => (kind, pageIndex) => {
+  const { mupdf, doc } = session;
+  if (kind === 'overlay') return readOverlayLayer(mupdf, doc, pageIndex);
+  const page = doc.loadPage(pageIndex);
+  try {
+    return readTextLayer(page);
+  } finally {
+    core.destroyQuietly(page);
   }
-  return layer;
-}
-
-/** Teks isian formulir, kotak teks, dan stempel: terlihat di halaman, jadi ikut dicari. */
-function overlayLayer(session, pageIndex) {
-  let layer = session.overlay.get(pageIndex);
-  if (!layer) session.overlay.set(pageIndex, (layer = buildOverlayLayer(session.mupdf, session.doc, pageIndex)));
-  return layer;
-}
+};
 
 const sessionTextLayer = withSession(async (session, { pageIndex }) => {
   if (!session.pages[pageIndex]) throw new Error('Halaman tidak ada di dokumen ini.');
-  const { lines } = textLayer(session, pageIndex);
+  const lines = linesOf(session.text.layerOf('content', pageIndex, pageReader(session)));
+  markHeadings(session.doc, pageIndex, lines);
   return { ok: true, pageIndex, revision: session.revision, lines };
 }, 'Teks halaman gagal dibaca.');
 
@@ -601,7 +762,7 @@ const sessionPageObjects = withSession(async (session, { pageIndex }) => {
     try {
       return read();
     } catch (err) {
-      console.error(`Halaman ${pageIndex + 1}: ${err?.message}`);
+      reportPart(session, 'isi halaman', err);
       return [];
     }
   };
@@ -636,7 +797,7 @@ const sessionComments = withSession(async (session) => {
       found = hasMarkup(session.doc, i);
       if (found) items.push(...annotModel().listAnnotations(session.mupdf, session.doc, i));
     } catch (err) {
-      console.error(`Komentar halaman ${i + 1}: ${err?.message}`);
+      reportPart(session, 'komentar', err);
     }
     if (found || i % 50 === 49) {
       await new Promise(setImmediate);
@@ -646,26 +807,33 @@ const sessionComments = withSession(async (session) => {
   return { ok: true, revision: session.revision, items };
 }, 'Komentar gagal dibaca.');
 
+/** Pencarian baru menghentikan yang lama, tetapi hanya dari kolom cari yang sama: `seat` membedakan dua tampilan atas satu dokumen. */
 const sessionSearch = withSession(async (session, payload, onProgress) => {
-  const { query, caseSensitive = false, wholeWord = false, regex = false, ignoreAccents = true, pageRange = '' } = payload;
+  const { query, caseSensitive = false, wholeWord = false, regex = false, ignoreAccents = true, pageRange = '', seat = 'utama' } = payload;
   const q = String(query ?? '');
   if (!q.trim()) return { ok: true, matches: [], totalMatches: 0 };
   const token = ++session.searchToken;
-  const pattern = buildSearchPattern(ignoreAccents && !regex ? [...q].map(stripAccents).join('') : q, { caseSensitive, wholeWord, regex });
+  const latest = (session.searches ||= new Map()).set(seat, token);
+  const pattern = buildSearchPattern(ignoreAccents && !regex ? foldAccents(q) : q, { caseSensitive, wholeWord, regex });
   const pages = core.parsePageRange(pageRange, session.pages.length);
+  const read = pageReader(session);
   const matches = [];
   let textPages = 0;
   for (let k = 0; k < pages.length; k++) {
-    const layers = [textLayer(session, pages[k]), overlayLayer(session, pages[k])];
-    if (layers.some((layer) => layer.text)) textPages++;
-    for (const layer of layers) {
-      for (const m of searchLayer(layer, pattern, { ignoreAccents, limit: MAX_MATCHES + 1 - matches.length })) matches.push({ pageIndex: pages[k], ...m });
-    }
+    const pageIndex = pages[k];
+    const texts = KINDS.map((kind) => session.text.textOf(kind, pageIndex, read));
+    if (texts.some(({ text }) => text)) textPages++;
+    texts.forEach(({ text, plain }, i) => {
+      const found = findOnPage(text, pattern, { ignoreAccents, plain, limit: MAX_MATCHES + 1 - matches.length });
+      if (!found.length) return;
+      const layer = session.text.layerOf(KINDS[i], pageIndex, read, token);
+      for (const m of found) matches.push({ pageIndex, rects: rectsForRange(layer, m.start, m.end), before: m.before, text: m.text, after: m.after });
+    });
     if (matches.length > MAX_MATCHES) break;
     if (k % 8 === 7) {
       onProgress?.({ current: k + 1, total: pages.length });
       await new Promise(setImmediate);
-      if (session.searchToken !== token) return { ok: false, superseded: true, error: 'Pencarian diganti yang baru.' };
+      if (latest.get(seat) !== token) return { ok: false, superseded: true, error: 'Pencarian diganti yang baru.' };
       if (!sessions.has(session.id)) return { ...LOST };
     }
   }
@@ -696,7 +864,7 @@ function keepFile(session, filePath, password = '') {
       const target = path.join(filesDir(session), copy);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       if (password) {
-        const source = core.openAuthenticatedPdf(session.mupdf, filePath, password);
+        const source = core.openAuthenticatedPdf(session.mupdf, filePath, password, { fromDisk: true });
         try {
           fs.writeFileSync(target, core.serializePdf(source, { garbage: 0, encryption: 'none', allowIncremental: false }).bytes);
         } finally {
@@ -816,27 +984,38 @@ const OPERATIONS = {
     const list = (payload.pages || []).filter(exists);
     const all = Array.from({ length: total }, (_, i) => i);
     const { inPlace } = pagesEngine();
+    // Teks halaman yang sudah dibaca mengikuti perubahannya: from[i] = nomor lama halaman ke-i, -1 bila isinya baru.
+    const fresh = new Set();
+    let from = [...all];
+    const makeRoom = (at) => from.splice(at, 0, ...Array(doc.countPages() - total).fill(-1));
     let outcome = {};
     switch (payload.op) {
-      case 'rotate':
+      case 'rotate': {
         if (!list.length) throw new Error('Pilih halaman yang akan diputar.');
+        const turned = new Set();
         for (const i of list) {
           const obj = doc.findPage(i);
           const now = obj.getInheritable('Rotate');
           const deg = now && now.isNumber() ? now.asNumber() : 0;
           obj.put('Rotate', ((deg + core.finiteOr(payload.delta, 90)) % 360 + 360) % 360);
+          turned.add(obj.asIndirect());
         }
+        // Satu objek halaman bisa dipakai di dua tempat, dan ikut berputar di keduanya.
+        for (const i of all) if (turned.has(doc.findPage(i).asIndirect())) fresh.add(i);
         break;
+      }
       case 'delete': {
         const drop = new Set(list);
         if (!drop.size) throw new Error('Pilih halaman yang akan dihapus.');
         if (drop.size >= total) throw new Error('Dokumen harus menyisakan minimal satu halaman.');
-        outcome = inPlace.arrange(doc, all.filter((i) => !drop.has(i)));
+        from = all.filter((i) => !drop.has(i));
+        outcome = inPlace.arrange(doc, from);
         break;
       }
       case 'reorder': {
         const order = payload.order || [];
         if (order.length !== total || new Set(order).size !== total || !order.every(exists)) throw new Error('Urutan halaman tidak lengkap.');
+        from = [...order];
         outcome = inPlace.arrange(doc, order);
         break;
       }
@@ -845,6 +1024,8 @@ const OPERATIONS = {
         const sequence = payload.sequence || [];
         if (!sequence.length || !sequence.every(exists)) throw new Error('Susunan halaman tidak dikenali.');
         if (sequence.length > total + 5000) throw new Error('Terlalu banyak halaman yang digandakan sekaligus.');
+        const seen = new Set();
+        from = sequence.map((i) => (seen.has(i) || !seen.add(i) ? -1 : i)); // salinan dibaca sendiri: tanda tangan di salinannya menjadi gambar
         outcome = inPlace.arrange(doc, sequence);
         break;
       }
@@ -867,14 +1048,17 @@ const OPERATIONS = {
           page.put('Rotate', 0);
           doc.insertPage(at, page);
         }
+        makeRoom(at);
         break;
       }
       case 'insertFile': {
         const at = core.clamp(core.finiteOr(payload.at, total), 0, total);
-        const src = core.openAuthenticatedPdf(mupdf, sourceOf(session, payload), payload.password);
+        const src = core.openAuthenticatedPdf(mupdf, sourceOf(session, payload), payload.password, { fromDisk: true });
         try {
           const wanted = core.parsePageRange(payload.pageRange, src.countPages());
           outcome = inPlace.insert(doc, src, at, { pages: wanted, bookmarkTitle: payload.bookmarkTitle || null, fileName: path.basename(payload.filePath) });
+          core.confirmRead(src);
+          makeRoom(at);
         } finally {
           core.destroyQuietly(src);
         }
@@ -882,7 +1066,7 @@ const OPERATIONS = {
       }
       case 'replaceFile': {
         if (!list.length) throw new Error('Pilih halaman yang akan diganti.');
-        const src = core.openAuthenticatedPdf(mupdf, sourceOf(session, payload), payload.password);
+        const src = core.openAuthenticatedPdf(mupdf, sourceOf(session, payload), payload.password, { fromDisk: true });
         try {
           const start = Math.trunc(core.finiteOr(payload.sourceStart, 0));
           const available = src.countPages();
@@ -890,6 +1074,8 @@ const OPERATIONS = {
             throw new Error(`"${path.basename(payload.filePath)}" hanya punya ${available} halaman, jadi tidak cukup untuk mengganti ${list.length} halaman mulai dari halaman ${start + 1}.`);
           }
           outcome = inPlace.replace(doc, src, list, start);
+          core.confirmRead(src);
+          list.forEach((i) => fresh.add(i));
         } finally {
           core.destroyQuietly(src);
         }
@@ -898,7 +1084,9 @@ const OPERATIONS = {
       default:
         throw new Error('Perintah halaman tidak dikenal.');
     }
-    return { affectedPages: ALL_PAGES, structure: true, ...outcome };
+    // Di dokumen berlayer semua teks dibaca lagi: layer yang tampil di halaman lain bisa berubah karena ada yang disisipkan atau
+    // dihapus, dan karena dokumennya sempat diserialkan.
+    return { affectedPages: ALL_PAGES, structure: true, places: from, from: hasLayers(doc) ? null : from.map((i) => (fresh.has(i) ? -1 : i)), ...outcome };
   },
 };
 
@@ -912,6 +1100,7 @@ async function perform(session, type, payload, label) {
     try {
       result = await OPERATIONS[type](session, payload);
       if (result.structure || result.outline) core.readOutline(doc);
+      core.confirmRead(doc); // yang diubah berdasarkan isi yang tidak terbaca tidak boleh tercatat
       doc.endOperation();
     } catch (err) {
       doc.abandonOperation();
@@ -927,13 +1116,16 @@ async function perform(session, type, payload, label) {
       label,
       affectedPages: result.affectedPages,
       structure: Boolean(result.structure),
+      from: result.from || null,
+      places: result.places || null,
+      pagesBefore: session.pages.length,
       outline: Boolean(result.outline),
       attachments: Boolean(result.attachments),
       removedPages: Boolean(result.gone?.length),
     });
     session.position++;
     session.marks[session.position] = doc.getJournal().position;
-    invalidate(session, result.affectedPages, result.structure);
+    invalidate(session, result.affectedPages, result.structure, result.from);
     scheduleRecovery(session);
     return result;
   } finally {
@@ -941,7 +1133,8 @@ async function perform(session, type, payload, label) {
   }
 }
 
-function invalidate(session, affectedPages, structure) {
+/** @param from  letak lama setiap halaman bila susunannya berubah, lihat arrange() di page-text.js; tanpa itu semua teks dibaca lagi */
+function invalidate(session, affectedPages, structure, from = null) {
   session.revision++;
   const hit = (pageIndex) => affectedPages === ALL_PAGES || affectedPages.includes(pageIndex);
   for (const [key, entry] of [...session.lists]) {
@@ -949,19 +1142,24 @@ function invalidate(session, affectedPages, structure) {
     core.destroyQuietly(entry.list);
     session.lists.delete(key);
   }
-  for (const pageIndex of [...session.overlay.keys()]) if (hit(pageIndex)) session.overlay.delete(pageIndex);
+  session.text.forget('overlay', affectedPages === ALL_PAGES ? null : affectedPages);
   if (structure) {
-    session.text.clear();
+    session.text.arrange(from || []);
     session.pages = readPageSizes(session.doc);
   }
 }
 
-/** Jawaban baku setelah perubahan: halaman yang harus digambar ulang dan, bila perlu, struktur baru. */
+/** Letak lama halaman sesudah langkah `op` diurungkan atau diulangi. */
+const arrangementOf = (op, undo) => op.from && (undo ? reverseArrangement(op.from, op.pagesBefore) : op.from);
+/** Yang sama untuk tempat membacanya. Halaman yang diputar atau diganti isinya tetap di tempatnya, jadi `from` tidak bisa dipakai. */
+const placesOf = (op, undo) => op.places && (undo ? reverseArrangement(op.places, op.pagesBefore) : op.places);
+
+/** Jawaban baku setelah perubahan: halaman yang harus digambar ulang dan, bila perlu, struktur baru. places[i] = nomor lama halaman ke-i, -1 bila baru. */
 function changed(session, result) {
   const out = { ok: true, affectedPages: result.affectedPages, ...state(session) };
   if (result.ids) out.ids = result.ids;
   if (result.structure || result.outline) out.outline = outlineFor(session);
-  if (result.structure) Object.assign(out, { structure: true, pages: session.pages, pageCount: session.pages.length, ...readForm(session.doc) });
+  if (result.structure) Object.assign(out, { structure: true, places: result.places || null, pages: session.pages, pageCount: session.pages.length, ...readForm(session.doc) });
   if (result.attachments) out.attachments = readAttachments(session.doc);
   if (result.warnings?.length) out.warnings = result.warnings;
   return out;
@@ -1053,11 +1251,18 @@ const sessionExtract = withSession(async (session, { pages = [], separate = fals
   const total = session.pages.length;
   const list = pages.filter((i) => Number.isInteger(i) && i >= 0 && i < total);
   if (!list.length) throw new Error('Pilih halaman yang akan diekstrak.');
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-ekstrak-'));
+  const workDir = core.makeWorkDir('ekstrak');
   try {
-    const copy = path.join(workDir, path.basename(session.filePath)); // nama file hasil mengikuti nama dokumennya
-    fs.writeFileSync(copy, currentBytes(session));
-    const source = { filePath: copy, password: session.password };
+    let filePath = onDisk(session)?.filePath;
+    if (filePath && isIntact(session)) {
+      // Dokumen besar yang belum diubah dibaca langsung dari filenya sendiri, asalkan itu masih yang tampil di layar.
+      const refused = await checkSourceNow(session);
+      if (refused) return refused;
+    } else {
+      filePath = path.join(workDir, path.basename(session.filePath)); // nama file hasil mengikuti nama dokumennya
+      writeCurrent(session, filePath);
+    }
+    const source = { filePath, password: session.password };
     if (separate) {
       const res = await pagesEngine().splitPdf(
         { ...source, mode: 'extract', rangeText: list.map((i) => i + 1).join(','), separateFiles: true, outputDir: outputDir || path.dirname(session.filePath) },
@@ -1071,7 +1276,7 @@ const sessionExtract = withSession(async (session, { pages = [], separate = fals
     const res = await pagesEngine().organizePages({ ...source, operations: list.map((sourceIndex) => ({ sourceIndex })), outputPath: target }, onProgress);
     return res.ok ? { ...res, fileCount: 1 } : res;
   } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
+    core.removeWorkDir(workDir);
   }
 }, 'Halaman gagal diekstrak.');
 
@@ -1100,6 +1305,7 @@ const sessionExportComments = withSession(async (session, { outputPath }) => {
   const fileName = path.basename(session.filePath);
   const { buildCommentSummary, buildCommentData } = reviewEngine();
   const bytes = SUMMARIES.has(format) ? await buildCommentSummary(mupdf, doc, { format, fileName }) : buildCommentData(mupdf, doc, { format: format === 'fdf' ? 'fdf' : 'xfdf', fileName });
+  core.confirmRead(doc);
   core.writeFileAtomically(outputPath, bytes);
   return { ok: true, outputPath, outputFileName: path.basename(outputPath), outputSize: bytes.length };
 }, 'Komentar gagal diekspor.');
@@ -1122,7 +1328,12 @@ const sessionEditAttachments = withSession(async (session, { add = [], remove = 
 /** True bila dokumennya masih sama dengan file yang dibuka. File rusak yang sudah diperbaiki di memori tidak termasuk. */
 const isIntact = (session) => session.position === session.savedPosition && !session.repaired;
 
-/** Serialisasi mematikan jurnal MuPDF: hanya posisi sekarang yang masih punya tanda, langkah lain dicapai lewat rebuildTo(). */
+/**
+ * Serialisasi mematikan jurnal MuPDF: hanya posisi sekarang yang masih punya tanda, langkah lain dicapai lewat rebuildTo().
+ * Dokumen yang tetap terbuka ditulis dengan LIVE: garbage=2 merapatkan nomor objeknya, dan bila itu terjadi dua kali (ekstrak lalu
+ * simpan) gambar di halaman sisipan bisa tertulis tanpa datanya. garbage=1 membuang objek yang sama.
+ */
+const LIVE = { garbage: 1 };
 function serialized(session, write) {
   try {
     return write(session.doc);
@@ -1154,10 +1365,27 @@ function originalBytes(session) {
   });
 }
 
-/** Isi dokumen saat ini sebagai file lengkap. */
-function currentBytes(session) {
+/** Seperti openerFor(), untuk isi file persis seperti saat dibuka. */
+function originalOf(session) {
+  const source = onDisk(session);
+  if (!source) return openerOf(originalBytes(session));
+  return (mupdf, password) => core.openPdfSource(mupdf, core.diskSource(source.filePath, source.stat), password);
+}
+
+/** Perkiraan ukuran hasil simpannya, bila besar: filenya sendiri ditambah file yang disisipkan. */
+function expectedSize(session) {
+  let size = session.stat.size;
+  for (const copy of session.copies?.values() || []) size += stampOf(path.join(filesDir(session), copy))?.size || 0;
+  return size >= diskLimit() ? size : 0;
+}
+
+/** Tulis dokumen saat ini sebagai file lengkap ke `filePath`, milik kita sendiri. */
+function writeCurrent(session, filePath) {
   if (session.busy) throw new Error(BUSY);
-  return isIntact(session) ? originalBytes(session) : serialized(session, (doc) => core.serializePdf(doc)).bytes;
+  const intact = isIntact(session);
+  if (intact && onDisk(session)) core.copySource(onDisk(session), filePath);
+  else if (intact) fs.writeFileSync(filePath, originalBytes(session));
+  else serialized(session, (doc) => core.serializePdf(doc, { ...LIVE, expectedSize: expectedSize(session), take: (data) => fs.writeFileSync(filePath, data) }));
 }
 
 /**
@@ -1165,9 +1393,9 @@ function currentBytes(session) {
  * sudah diubah atau dihapus. Filenya dibuang bersama sesinya.
  */
 const sessionKeepVersion = withSession(async (session) => {
-  session.versionDir ||= fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-versi-'));
+  session.versionDir ||= core.makeWorkDir('versi');
   const filePath = path.join(session.versionDir, path.basename(session.filePath));
-  fs.writeFileSync(filePath, currentBytes(session));
+  writeCurrent(session, filePath);
   return { ok: true, filePath };
 }, 'Versi sebelumnya gagal dipertahankan.');
 
@@ -1186,23 +1414,33 @@ function moveJournal(doc, target) {
   return false;
 }
 
+async function rebuildTo(session, count) {
+  try {
+    await reopen(session, count);
+  } catch (err) {
+    throw new Error(`Langkah ini tidak bisa dikembalikan; dokumennya tetap seperti sekarang. ${core.failure(err, 'Perubahan sebelumnya gagal diulangi.').error}`);
+  }
+}
+
 /**
  * Buka lagi file asalnya lalu putar ulang `count` perubahan pertama; langkah redo tetap tersedia. Dokumen yang sedang tampil
  * baru diganti sesudah semuanya berhasil, supaya pemutaran yang gagal tidak menghapus pekerjaan yang belum disimpan.
  */
-async function rebuildTo(session, count) {
+async function reopen(session, count, { keepText = true, original = originalOf } = {}) {
   const { id, filePath, password, recoveryName, tempDir } = session;
   const next = { id, filePath, password, recoveryName, tempDir, revision: 0, replaying: true };
   try {
-    Object.assign(next, await loadDocument(originalBytes(session), password));
+    Object.assign(next, await withRoom(() => loadDocument(original(session), password)));
     for (const op of session.ops.slice(0, count)) await perform(next, op.type, op.payload, op.label);
   } catch (err) {
     closeCaches(next);
     core.destroyQuietly(next.doc);
-    throw new Error(`Langkah ini tidak bisa dikembalikan; dokumennya tetap seperti sekarang. ${err.message}`);
+    throw err;
   }
-  const { mupdf, doc, pages, ops, position, marks, repaired, outline, lists, text, overlay } = next;
-  adopt(session, { mupdf, doc, pages, ops: [...ops, ...session.ops.slice(count)], position, marks, repaired, outline, lists, text, overlay });
+  const { mupdf, doc, pages, ops, position, marks, repaired, outline, lists } = next;
+  // Isi halamannya sama seperti sebelum dibuka ulang, kecuali halaman sisipan yang dibaca lagi dari file yang tidak sempat disalin.
+  const same = keepText && !ops.some(({ payload }) => payload.filePath && !payload.copy);
+  adopt(session, { mupdf, doc, pages, ops: [...ops, ...session.ops.slice(count)], position, marks, repaired, outline, lists, text: next.text }, { keepText: same });
 }
 
 function step(direction) {
@@ -1213,12 +1451,13 @@ function step(direction) {
     const next = session.position + (undo ? -1 : 1);
     if (moveJournal(session.doc, session.marks[next])) {
       session.position = next;
-      invalidate(session, op.affectedPages, op.structure);
+      invalidate(session, op.affectedPages, op.structure, arrangementOf(op, undo));
     } else {
       await rebuildTo(session, next);
+      if (op.structure) session.text.arrange(arrangementOf(op, undo) || []);
     }
     scheduleRecovery(session);
-    return { ...changed(session, { ...op, warnings: null }), label: op.label };
+    return { ...changed(session, { ...op, places: placesOf(op, undo), warnings: null }), label: op.label };
   }, direction === 'undo' ? 'Perubahan gagal dibatalkan.' : 'Perubahan gagal diulangi.');
 }
 
@@ -1231,17 +1470,29 @@ const sessionLayer = withSession(async (session, { index, visible }) => {
   return { ok: true, affectedPages: ALL_PAGES, layers: session.layers, ...state(session) };
 }, 'Layer gagal diubah.');
 
-/** Lampiran dokumen disebut dengan `name`; lampiran di halaman (ikon penjepit) dengan `pageIndex` dan `id`. */
-const sessionAttachment = withSession(async (session, { name, pageIndex, id, outputPath }) => {
+/**
+ * Lampiran dokumen disebut dengan `name`; lampiran di halaman (ikon penjepit) dengan `pageIndex` dan `id`.
+ * Lampiran yang bisa menjalankan program baru ditulis bila `confirmed`; sebelum itu jawabannya RISKY_FILE.
+ */
+const sessionAttachment = withSession(async (session, { name, pageIndex, id, outputPath, confirmed = false }) => {
   let bytes = null;
+  let fileName = '';
   if (id) {
-    bytes = annotModel().readAttachment(session.mupdf, session.doc, { pageIndex, id })?.bytes;
+    ({ bytes, fileName } = annotModel().readAttachment(session.mupdf, session.doc, { pageIndex, id }));
   } else {
     const ref = (session.doc.getEmbeddedFiles() || {})[name];
-    if (ref) bytes = core.readFileSpec(ref).read();
+    if (ref) {
+      const spec = core.readFileSpec(ref);
+      fileName = spec.fileName;
+      bytes = spec.read();
+    }
   }
   if (!bytes) throw new Error('Lampiran tidak ditemukan di dokumen ini.');
+  const warning = confirmed ? null : programWarning([fileName]) || programWarning([path.basename(outputPath)]);
+  if (warning) return { ok: false, code: 'RISKY_FILE', error: warning };
+  core.confirmRead(session.doc);
   core.writeFileAtomically(outputPath, bytes);
+  writeMark(outputPath, session.zoneMark);
   return { ok: true, outputPath, outputFileName: path.basename(outputPath), outputSize: bytes.length };
 }, 'Lampiran gagal disimpan.');
 
@@ -1249,27 +1500,83 @@ const sessionAttachment = withSession(async (session, { name, pageIndex, id, out
 // Simpan
 // ---------------------------------------------------------------------------
 /**
- * Isi file yang akan ditulis. Dokumen bertanda tangan digital biasanya disimpan sebagai tambahan di belakang file lama, dan
- * halaman yang dihapus akan tertinggal di revisi sebelumnya; untuk itu tanda tangannya dijadikan gambar dan file ditulis ulang.
+ * Versi yang akan ditulis: `bytes` di memori, atau bila besar `tmpPath`, file sementara di sebelah `target` yang tinggal diganti
+ * namanya. Dokumen bertanda tangan digital biasanya disimpan sebagai tambahan di belakang file lama, dan halaman yang dihapus akan
+ * tertinggal di revisi sebelumnya; untuk itu tanda tangannya dijadikan gambar dan file ditulis ulang.
  */
-function bytesToSave(session) {
-  if (isIntact(session)) return { bytes: originalBytes(session), warnings: [] }; // salinan persis, termasuk tanda tangan digital
+function versionToSave(session, target) {
+  const beside = (write) => ({ tmpPath: core.writeBeside(target, noted(write)) });
+  if (isIntact(session)) {
+    // Salinan persis, termasuk tanda tangan digital.
+    return { ...(onDisk(session) ? beside((tmpPath) => core.copySource(onDisk(session), tmpPath)) : { bytes: originalBytes(session) }), warnings: [] };
+  }
   const { mupdf, doc, password } = session;
   const rewrite = session.ops.slice(0, session.position).some((op) => op.removedPages) && core.hasDigitalSignatures(doc);
-  const result = serialized(session, () => core.serializePdf(doc, { allowIncremental: !rewrite }));
+  const large = { expectedSize: expectedSize(session), take: (data) => (data.length < diskLimit() ? { bytes: Buffer.from(data) } : beside((tmpPath) => core.writeFlushed(tmpPath, data))) };
+  const result = serialized(session, () => core.serializePdf(doc, { ...LIVE, ...large, allowIncremental: !rewrite }));
   if (!rewrite) return result;
-  const copy = core.openPdfBytes(mupdf, result.bytes, password); // dokumen yang terbuka tidak disentuh: menulis filenya masih bisa gagal
+  let copy = null;
   try {
+    copy = openerOfVersion(result)(mupdf, password); // dokumen yang terbuka tidak disentuh: menulis filenya masih bisa gagal
     pagesEngine().inPlace.flattenSignatures(copy);
-    return { bytes: core.serializePdf(copy).bytes, warnings: ['Tanda tangan digital tidak berlaku lagi karena ada halaman yang dihapus; hanya gambarnya yang tersisa.'] };
+    return { ...core.serializePdf(copy, large), warnings: ['Tanda tangan digital tidak berlaku lagi karena ada halaman yang dihapus; hanya gambarnya yang tersisa.'] };
   } finally {
     core.destroyQuietly(copy);
+    discardVersion(result);
   }
+}
+const openerOfVersion = ({ bytes, tmpPath }) => (bytes ? openerOf(bytes) : openerFor(tmpPath));
+const discardVersion = ({ tmpPath }) => tmpPath && removeQuietly(tmpPath, ...tempNote(tmpPath));
+
+/**
+ * Menulis dokumen besar perlu beberapa detik, dan bila aplikasinya mati di tengahnya tertinggal file sebesar itu di sebelah aslinya.
+ * Letaknya dicatat dulu, lalu dropLeftover() menghapusnya saat aplikasi dibuka lagi.
+ */
+const noted = (write) => (tmpPath) => {
+  const [note] = tempNote(tmpPath);
+  try {
+    if (note) fs.mkdirSync(recoveryDir(), { recursive: true });
+    if (note) fs.writeFileSync(note, tmpPath);
+  } catch {
+    // tanpa catatan ini menyimpan tetap berjalan
+  }
+  try {
+    write(tmpPath);
+  } catch (err) {
+    removeQuietly(...tempNote(tmpPath));
+    throw err;
+  }
+};
+const tempNote = (tmpPath) => (recoveryDir() ? [path.join(recoveryDir(), `${path.basename(tmpPath)}.sisa`)] : []);
+
+/** File sementara itu tidak pernah satu-satunya versi yang utuh: dokumen besar tidak ditimpa di tempat (`copy: false`). */
+async function dropLeftover(note) {
+  const name = path.basename(note, '.sisa');
+  if (name.startsWith(`.pdfpro-${process.pid}-`)) return; // sedang ditulis
+  try {
+    const tmpPath = await fs.promises.readFile(note, 'utf8');
+    if (path.basename(tmpPath) === name) {
+      await fs.promises.access(path.dirname(tmpPath));
+      await fs.promises.rm(tmpPath, { force: true });
+    }
+    removeQuietly(note);
+  } catch {
+    // drive-nya sedang tidak terpasang: dicoba lagi lain kali
+  }
+}
+
+/** Hasil yang tidak muat di memori MuPDF tidak tertolong dengan menutup tab lain, jadi pesannya berbeda dari kehabisan memori biasa. */
+function notSaved(err, session) {
+  const size = expectedSize(session);
+  if (!core.isOutOfMemory(err) || size < 0.9 * core.MAX_SAVED) return err;
+  return new core.PdfOpenError('TOO_LARGE', `"${path.basename(session.filePath)}" terlalu besar untuk disimpan dengan perubahannya (${(size / 1e9).toFixed(1).replace('.', ',')} GB). Perubahan Anda masih ada di tab ini. Hapus sebagian halamannya dulu, lalu simpan dengan nama lain.`);
 }
 
 const sessionSave = withSession(async (session, { outputPath = null, overwriteExternalChanges = false }) => {
   const target = outputPath ? path.resolve(outputPath) : session.filePath;
   const same = target.toLowerCase() === session.filePath.toLowerCase();
+  const refused = onDisk(session) && (await checkSourceNow(session));
+  if (refused) return refused;
   const stale = diskChanged(session);
   if (same && stale && !overwriteExternalChanges && fs.existsSync(target)) {
     return { ok: false, code: 'FILE_CHANGED', error: 'File ini sudah diubah aplikasi lain sejak dibuka. Simpan dengan nama lain supaya perubahan itu tidak tertimpa.' };
@@ -1278,20 +1585,38 @@ const sessionSave = withSession(async (session, { outputPath = null, overwriteEx
   let warnings = [];
   if (!same || stale || !isIntact(session)) {
     session.busy = true;
+    if (state(session).dirty && expectedSize(session)) writeRecovery(session); // menulisnya lama; seandainya aplikasinya mati di tengahnya
     try {
-      const result = bytesToSave(session);
-      const next = await loadDocument(result.bytes, session.password); // dibuka dulu: hasil yang tidak terbaca tidak boleh menimpa file yang baik
+      const [result, next] = await withRoom(async () => {
+        const made = versionToSave(session, target);
+        try {
+          return [made, await loadDocument(openerOfVersion(made), session.password)]; // dibuka dulu: hasil yang tidak terbaca tidak boleh menimpa file yang baik
+        } catch (err) {
+          discardVersion(made);
+          throw err;
+        }
+      });
       try {
         if (next.pages.length !== session.pages.length) throw new Error('Hasil simpannya tidak utuh, jadi file di disk tidak disentuh.');
-        core.writeFileAtomically(target, result.bytes);
+        if (same) core.confirmRead(session.doc); // menulis dokumen besar perlu beberapa detik; program lain bisa menyimpan di sana sementara itu
+        if (result.bytes) core.writeFileAtomically(target, result.bytes, { copy: !onDisk(session) }); // yang masih dibaca dari sana tidak ditimpa di tempat
+        else core.replaceWith(target, result.tmpPath, { copy: false });
+        discardVersion(result); // file sementaranya sudah berganti nama; tinggal catatannya
       } catch (err) {
         core.destroyQuietly(next.doc);
+        discardVersion(result);
         throw err;
       }
+      onDisk(next)?.moved(target);
+      swollen ||= Boolean(result.tmpPath);
       warnings = result.warnings;
       session.filePath = target;
-      adopt(session, next, { size: result.bytes.length, mtimeMs: stampOf(target)?.mtimeMs ?? 0 });
+      const flattened = warnings.length > 0; // gambar tanda tangan pindah ke isi halaman
+      const stat = onDisk(next)?.stat || { size: result.bytes.length, mtimeMs: stampOf(target)?.mtimeMs ?? 0 };
+      adopt(session, next, { stat: { ...stat }, keepText: !flattened });
       removeRecovery(session);
+    } catch (err) {
+      throw notSaved(err, session);
     } finally {
       session.busy = false;
     }
@@ -1303,6 +1628,7 @@ const sessionSave = withSession(async (session, { outputPath = null, overwriteEx
 // Pemulihan setelah aplikasi tertutup paksa
 // ---------------------------------------------------------------------------
 const RECOVERY_KEEP_MS = 30 * 24 * 3600 * 1000;
+const TOOL_DRAFTS = 'alat'; // milik draft-store.js, bukan salinan file dari sebuah sesi
 const recoveryDir = () => process.env.PDFPRO_RECOVERY_DIR || null;
 /** Satu catatan per sesi: alat atau tab lain yang membuka file yang sama tidak menimpa atau menghapus catatan ini. */
 const recoveryName = (session) => (session.recoveryName ||= `${Date.now().toString(36)}-${session.id}.json`);
@@ -1311,7 +1637,7 @@ const recoveryFile = (session) => path.join(recoveryDir(), recoveryName(session)
 /** Folder salinan file yang dipakai perubahan di sesi ini (keepFile); bernama sama dengan catatan pemulihannya. */
 function filesDir(session) {
   if (recoveryDir()) return path.join(recoveryDir(), path.basename(recoveryName(session), '.json'));
-  return (session.tempDir ||= fs.mkdtempSync(path.join(os.tmpdir(), 'pdfpro-sesi-')));
+  return (session.tempDir ||= core.makeWorkDir('sesi'));
 }
 
 function removeQuietly(...paths) {
@@ -1332,27 +1658,33 @@ function discardRecovery(name) {
 function scheduleRecovery(session) {
   if (!recoveryDir() || session.replaying) return;
   clearTimeout(session.recoveryTimer);
-  session.recoveryTimer = setTimeout(() => {
-    try {
-      if (session.position === session.savedPosition) {
-        removeQuietly(recoveryFile(session)); // salinan filenya masih dipakai langkah ulang
-        return;
-      }
-      const record = {
-        version: 1,
-        filePath: session.filePath,
-        size: session.stat.size,
-        mtimeMs: session.stat.mtimeMs,
-        savedAt: new Date().toISOString(),
-        needsPassword: Boolean(session.password),
-        ops: session.ops.slice(0, session.position).map(({ type, payload, label }) => ({ type, payload, label })),
-      };
-      core.writeFileAtomically(recoveryFile(session), Buffer.from(JSON.stringify(record)));
-    } catch {
-      // gagal menulis catatan pemulihan tidak boleh mengganggu pekerjaan pengguna
-    }
-  }, 1200);
+  session.recoveryTimer = setTimeout(() => writeRecovery(session), 1200);
   session.recoveryTimer.unref?.();
+}
+
+/** @returns {boolean} false bila perubahannya tidak tercatat */
+function writeRecovery(session) {
+  if (!recoveryDir()) return false;
+  clearTimeout(session.recoveryTimer);
+  try {
+    if (session.position === session.savedPosition) {
+      removeQuietly(recoveryFile(session)); // salinan filenya masih dipakai langkah ulang
+      return true;
+    }
+    const record = {
+      version: 1,
+      filePath: session.filePath,
+      size: session.stat.size,
+      mtimeMs: session.stat.mtimeMs,
+      savedAt: new Date().toISOString(),
+      needsPassword: Boolean(session.password),
+      ops: session.ops.slice(0, session.position).map(({ type, payload, label }) => ({ type, payload, label })),
+    };
+    core.writeFileAtomically(recoveryFile(session), Buffer.from(JSON.stringify(record)), { flush: false }); // sering ditulis ulang, dan hanya catatan cadangan
+    return true;
+  } catch {
+    return false; // gagal menulis catatan pemulihan tidak boleh mengganggu pekerjaan pengguna
+  }
 }
 
 function removeRecovery(session) {
@@ -1382,7 +1714,7 @@ async function replayRecovery(session, recoverId) {
       restored++;
     }
   } catch (err) {
-    warnings.push(`Hanya ${restored} dari ${record.ops.length} perubahan yang bisa dipulihkan: ${err.message}`);
+    warnings.push(`Hanya ${restored} dari ${record.ops.length} perubahan yang bisa dipulihkan: ${core.failure(err, 'Perubahan berikutnya gagal diterapkan.').error}`);
     // Catatan lamanya tidak ditimpa, supaya sisanya masih bisa dicoba lagi sesudah penyebabnya dibereskan.
     const files = filesDir(session);
     session.recoveryName = null;
@@ -1395,12 +1727,18 @@ async function replayRecovery(session, recoverId) {
 }
 
 async function sessionRecoveryList() {
+  await Promise.all(returning.values()); // salinan file milik sesi yang sedang dibuka lagi bukan sisa
   const dir = recoveryDir();
   if (!dir || !fs.existsSync(dir)) return { ok: true, items: [] };
   const items = [];
   const names = new Set(fs.readdirSync(dir));
-  const inUse = new Set([...sessions.values()].map((session) => session.recoveryName));
+  const inUse = new Set([...sessions.values(), ...parked.values()].map((session) => session.recoveryName));
   for (const name of names) {
+    if (name === TOOL_DRAFTS) continue;
+    if (name.endsWith('.sisa')) {
+      dropLeftover(path.join(dir, name)); // tidak ditunggu: drive-nya mungkin lambat menjawab
+      continue;
+    }
     // Salinan file tanpa catatan: aplikasi berhenti sebelum catatannya ditulis, atau perubahannya sudah diurungkan.
     if (!name.endsWith('.json') && !names.has(`${name}.json`) && !inUse.has(`${name}.json`)) discardRecovery(`${name}.json`);
     if (!name.endsWith('.json')) continue;
@@ -1411,13 +1749,20 @@ async function sessionRecoveryList() {
         discardRecovery(name);
         continue;
       }
-      if (!fs.existsSync(r.filePath)) continue;
       items.push({ id: name, filePath: r.filePath, fileName: path.basename(r.filePath), savedAt: r.savedAt, changes: r.ops.length, needsPassword: r.needsPassword });
     } catch {
       // catatan rusak diabaikan
     }
   }
-  return { ok: true, items: items.sort((a, b) => b.savedAt.localeCompare(a.savedAt)) };
+  // Yang filenya hilang tidak ditawarkan sekarang, tetapi catatannya tetap disimpan. Drive yang lambat menjawab (`away`) belum tentu mati.
+  const found = await Promise.all(items.map((item) => disk.check(item.filePath, QUICK_MS)));
+  return {
+    ok: true,
+    items: items
+      .map((item, i) => ({ ...item, away: Boolean(found[i].away) }))
+      .filter((item, i) => found[i].ok || item.away)
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt)),
+  };
 }
 
 async function sessionRecoveryDiscard({ id } = {}) {
@@ -1425,9 +1770,75 @@ async function sessionRecoveryDiscard({ id } = {}) {
   return { ok: true };
 }
 
+// ---------------------------------------------------------------------------
+// Mengganti proses pembaca (lihat engine-host.js)
+// ---------------------------------------------------------------------------
+let swollen = false; // baru menyimpan dokumen besar, dan memori yang diambil MuPDF untuk itu tidak pernah dikembalikan
+
+const isSpent = () => swollen || core.isWorn();
+
+/**
+ * Semua sesi yang terbuka untuk proses pengganti, atau null bila sekarang ada yang akan hilang: isi lama dokumen yang filenya sudah
+ * diganti program lain hanya ada di sini. Perubahan yang belum disimpan dicatat dulu, seandainya proses penggantinya pun gagal.
+ */
+async function handOver() {
+  const open = [...sessions.values()];
+  const stats = await Promise.all(open.map((session) => disk.check(session.filePath, QUICK_MS)));
+  const safe = (session, i) => sessions.get(session.id) === session && !session.busy && stats[i].ok && !differs(stats[i], session.stat) && (!state(session).dirty || writeRecovery(session));
+  if (returning.size || parked.size || sessions.size !== open.length || !open.every(safe)) return null;
+  const KEPT = ['id', 'filePath', 'password', 'stat', 'zoneMark', 'recoveryName', 'tempDir', 'versionDir', 'copies', 'layers', 'revision', 'ops', 'position', 'savedPosition'];
+  return { copied, nextSession, open: open.map((session) => Object.fromEntries(KEPT.map((key) => [key, session[key]]))) };
+}
+
+/** Terima titipan handOver(). Sesinya memakai id yang sama, jadi tampilan tidak perlu tahu bahwa prosesnya berganti. */
+function takeOver(handover) {
+  ({ copied, nextSession } = handover);
+  for (const session of handover.open) returning.set(session.id, bringBack(session));
+}
+
+async function bringBack(session) {
+  const { id, revision } = session;
+  try {
+    if (!(await disk.check(session.filePath, QUICK_MS)).ok) throw new Error('Filenya sedang tidak terjangkau.'); // drive yang mati tidak boleh menahan tab lain
+    await reopen(session, session.position, { keepText: false, original: sameFile });
+    Object.assign(session, { searchToken: 0, revision });
+    sessions.set(id, session);
+    parked.delete(id);
+    return session;
+  } catch (err) {
+    const now = await disk.check(session.filePath, QUICK_MS);
+    if (!now.ok) {
+      parked.set(id, Object.assign(session, { away: now.away }));
+      return null;
+    }
+    parked.delete(id);
+    if (differs(now, session.stat)) outdated.add(id);
+    else core.reportError('pdf-session-engine, membuka lagi', err);
+    return null; // tampilan mendapat SESSION_LOST, lalu membukanya sendiri beserta catatan pemulihannya
+  } finally {
+    returning.delete(id);
+  }
+}
+
+/** Seperti openerFor(), hanya bila filenya masih yang tadi dibuka. */
+function sameFile(session) {
+  const { filePath, stat } = session;
+  if (stat.size >= diskLimit()) return (mupdf, password) => core.openPdfSource(mupdf, core.diskSource(filePath, stat), password);
+  const bytes = core.readPdfFile(filePath);
+  if (diskChanged(session)) throw new Error('Filenya sudah berubah.');
+  return openerOf(bytes);
+}
+
 /** Dipakai mesin cetak (proses yang sama) untuk mencetak perubahan yang belum disimpan. */
 function getSessionDocument(sessionId) {
   return sessions.get(sessionId) || null;
+}
+
+/** Panggil sebelum getSessionDocument(). Melempar bila file dokumen besarnya sedang tidak terjangkau. */
+async function readySession(sessionId) {
+  const session = await sessionOf(sessionId);
+  const refused = session ? onDisk(session) && (await checkSource(session)) : absent(sessionId);
+  if (refused && refused.code !== LOST.code) throw Object.assign(new Error(refused.error), { code: refused.code });
 }
 
 module.exports = {
@@ -1465,4 +1876,9 @@ module.exports = {
   sessionRecoveryList,
   sessionRecoveryDiscard,
   getSessionDocument,
+  readySession,
+  isSpent,
+  handOver,
+  takeOver,
+  DISK_LIMIT,
 };

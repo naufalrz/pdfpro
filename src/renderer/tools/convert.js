@@ -255,7 +255,7 @@
       t.scans = null;
       const res = await api.inspectOcrPages(t.source);
       if (t.doc !== doc || !res.ok) return;
-      t.scans = res.pages.filter((p) => p.kind === 'scan' && !p.ocr).map((p) => p.pageIndex);
+      t.scans = res.pages.filter((p) => p.needed).map((p) => p.pageIndex);
       t.sync();
     },
     cleared: (t) => (t.scans = null),

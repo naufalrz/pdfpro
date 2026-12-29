@@ -70,7 +70,8 @@ function fail(err, fallback) {
   const message = String(err?.message || '');
   const indonesian = !err?.code && /\b(halaman|file|dokumen|penyimpanan)\b/i.test(message) && !/\b(cannot|failed|error|undefined|not|no|the|is|of|invalid)\b/i.test(message);
   if (known || indonesian) return core.failure(err, fallback);
-  if (/memory|out of bounds|unreachable/i.test(message)) return { ok: false, error: `${fallback} Memori tidak cukup untuk dokumen ini.`, code: 'OUT_OF_MEMORY' };
+  core.reportError('pdf-production-engine', err);
+  if (core.isOutOfMemory(err) || /memory|out of bounds|unreachable/i.test(message)) return { ok: false, error: `${fallback} Memori tidak cukup untuk dokumen ini.`, code: 'OUT_OF_MEMORY' };
   if (/^E[A-Z]+$/.test(err?.code || '')) return { ok: false, error: `${fallback} Lokasi penyimpanan tidak bisa dibuka; pilih folder lain.`, code: err.code };
   return { ok: false, error: `${fallback} Struktur dokumen mungkin rusak; coba simpan ulang dulu lewat Kompres PDF.`, code: 'ENGINE_ERROR' };
 }
@@ -676,7 +677,7 @@ function createColorConverter({ mupdf, pdfDoc, mode, inPlace = false, deviceCmyk
       stats.images++;
       return store(ref, result.bytes, { set, drop, filter: result.filter });
     } catch (err) {
-      if (/memory/i.test(err?.message || '')) throw err;
+      if (core.isOutOfMemory(err) || /memory/i.test(err?.message || '')) throw err;
       notes.add('Ada gambar yang tidak bisa dibaca, jadi warnanya dibiarkan seperti aslinya.');
       return ref;
     } finally {
@@ -3103,7 +3104,7 @@ async function runPreflightAudit(payload = {}, onProgress) {
   try {
     const minImageDpi = core.clamp(core.finiteOr(payload.minImageDpi, 150), 1, 2400);
     const mupdf = await core.getMuPDF();
-    pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password);
+    pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password, { fromDisk: true });
     const pageCount = requirePages(pdfDoc);
     const catalog = core.getCatalog(pdfDoc);
     const encrypted = core.isEncrypted(pdfDoc);
@@ -3242,6 +3243,7 @@ async function runPreflightAudit(payload = {}, onProgress) {
     if (hiddenLayers.length) report('warning', 'hidden-layer', 'Layer tersembunyi', `Layer yang tidak tampil: ${hiddenLayers.map((l) => l.name).slice(0, 6).join(', ')}. Isinya tetap ada di file.`);
     if (totalAnnots + totalWidgets) report('info', 'annotation', 'Komentar dan formulir', `${totalAnnots} komentar dan ${totalWidgets} kolom formulir. Keduanya bisa ikut tercetak.`);
 
+    core.confirmRead(pdfDoc);
     const order = { error: 0, warning: 1, info: 2 };
     const spaces = [...colorSpaces.keys()];
     const sizeLabels = pageSizes.map((s) => `${Math.round(s.widthMm)}×${Math.round(s.heightMm)} mm`);

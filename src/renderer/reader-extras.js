@@ -7,7 +7,7 @@
   const R = S.reader;
   const api = window.pdfApi;
   const { showToast } = S;
-  const { el, iconButton, menu, dialog, select, paintCanvas, stem, clamp } = S.ui;
+  const { el, iconButton, rename, menu, dialog, select, paintCanvas, stem, clamp } = S.ui;
 
   // ---------------------------------------------------------------------------
   // Seret kotak di satu halaman; dipakai juga oleh alat lain (R.marquee).
@@ -95,6 +95,7 @@
           },
         },
         { label: 'Kenali Teks di Area Ini (OCR)', icon: 'scanner', action: () => readArea(tab, area) },
+        { label: 'Baca Kode QR di Area Ini', icon: 'qr', action: () => R.readCodes(tab, { area }) },
       ]);
     },
   });
@@ -267,6 +268,10 @@
     }
     const tab = R.current();
     if (!tab) return;
+    if (R.looking() !== tab) {
+      R.tellReadOnly('Yang bisa dibacakan hanya sisi yang dikerjakan. Untuk dokumen ini');
+      return;
+    }
     let list = voices();
     if (!list.length) {
       await new Promise((done) => {
@@ -285,22 +290,31 @@
     const pause = iconButton('pause', 'Jeda', () => {
       if (synth.paused) synth.resume();
       else synth.pause();
-      pause.replaceChildren(S.ui.icon(synth.paused ? 'play' : 'pause'));
-      pause.title = synth.paused ? 'Lanjutkan' : 'Jeda';
+      showPause(synth.paused);
     });
+    const showPause = (paused) => {
+      pause.replaceChildren(S.ui.icon(paused ? 'play' : 'pause'));
+      rename(pause, paused ? 'Lanjutkan' : 'Jeda');
+    };
     const remember = () => R.setPref({ speech: { rate: state.rate, voice: state.voice.name } });
+    const choice = (label, options, value, onchange) => {
+      const node = select(options, value, onchange);
+      node.title = label;
+      node.setAttribute('aria-label', label);
+      return node;
+    };
     state.bar = el(
       'div.speech-bar',
       { role: 'toolbar', 'aria-label': 'Bacakan teks' },
       iconButton('left', 'Kalimat sebelumnya', () => skip(-1)),
       pause,
       iconButton('right', 'Kalimat berikutnya', () => skip(1)),
-      select([['0.7', 'Lambat'], ['1', 'Normal'], ['1.3', 'Cepat'], ['1.7', 'Sangat cepat']], String(state.rate), (v) => {
+      choice('Kecepatan membaca', [['0.7', 'Lambat'], ['1', 'Normal'], ['1.3', 'Cepat'], ['1.7', 'Sangat cepat']], String(state.rate), (v) => {
         state.rate = Number(v);
         remember();
         skip(0);
       }),
-      select(list.map((v) => [v.name, v.name.replace(/^Microsoft /, '').replace(/ - .*/, '')]), state.voice.name, (name) => {
+      choice('Suara', list.map((v) => [v.name, v.name.replace(/^Microsoft /, '').replace(/ - .*/, '')]), state.voice.name, (name) => {
         state.voice = list.find((v) => v.name === name);
         remember();
         skip(0);
@@ -352,7 +366,7 @@
       state.token++;
       synth.cancel();
       synth.resume();
-      pause.replaceChildren(S.ui.icon('pause'));
+      showPause(false);
       state.at += delta;
       if (state.at < 0) {
         if (state.page > 0) await loadPage(state.page - 1, true);

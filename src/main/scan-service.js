@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
+const { reportError } = require('./error-report');
 
 const CANCELLED = '0x80210064';
 const PROBLEMS = {
@@ -68,11 +69,15 @@ async function scanPages({ first = 1 } = {}, onProgress, { signal, makeTempDir, 
       signal?.removeEventListener('abort', stop);
       resolve();
     };
-    child.on('error', end);
+    child.on('error', (err) => {
+      reportError('scan-service', err);
+      end();
+    });
     child.on('close', end);
   });
 
   if (signal?.aborted || (code === CANCELLED && !files.length)) return { ok: false, cancelled: true, error: 'Dibatalkan.' };
+  if (!finished && code !== CANCELLED) reportError('scan-service', `pemindaian berhenti, kode ${code || 'tidak ada'}, ${files.length} halaman`);
   if (!files.length) return { ok: false, error: finished ? 'Scanner tidak mengirim halaman apa pun.' : explain(code), code: code === '0x80210015' ? 'NO_SCANNER' : 'SCAN_FAILED' };
   const broken = !finished && code !== CANCELLED;
   return { ok: true, files, ...(broken ? { warnings: [`Pemindaian berhenti setelah ${files.length} halaman. ${explain(code)}`] } : {}) };

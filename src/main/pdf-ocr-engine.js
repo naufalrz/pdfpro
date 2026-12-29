@@ -5,16 +5,17 @@
 //   runOcrPdf         PDF yang bisa dicari, atau teks / Word
 //   correctOcrText    perbaiki kata hasil OCR
 //   ocrRegion         teks di satu area halaman
-//   recognizePage     kata + posisinya, untuk mesin lain
+//   recognizePage     kata + posisinya, untuk mesin lain; recognizeRegion untuk satu areanya saja
 //
 // Lapisan teks buatan aplikasi ini memakai font khusus (OCR_FONT) dan setiap katanya dibungkus penanda
 // /PSPOcrW … EMC. Karena itu lapisan itu selalu bisa dibedakan dari teks asli, diganti utuh, dan dikoreksi per kata.
 // ============================================================================
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const core = require('./pdf-core');
+const shares = require('./ocr-workers');
+const { openCheckpoint, stampOf } = require('./ocr-checkpoint');
 
 const { destroyQuietly, clamp, finiteOr, num } = core;
 
@@ -22,7 +23,6 @@ const OCR_FONT = 'PSPOcr';
 const LAYER_KEY = 'PSPOcrLayer';
 const LEGACY_FONT_KEY = 'PDFOcrF'; // lapisan OCR buatan versi 3.0 dan sebelumnya
 const LANGUAGES = { ind: ['ind'], eng: ['eng'], 'ind+eng': ['ind', 'eng'], 'eng+ind': ['eng', 'ind'] };
-const MAX_WORKERS = 3;
 const MAX_PIXELS = 40e6;
 const LOW_CONFIDENCE = 75;
 const MAX_LOW_CONFIDENCE = 500;
@@ -126,11 +126,12 @@ class OcrWorker {
   }
 }
 
-const pool = { workers: [], queue: [], idleTimer: null };
+// pages: halaman dokumen yang masih akan dikenali; most: batas dari pengalaman, bila pekerja tambahan ternyata gagal dimulai
+const pool = { workers: [], queue: [], idleTimer: null, pages: 0, most: Infinity };
 
-function workerLimit() {
-  if (os.freemem() < 1.5 * 1024 ** 3) return 1;
-  return clamp(os.cpus().length - 1, 1, MAX_WORKERS);
+/** Jatahnya diminta sebanyak halaman yang tersisa; pengenalan satu per satu cukup satu pekerja. */
+function askWorkers() {
+  shares.want(pool.pages || (pool.queue.length || pool.workers.length ? 1 : 0));
 }
 
 function dropWorker(worker) {
@@ -149,7 +150,11 @@ async function runJob(worker, job, isNew) {
   } catch (err) {
     // Setelah galat WASM keadaan pekerja tidak bisa dipercaya: buang, pekerjaan berikutnya memakai yang baru.
     dropWorker(worker);
-    if (/^Mesin OCR|^Data bahasa/.test(err?.message)) job.reject(err);
+    if (/^Mesin OCR gagal dimulai/.test(err?.message) && pool.workers.length) {
+      // Memorinya ternyata tidak cukup untuk sebanyak itu: halamannya dikerjakan pekerja yang sudah berjalan.
+      pool.most = pool.workers.length;
+      pool.queue.unshift(job);
+    } else if (/^Mesin OCR|^Data bahasa/.test(err?.message)) job.reject(err);
     else if (job.retried || job.cancelled || err?.message === 'waktu habis') job.reject(new Error('Halaman ini gagal dibaca mesin OCR.', { cause: err }));
     else {
       job.retried = true;
@@ -163,12 +168,16 @@ async function runJob(worker, job, isNew) {
 
 function pump() {
   clearTimeout(pool.idleTimer);
+  askWorkers();
+  // Jatahnya bisa berkurang di tengah jalan, misalnya karena alat lain ikut mengenali teks.
+  const limit = Math.min(shares.currentLimit(), pool.most);
+  for (const extra of pool.workers.filter((w) => !w.busy).slice(0, Math.max(0, pool.workers.length - limit))) dropWorker(extra);
   while (pool.queue.length) {
     const job = pool.queue[0];
     let worker = pool.workers.find((w) => !w.busy && !w.dead && w.language === job.language);
     const isNew = !worker;
     if (!worker) {
-      if (pool.workers.length >= workerLimit()) {
+      if (pool.workers.length >= limit) {
         const other = pool.workers.find((w) => !w.busy);
         if (!other) return;
         dropWorker(other);
@@ -187,7 +196,7 @@ function pump() {
     worker.job = job;
     runJob(worker, job, isNew);
   }
-  // Satu pekerja memakan ±150 MB; jangan ditahan bila tidak ada pekerjaan lagi.
+  // Satu pekerja memakan sampai 300 MB; jangan ditahan bila tidak ada pekerjaan lagi.
   if (pool.workers.length) {
     pool.idleTimer = setTimeout(releaseIdleWorkers, 30000);
     pool.idleTimer.unref?.();
@@ -202,8 +211,9 @@ function recognizeImage(language, image, params) {
   });
 }
 
-function releaseIdleWorkers() {
-  return Promise.all(pool.workers.filter((w) => !w.busy).map(dropWorker));
+async function releaseIdleWorkers() {
+  await Promise.all(pool.workers.filter((w) => !w.busy).map(dropWorker));
+  askWorkers();
 }
 
 /** Hentikan semua pekerja OCR. Pengenalan yang masih berjalan digagalkan. */
@@ -212,6 +222,35 @@ async function releaseOcrWorkers() {
   pool.queue.splice(0).forEach((job) => job.reject(new Error('Pengenalan teks dihentikan.')));
   pool.workers.forEach((w) => w.job && (w.job.cancelled = true));
   await Promise.all([...pool.workers].map(dropWorker));
+  askWorkers();
+}
+
+/** Kenali halaman-halaman ini sebanyak jatahnya, ditambah satu yang sudah digambar supaya pekerja tidak menunggu. */
+async function recognizeAll(pages, recognize) {
+  const active = new Set();
+  let next = 0;
+  let wake = () => {};
+  const stop = shares.onLimit(() => {
+    wake();
+    pump();
+  });
+  try {
+    while (next < pages.length || active.size) {
+      pool.pages = pages.length - next + active.size;
+      askWorkers();
+      const changed = new Promise((resolve) => (wake = resolve));
+      while (next < pages.length && active.size <= shares.currentLimit()) {
+        const task = recognize(pages[next++]).finally(() => active.delete(task));
+        active.add(task);
+        await breathe(); // menggambar halaman menahan proses ini; progres dan pesan lain diberi giliran
+      }
+      if (active.size) await Promise.race([...active, changed]);
+    }
+  } finally {
+    stop();
+    Object.assign(pool, { pages: 0, most: Infinity });
+    await releaseIdleWorkers();
+  }
 }
 
 function requireLanguage(language) {
@@ -332,7 +371,7 @@ function flattenBackground({ width, height, gray }, scale) {
 /** Batas gelap/terang menurut Otsu; null bila gambarnya praktis satu warna. */
 function inkThreshold(gray) {
   const hist = new Uint32Array(256);
-  for (const v of gray) hist[v]++;
+  for (let i = 0; i < gray.length; i++) hist[gray[i]]++; // jauh lebih cepat daripada for..of untuk jutaan piksel
   let sum = 0;
   for (let i = 0; i < 256; i++) sum += i * hist[i];
   let below = 0;
@@ -401,7 +440,13 @@ function estimateSkew({ width, height, gray }) {
 // ============================================================================
 const letters = (text) => (String(text).match(/[\p{L}\p{N}]/gu) || []).length;
 
-/** Blok Tesseract → baris datar. Koordinat dalam piksel gambar yang dikenali. */
+/** Tinggi garis dasar sebuah baris di posisi x. */
+function baselineAt({ base, bbox }, x) {
+  const inkHeight = bbox[3] - bbox[1];
+  return base ? clamp(base.y + base.slope * (x - base.x), bbox[1] + inkHeight * 0.4, bbox[3]) : bbox[3] - inkHeight * 0.2;
+}
+
+/** Blok Tesseract → baris datar, berisi data saja karena disimpan di catatan OCR. Koordinat dalam piksel gambar yang dikenali. */
 function flattenBlocks(blocks) {
   const lines = [];
   let paragraph = -1;
@@ -440,7 +485,7 @@ function flattenBlocks(blocks) {
           bbox,
           turn: 0,
           slope: steady && words.length > 2 ? slope : 0,
-          baselineAt: (x) => (steady ? clamp(base.y0 + slope * (x - base.x0), bbox[1] + inkHeight * 0.4, bbox[3]) : bbox[3] - inkHeight * 0.2),
+          base: steady ? { x: base.x0, y: base.y0, slope } : null,
           rowHeight: rowHeight > inkHeight * 0.6 && rowHeight < inkHeight * 2 ? rowHeight : inkHeight,
         });
       }
@@ -524,6 +569,23 @@ async function recognizePage(mupdf, page, { language = 'ind+eng', dpi = 300 } = 
   return { lines: toPublicLines(rec, bounds), angle: rec.angle, confidence: round1(averageConfidence(rec.lines.flatMap((l) => l.words))) };
 }
 
+async function readRegion(mupdf, page, { xNorm, yNorm, wNorm, hNorm }, options) {
+  const x0 = core.normOr(xNorm, 0);
+  const y0 = core.normOr(yNorm, 0);
+  const x1 = clamp(x0 + finiteOr(wNorm, 1), 0, 1);
+  const y1 = clamp(y0 + finiteOr(hNorm, 1), 0, 1);
+  const area = core.getPageFrame(mupdf, page).fitzRectFromNorm({ xNorm: x0, yNorm: y0, wNorm: x1 - x0, hNorm: y1 - y0 });
+  if (area[2] - area[0] < 3 || area[3] - area[1] < 3) throw new Error('Area yang dipilih terlalu kecil. Tarik kotak yang lebih besar di atas tulisannya.');
+  const rec = await recognizeArea(mupdf, page, { area, ...options });
+  return rec.lines.length ? rec : recognizeArea(mupdf, page, { area, ...options, segmentation: '6', deskew: false });
+}
+
+/** Seperti recognizePage(), tetapi hanya satu area ({ xNorm, yNorm, wNorm, hNorm }); letak hasilnya tetap terhadap seluruh halaman. */
+async function recognizeRegion(mupdf, page, area, { language = 'ind+eng' } = {}) {
+  const rec = await readRegion(mupdf, page, area, { language: requireLanguage(language) });
+  return { lines: toPublicLines(rec, page.getBounds()), angle: rec.angle };
+}
+
 /** Teks di satu area halaman seperti yang tampil di layar, termasuk cap dan komentar. */
 async function ocrRegion({ filePath, password = '', pageIndex = 0, xNorm, yNorm, wNorm, hNorm, language = 'ind+eng' } = {}) {
   let pdfDoc = null;
@@ -531,18 +593,12 @@ async function ocrRegion({ filePath, password = '', pageIndex = 0, xNorm, yNorm,
   try {
     const lang = requireLanguage(language);
     const mupdf = await core.getMuPDF();
-    pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password);
+    pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password, { fromDisk: true });
     const index = finiteOr(pageIndex, 0);
     if (!Number.isInteger(index) || index < 0 || index >= pdfDoc.countPages()) throw new Error(`Halaman ${index + 1} tidak ada di dokumen ini.`);
     page = pdfDoc.loadPage(index);
-    const x0 = core.normOr(xNorm, 0);
-    const y0 = core.normOr(yNorm, 0);
-    const x1 = clamp(x0 + finiteOr(wNorm, 1), 0, 1);
-    const y1 = clamp(y0 + finiteOr(hNorm, 1), 0, 1);
-    const area = core.getPageFrame(mupdf, page).fitzRectFromNorm({ xNorm: x0, yNorm: y0, wNorm: x1 - x0, hNorm: y1 - y0 });
-    if (area[2] - area[0] < 3 || area[3] - area[1] < 3) throw new Error('Area yang dipilih terlalu kecil. Tarik kotak yang lebih besar di atas tulisannya.');
-    let rec = await recognizeArea(mupdf, page, { area, language: lang, annotations: true });
-    if (!rec.lines.length) rec = await recognizeArea(mupdf, page, { area, language: lang, annotations: true, segmentation: '6', deskew: false });
+    const rec = await readRegion(mupdf, page, { xNorm, yNorm, wNorm, hNorm }, { language: lang, annotations: true });
+    core.confirmRead(pdfDoc);
     const text = [];
     rec.lines.forEach((line, i) => {
       if (i && line.paragraph !== rec.lines[i - 1].paragraph) text.push('');
@@ -630,30 +686,39 @@ function inspectPage(mupdf, pdfDoc, pageIndex) {
   return { kind, ocr: info.own > 0, visible: info.visible, hidden: info.hidden, imageArea: info.imageArea };
 }
 
-/** Halaman rusak tetap dianggap butuh OCR supaya kegagalannya dilaporkan, bukan dilewati diam-diam. */
+/**
+ * Halaman rusak tetap dianggap butuh OCR supaya kegagalannya dilaporkan, bukan dilewati diam-diam. File yang tidak terbaca lagi
+ * bukan halaman rusak: berhenti di sini, karena semua halaman berikutnya akan gagal juga dan setiap galat MuPDF memakan stack-nya.
+ */
 function inspectPageSafely(mupdf, pdfDoc, pageIndex) {
   try {
     return inspectPage(mupdf, pdfDoc, pageIndex);
   } catch {
+    core.confirmRead(pdfDoc);
     return { kind: 'scan', ocr: false, visible: 0, hidden: 0, imageArea: 0 };
   }
 }
 
+/**
+ * @returns {{ ok, pageCount, pages:[{ pageIndex, kind, ocr, needed }] }}
+ *   needed: runOcrPdf mengenali halaman ini tanpa dipaksa. Pindaian yang ditempeli nomor atau kode QR berjenis 'mixed', tetapi tetap perlu.
+ */
 async function inspectOcrPages({ filePath, password = '' } = {}, onProgress = null) {
   let pdfDoc = null;
   try {
     const mupdf = await core.getMuPDF();
-    pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password);
+    pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password, { fromDisk: true });
     const pageCount = pdfDoc.countPages();
     const pages = [];
     for (let i = 0; i < pageCount; i++) {
-      const { kind, ocr } = inspectPageSafely(mupdf, pdfDoc, i);
-      pages.push({ pageIndex: i, kind, ocr });
+      const info = inspectPageSafely(mupdf, pdfDoc, i);
+      pages.push({ pageIndex: i, kind: info.kind, ocr: info.ocr, needed: planPage(info, 'auto') === 'ocr' });
       if (i % 25 === 24) {
         onProgress?.({ current: i + 1, total: pageCount, stage: 'inspect', message: `Memeriksa halaman ${i + 1} dari ${pageCount}` });
         await breathe();
       }
     }
+    core.confirmRead(pdfDoc);
     return { ok: true, pageCount, pages };
   } catch (err) {
     return core.failure(err, 'Gagal memeriksa halaman dokumen.');
@@ -779,7 +844,7 @@ function buildLayerOps(mupdf, lines, toVisual, fontName) {
   for (const line of lines) {
     // Titik awal kata di garis dasar, dan panjangnya sepanjang arah baca (piksel).
     const place = {
-      0: ([x0, , x1]) => ({ from: [x0, line.baselineAt(x0)], start: x0, end: x1 }),
+      0: ([x0, , x1]) => ({ from: [x0, baselineAt(line, x0)], start: x0, end: x1 }),
       90: ([, y0, , y1]) => ({ from: [line.bbox[0] + line.rowHeight * 0.22, y0], start: y0, end: y1 }),
       [-90]: ([, y0, , y1]) => ({ from: [line.bbox[2] - line.rowHeight * 0.22, y1], start: -y1, end: -y0 }),
     }[line.turn];
@@ -1142,6 +1207,8 @@ function planPage(info, mode) {
  * @param {object} payload
  *   mode: 'auto' melewati halaman yang sudah punya teks; 'force' mengenali semuanya dan mengganti lapisan OCR lama.
  *   deskew: luruskan halaman pindaian yang miring (hanya PDF; dokumen bertanda tangan tidak diluruskan).
+ * Halaman yang sudah dikenali dicatat (ocr-checkpoint.js), jadi pekerjaan yang dibatalkan atau terhenti dilanjutkan
+ * saat dokumen yang sama dikenali lagi. `resumedCount` = berapa dari `recognizedCount` yang berasal dari catatan itu.
  */
 async function runOcrPdf(
   { filePath, password = '', language = 'ind+eng', dpi = 300, pageRange = '', mode = 'auto', deskew = true, outputType = 'pdf', outputPath = null } = {},
@@ -1153,6 +1220,7 @@ async function runOcrPdf(
     if (!['pdf', 'txt', 'docx'].includes(outputType)) throw new Error(`Jenis keluaran "${outputType}" tidak dikenal. Pilih pdf, txt, atau docx.`);
     if (!['auto', 'force'].includes(mode)) throw new Error(`Mode OCR "${mode}" tidak dikenal. Pilih auto atau force.`);
     const mupdf = await core.getMuPDF();
+    const stamp = stampOf(filePath);
     pdfDoc = core.openAuthenticatedPdf(mupdf, filePath, password);
     const pageCount = pdfDoc.countPages();
     if (!pageCount) throw new Error('Dokumen ini tidak punya halaman.');
@@ -1169,40 +1237,47 @@ async function runOcrPdf(
       if (n % 25 === 24) await breathe();
     }
     const todo = indices.filter((i) => plan.get(i).action === 'ocr');
-    let done = indices.length - todo.length;
+    const results = new Map();
+    // Hanya yang memengaruhi pengenalan sebuah halaman. Rentang halaman dan jenis hasil tidak: halaman yang sama tetap terpakai.
+    const checkpoint = todo.length ? await openCheckpoint({ filePath, password, stamp, settings: { language: lang, dpi, deskew: deskew !== false } }) : null;
+    for (const [n, pageIndex] of todo.entries()) {
+      const rec = checkpoint?.load(pageIndex);
+      if (rec) results.set(pageIndex, { rec });
+      if (n % 50 === 49) await breathe();
+    }
+    const resumed = new Set(results.keys()); // termasuk yang ternyata tanpa tulisan
+    const rest = todo.filter((i) => !resumed.has(i));
+    let done = indices.length - rest.length;
     const report = (pageIndex, message, stage = 'ocr') =>
       onProgress?.({ current: done, total: indices.length, pageNumber: pageIndex + 1, percent: stage === 'done' ? 100 : Math.min(99, Math.round((done / indices.length) * 100)), stage, message });
 
     // ---- Kenali ----
-    const results = new Map();
     const recognizeOne = async (pageIndex) => {
       let page = null;
       try {
         page = pdfDoc.loadPage(pageIndex);
-        results.set(pageIndex, { rec: await recognizeArea(mupdf, page, { area: page.getBounds(), language: lang, dpi, deskew: deskew !== false }) });
+        const rec = await recognizeArea(mupdf, page, { area: page.getBounds(), language: lang, dpi, deskew: deskew !== false });
+        results.set(pageIndex, { rec });
+        checkpoint?.save(pageIndex, rec);
       } catch (err) {
-        results.set(pageIndex, { error: /[Hh]alaman|OCR/.test(err?.message || '') ? err.message : 'Halaman ini rusak sehingga tidak bisa digambar.' });
+        core.reportError('pdf-ocr-engine', err);
+        if (core.isOutOfMemory(err)) results.set(pageIndex, { error: 'Memori tidak cukup untuk mengenali halaman ini. Tutup dokumen lain, lalu coba lagi.', code: 'OUT_OF_MEMORY' });
+        else results.set(pageIndex, { error: /[Hh]alaman|OCR/.test(err?.message || '') ? err.message : 'Halaman ini rusak sehingga tidak bisa digambar.' });
       } finally {
         destroyQuietly(page);
       }
+      done++;
+      report(pageIndex, `Mengenali teks halaman ${pageIndex + 1}`);
     };
-    if (todo.length) {
-      report(todo[0], 'Menyiapkan mesin OCR', 'prepare');
-      let next = 0;
-      const lane = async () => {
-        while (next < todo.length) {
-          const pageIndex = todo[next++];
-          await recognizeOne(pageIndex);
-          done++;
-          report(pageIndex, `Mengenali teks halaman ${pageIndex + 1}`);
-          await breathe();
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(MAX_WORKERS, todo.length) }, lane));
-      await releaseIdleWorkers();
+    if (rest.length) {
+      report(rest[0], resumed.size ? `Melanjutkan, ${resumed.size} halaman sudah dikenali sebelumnya` : 'Menyiapkan mesin OCR', 'prepare');
+      await recognizeAll(rest, recognizeOne);
     }
     const failedPages = todo.filter((i) => results.get(i).error);
-    if (todo.length && failedPages.length === todo.length) throw new Error(results.get(todo[0]).error);
+    if (todo.length && failedPages.length === todo.length) {
+      const { error, code } = results.get(todo[0]);
+      throw Object.assign(new Error(error), code && { code });
+    }
 
     // ---- Tulis lapisan teks & rangkum ----
     let sharedFont = null;
@@ -1282,6 +1357,7 @@ async function runOcrPdf(
         }
       } catch (err) {
         if (action === 'ocr' && asPdf) throw err; // halaman bisa setengah ditulis: lebih baik gagal daripada menyimpan berkas rusak
+        core.reportError('pdf-ocr-engine', err);
         entry.status = 'failed';
         entry.error = 'Halaman ini rusak sehingga teksnya tidak bisa dibaca.';
       } finally {
@@ -1304,6 +1380,8 @@ async function runOcrPdf(
       core.writeFileAtomically(finalPath, bytes);
       saved = { outputPath: finalPath, outputFileName: path.basename(finalPath), outputSize: bytes.length };
     }
+
+    checkpoint?.clear();
 
     // ---- Laporan ----
     const byStatus = (status) => pages.filter((p) => p.status === status).map((p) => p.pageIndex);
@@ -1340,6 +1418,7 @@ async function runOcrPdf(
       outputType,
       pages,
       recognizedCount: recognized.length,
+      resumedCount: recognized.filter((i) => resumed.has(i)).length,
       skippedCount: byStatus('skipped').length,
       blankCount: byStatus('blank').length,
       failedCount: failed.length,
@@ -1518,4 +1597,8 @@ function wordOps(mupdf, word, text, width, space) {
   return `/PSPOcrC BMC ${word.matrix} Tm ${num(tz)} Tz <${hexOf(text)}> Tj${space ? ` ${space}` : ''} EMC`;
 }
 
-module.exports = { inspectOcrPages, runOcrPdf, correctOcrText, ocrRegion, recognizePage, releaseOcrWorkers };
+module.exports = {
+  inspectOcrPages, runOcrPdf, correctOcrText, ocrRegion, recognizePage, recognizeRegion, inspectPageSafely, releaseOcrWorkers,
+  // Dipakai juga oleh pdf-scan-engine.js
+  inspectPage, isStampedScan, estimateSkew, uprightMatrix, renderGray, contentParts, wrapContents, writeContents,
+};

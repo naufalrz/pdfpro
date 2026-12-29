@@ -25,8 +25,14 @@ async function runTests() {
   let passed = 0;
   let total = 0;
   let skipped = 0;
+  // UJI_BAGIAN=2/4 menjalankan seperempat yang kedua saja, supaya keempat bagiannya bisa berjalan bersamaan.
+  // Uji pertama membuat sertifikat untuk semua uji lain, jadi selalu dijalankan.
+  const [part, parts] = (process.env.UJI_BAGIAN || '1/1').split('/').map(Number);
+  let turn = 0;
 
   async function test(name, fn) {
+    const nth = turn++;
+    if (nth && nth % parts !== part - 1) return;
     total++;
     try {
       if ((await fn()) === 'lewati') {
@@ -895,6 +901,35 @@ async function runTests() {
       }
     });
 
+    await test('Waktu tanda tangan tanpa zona dibaca sebagai waktu setempat, sama seperti tanggal dokumennya', async () => {
+      const { der } = engine._internal;
+      const certDer = Buffer.from(forge.asn1.toDer(forge.pki.certificateToAsn1(foreign.cert)).getBytes(), 'latin1');
+      const file = makePdf('zona.pdf', [{ text: 'Zona waktu' }]);
+      const { TZ } = process.env;
+      process.env.TZ = 'Asia/Jakarta'; // di komputer ber-UTC kedua cara membaca tampak sama
+      try {
+        const written = { 'D:20260102030405': '2026-01-01T20:04:05.000Z', "D:20260102030405+09'00'": '2026-01-01T18:04:05.000Z', "D:20260102030405 -01'30'": '2026-01-02T04:34:05.000Z', 'D:20260102030405Z': '2026-01-02T03:04:05.000Z' };
+        for (const [text, expected] of Object.entries(written)) {
+          const signed = signForeign(file, 'zona-ttd.pdf', (data) => der.octets(crypto.sign('sha1', data, foreign.keyPem)), {
+            subFilter: 'adbe.x509.rsa_sha1', // tanpa waktu di dalam tanda tangannya, jadi /M yang dipakai
+            extra: (doc, sig) => {
+              sig.put('Cert', doc.newByteString(certDer));
+              sig.put('M', doc.newString(text));
+              doc.setMetaData('info:CreationDate', text);
+            },
+          });
+          const [s] = ok(await verify(signed)).signatures;
+          assert.deepEqual([s.signedAt, s.signedAtSource], [expected, 'signer-clock'], text);
+          const doc = open(signed);
+          assert.equal(core.parsePdfDate(doc.getMetaData('info:CreationDate')).toISOString(), expected, text);
+          doc.destroy();
+        }
+      } finally {
+        if (TZ === undefined) delete process.env.TZ;
+        else process.env.TZ = TZ;
+      }
+    });
+
     await test('CMS tanpa sidik jari isi atau beratribut kembar tidak dianggap sah', async () => {
       const { der, OID, DIGEST_OID, attribute } = engine._internal;
       const file = makePdf('cms.pdf', [{ text: 'CMS' }]);
@@ -1004,6 +1039,8 @@ async function runTests() {
           res.end(der.seq(der.seq(der.int(0)), assemble()));
         });
       });
+      let connections = 0;
+      server.on('connection', () => connections++);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const url = `http://127.0.0.1:${server.address().port}/tsr`;
       const file = makePdf('waktu.pdf', [{ text: 'Waktu' }]);
@@ -1029,6 +1066,7 @@ async function runTests() {
         assert.match(refused(await sign(file, 'waktu-gagal.pdf', { timestamp: { url } }), 'TIMESTAMP_FAILED').error, /tidak diterbitkan untuk membuat stempel waktu/);
         refused(await sign(file, 'waktu-gagal.pdf', { timestamp: { url: 'ftp://contoh/x' } }), 'TIMESTAMP_FAILED');
         assert.equal(fs.existsSync(p('waktu-gagal.pdf')), false);
+        assert.equal(connections, requests, 'sambungan lama dipakai ulang, padahal server bisa sudah menutupnya');
       } finally {
         server.closeAllConnections?.();
         await new Promise((resolve) => server.close(resolve));
@@ -1632,7 +1670,8 @@ async function runTests() {
       honest(await engine.inspectCertificate({ certPath: p('berupa-folder.pdf'), password: 'x' }), 'CERT_UNREADABLE');
       honest(await sign(file, 'x.pdf', { certPath: p('berupa-folder.pdf') }), 'CERT_UNREADABLE');
       honest(await verify(p('berupa-folder.pdf')), 'INVALID');
-      const { readFileSync } = fs;
+      const { readFileSync, fstatSync } = fs;
+      fs.fstatSync = (fd) => Object.assign(fstatSync(fd), { size: 2306867200 }); // file yang dibaca sepotong-sepotong dari disk
       fs.readFileSync = (target, ...rest) => {
         if (target === file) throw Object.assign(new Error('File size (2306867200) is greater than 2 GiB'), { code: 'ERR_FS_FILE_TOO_LARGE' });
         return readFileSync(target, ...rest);
@@ -1640,7 +1679,7 @@ async function runTests() {
       try {
         for (const r of [await verify(file), await sign(file, 'x.pdf'), await engine.listSignatureFields({ filePath: file })]) assert.match(refused(r, 'TOO_LARGE').error, /2 GB/);
       } finally {
-        fs.readFileSync = readFileSync;
+        Object.assign(fs, { readFileSync, fstatSync });
       }
 
       // Algoritme yang tidak dikenal berarti tidak bisa diperiksa, bukan rusak. Data CMS berada di luar byte yang ditandatangani.

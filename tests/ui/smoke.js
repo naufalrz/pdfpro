@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const electron = require('electron');
 const { start } = require('./app');
 const { makePdf, textsOf, notesOf } = require('./files');
 
@@ -25,6 +26,9 @@ async function run() {
   const { page, until, menu, type, step, sleep, answers, asked } = app;
   const q = JSON.stringify;
   const addNote = (contents) => `await S.reader.change(S.reader.current(), 'sessionAnnotate', { actions: [{ action: 'create', spec: { type: 'note', pageIndex: 0, xNorm: 0.5, yNorm: 0.3, wNorm: 0.04, hNorm: 0.03, author: 'Uji', contents: ${q(contents)} } }], label: 'Tambah catatan' })`;
+
+  /** Hasil Edit PDF langsung terbuka di pembaca. */
+  const opened = (name) => until(`document.querySelector('#view-reader.active .dv-page.ready') && S.reader.current()?.fileName === ${q(name)} && S.tools.editor.tool.state === 'empty'`, `${name} terbuka`);
 
   await step('beranda menampilkan semua alat', async () => {
     await until(`S?.TOOLS && document.querySelector('#view-home.active')`, 'beranda');
@@ -72,8 +76,10 @@ async function run() {
     await until(`${tool}.viewer.inFlight === 0 && ${tool}.dirty`, 'pratinjau');
     answers.save.push(at('diedit.pdf'));
     menu('save-pdf-as');
-    await until(`!document.querySelector('#view-editor .tl-result').hidden && !${tool}.busy`, 'hasil simpan');
+    await opened('diedit.pdf');
     assert.match((await textsOf(at('diedit.pdf')))[0], /Tambahan uji/);
+    await page(`S.switchView('editor'); await ${tool}.open(${q(first)}, { force: true })`);
+    await until(`${tool}.viewer.mounted.get(0)?.baseKey && ${tool}.read.has(0)`, 'halaman editor');
     // Rancangan dokumen sebelumnya tidak boleh ikut tergambar di dokumen yang baru dibuka.
     await page(`${tool}.boxes.add([{ kind: 'rect', pageIndex: 0, xNorm: 0.1, yNorm: 0.6, wNorm: 0.8, hNorm: 0.2, rotation: 0, opacity: 1, stroke: '#ff0000', fill: '#ff0000', weight: 1, dash: 'solid', radius: 0 }])`);
     await until(`${tool}.viewer.inFlight === 0`, 'pratinjau kotak');
@@ -83,6 +89,40 @@ async function run() {
     assert.deepEqual(pixel.slice(0, 3), [255, 255, 255]);
   });
 
+  await step('Edit PDF: sekali klik dengan pena menjadi titik yang bisa digeser, dan tetap ada sesudah disimpan', async () => {
+    const tool = 'S.tools.editor.tool';
+    await page(`${tool}.palette.querySelector('[data-key="pen"]').click()`);
+    const spot = await page(`const p = ${tool}.viewer.toClient(0, 0.4, 0.6); return { x: Math.round(p.x), y: Math.round(p.y) }`);
+    const mouse = (type, { x, y }) => app.win.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+    mouse('mouseMove', spot);
+    mouse('mouseDown', spot);
+    mouse('mouseUp', spot);
+    await until(`${tool}.boxes.boxes.length === 1`, 'titik');
+    // Garis lurus sempurna juga tidak punya tinggi.
+    const far = { x: spot.x + 120, y: spot.y + 60 };
+    const near = { x: spot.x + 20, y: spot.y + 60 };
+    mouse('mouseDown', near);
+    for (const x of [near.x + 40, far.x]) mouse('mouseMove', { x, y: near.y });
+    mouse('mouseUp', far);
+    await until(`${tool}.boxes.boxes.length === 2`, 'garis');
+    const boxes = await page(`return ${tool}.boxes.boxes.map(({ xNorm, yNorm, wNorm, hNorm, points }) => [xNorm, yNorm, wNorm, hNorm, ...points.flat()])`);
+    assert.ok(boxes.flat().every(Number.isFinite), q(boxes));
+    assert.ok(boxes.every(([, , w, h]) => w > 0 && h > 0), q(boxes));
+    await page(`const t = ${tool}; t.boxes.select([t.boxes.boxes[0].id]); t.viewer.root.focus()`);
+    for (let i = 0; i < 3; i++) await app.press('Right');
+    await until(`${tool}.viewer.inFlight === 0`, 'pratinjau');
+    const [x, y, w, h] = await page(`const [b] = ${tool}.boxes.boxes; return [b.xNorm, b.yNorm, b.wNorm, b.hNorm]`);
+    assert.ok(x > boxes[0][0] && Math.abs(y - boxes[0][1]) < 1e-6 && Math.abs(w - boxes[0][2]) < 1e-6 && h > 0, q([x, y, w, h]));
+    answers.save.push(at('titik.pdf'));
+    menu('save-pdf-as');
+    await opened('titik.pdf');
+    const mupdf = await require('../../src/main/pdf-core').getMuPDF();
+    const doc = mupdf.Document.openDocument(fs.readFileSync(at('titik.pdf')), 'application/pdf');
+    const picture = doc.loadPage(0).toPixmap(mupdf.Matrix.scale(2, 2), mupdf.ColorSpace.DeviceRGB, false);
+    const inked = (u, v) => picture.getPixels()[Math.round(v * picture.getHeight()) * picture.getStride() + Math.round(u * picture.getWidth()) * 3] < 128;
+    assert.ok(inked(x + w / 2, y + h / 2), 'titiknya tidak tergambar');
+  });
+
   await step('Cari di Banyak File menemukan kata dan membuka dokumen tepat di halamannya', async () => {
     const tool = 'S.tools.search.tool';
     // Folder yang diserahkan diperiksa dulu (async) sebelum masuk daftar tempat, jadi ditunggu seperti pengguna menunggu chip-nya muncul.
@@ -90,6 +130,31 @@ async function run() {
     assert.deepEqual(await page(`return ${tool}.results.map((f) => [f.fileName, f.total])`), [['pertama.pdf', 1], ['diedit.pdf', 1]].sort());
     await page(`document.querySelector('#view-search .sf-hit').click()`);
     await until(`S.reader.current()?.state === 'open' && S.reader.current().view.current === 1 && document.querySelector('#view-reader .dv-page .dv-marks.found i')`, 'temuan di halaman 2');
+  });
+
+  await step('isi file yang sudah dicari diingat, bisa dikosongkan, dan bisa dimatikan', async () => {
+    const tool = 'S.tools.search.tool';
+    const folder = path.join(electron.app.getPath('userData'), 'search-cache');
+    const kept = () => (fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => name.endsWith('.isi')).length : 0);
+    const button = `[...document.querySelectorAll('#view-search .btn')].find((b) => b.textContent.startsWith('Kosongkan'))`;
+    const flip = (on) => page(`const box = [...document.querySelectorAll('#view-search label')].find((l) => l.textContent.startsWith('Ingat isi file')).querySelector('input'); if (box.checked !== ${on}) box.click()`);
+    const search = () => page(`await ${tool}.execute(); return ${tool}.results.map((f) => [f.fileName, f.total, f.matches.map((m) => m.pageIndex)])`);
+    await page(`S.switchView('search')`);
+    assert.ok(kept() >= 3, `baru ${kept()} file tersimpan`);
+    await until(`!${button}.disabled && /\\d/.test(${button}.textContent)`, 'ukuran simpanan');
+    const before = await search();
+    await page(`${button}.click()`);
+    await until(`${button}.disabled`, 'simpanan dikosongkan');
+    assert.equal(fs.existsSync(folder), false);
+    assert.deepEqual(await search(), before);
+    assert.ok(kept() >= 3, 'pencarian berikutnya mengisinya lagi');
+    await flip(false);
+    await until(`${button}.disabled`, 'simpanan dimatikan');
+    assert.deepEqual(await search(), before);
+    assert.equal(fs.existsSync(folder), false, 'dimatikan tetapi masih menyimpan');
+    await flip(true);
+    assert.deepEqual(await search(), before);
+    assert.ok(kept() >= 3);
   });
 
   await step('menutup aplikasi menanyakan perubahan yang belum disimpan', async () => {
