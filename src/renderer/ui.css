@@ -997,12 +997,14 @@ kbd {
 }
 
 /* Pengguna yang mematikan animasi di Windows. Putaran tanda tunggu tetap jalan karena itu informasi. */
+/* Transisinya harus tepat 0: dengan angka sekecil apa pun setiap elemen punya transisi, dan ukuran yang baru saja diubah
+   masih terbaca ukuran lamanya. Pembaca lalu menghitung letak halaman dari ukuran yang salah. */
 @media (prefers-reduced-motion: reduce) {
   *:not(.spinner),
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }

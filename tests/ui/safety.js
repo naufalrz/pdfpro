@@ -96,19 +96,25 @@ async function run() {
     await page(`await S.tools.redact.tool.clear(); S.switchView('reader'); ${viewers.reader}.goTo(20)`);
   });
 
-  await step('memperbesar sesudah berpindah tab: tengah halaman yang dilihat tetap di tengah', async () => {
-    const view = 'S.reader.current().view';
-    const middle = () => page(`const v = ${view}; const { page, x, y } = v.anchorAt(v.root.clientWidth / 2, v.root.clientHeight * 0.3); return [page, x, y]`);
-    await page(`S.reader.setZoomMode('page'); ${view}.goTo(9)`);
-    await sleep(200);
-    for (const file of [shelf, book]) await reader(file);
-    const [index, x, y] = await middle();
-    for (let i = 0; i < 6; i++) menu('zoom-in');
-    await sleep(300);
-    const now = await middle();
-    assert.ok(now[0] === index && Math.abs(now[1] - x) < 0.03 && Math.abs(now[2] - y) < 0.05, `${now}, tadinya ${[index, x, y]}`);
-    await page(`S.reader.setZoomMode('width'); ${view}.goTo(20)`);
-  });
+  // Komputer kantor dan sambungan jarak jauh sering mematikan animasi Windows. Ukuran yang baru diubah harus tetap langsung terbaca.
+  for (const motion of ['no-preference', 'reduce'])
+    await step(`memperbesar sesudah berpindah tab: tengah halaman yang dilihat tetap di tengah${motion === 'reduce' ? ', juga dengan animasi Windows dimatikan' : ''}`, async () => {
+      await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion }] });
+      assert.equal(await page(`return matchMedia('(prefers-reduced-motion: reduce)').matches`), motion === 'reduce');
+      assert.equal(await page(`const box = document.body.appendChild(document.createElement('div')); box.style.cssText = 'position:fixed;width:10px'; box.offsetWidth; box.style.width = '200px'; const now = box.offsetWidth; box.remove(); return now`), 200, 'ukuran baru masih terbaca ukuran lama');
+      const view = 'S.reader.current().view';
+      const middle = () => page(`const v = ${view}; const { page, x, y } = v.anchorAt(v.root.clientWidth / 2, v.root.clientHeight * 0.3); return [page, x, y]`);
+      await page(`S.reader.setZoomMode('page'); ${view}.goTo(9)`);
+      await sleep(200);
+      for (const file of [shelf, book]) await reader(file);
+      const [index, x, y] = await middle();
+      for (let i = 0; i < 6; i++) menu('zoom-in');
+      await sleep(300);
+      const now = await middle();
+      assert.ok(now[0] === index && Math.abs(now[1] - x) < 0.03 && Math.abs(now[2] - y) < 0.05, `${now}, tadinya ${[index, x, y]}`);
+      await page(`S.reader.setZoomMode('width'); ${view}.goTo(20)`);
+      await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
+    });
 
   await step('ketikan yang belum selesai di formulir ditanyakan sebelum tab atau jendela ditutup', async () => {
     const file = await makeForm('isian.pdf');
