@@ -5,6 +5,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { noteFailure } = require('./catatan-github');
 
 /** Node bawaan Electron, yaitu yang dipakai aplikasi; perilakunya bisa berbeda dari Node di komputer ini. */
 function appRuntime() {
@@ -40,7 +41,11 @@ function run(file) {
       const output = Buffer.concat(chunks).toString('utf8').trimEnd();
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
       console.log(`${code ? 'GAGAL ' : 'lolos '} ${file.padEnd(30)} ${seconds.padStart(6)} dtk  ${output.split('\n').pop().trim()}`);
-      if (code) console.log(output.replace(/^/gm, '    '));
+      if (code) {
+        console.log(output.replace(/^/gm, '    '));
+        const at = output.search(/\[FAIL\]|Error/); // kegagalan pertamanya, bukan ringkasan di akhir
+        noteFailure(file, at < 0 ? output : output.slice(Math.max(0, output.lastIndexOf('\n', at))), at < 0 ? 'akhir' : 'awal');
+      }
       resolve(code === 0);
     });
   });

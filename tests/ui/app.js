@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const electron = require('electron');
+const { noteFailure } = require('../catatan-github');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const USER_DATA = 'pdfpro-uji-layar-';
@@ -25,6 +26,13 @@ function tidy(dir) {
     // masih dipakai
   }
 }
+const suite = path.basename(process.argv.find((arg) => /[\\/]ui[\\/][\w-]+\.js$/.test(arg)) || 'uji layar', '.js');
+const print = console.error;
+/** Yang menghentikan seluruh uji dicetak pemanggilnya lewat sini. */
+console.error = (...args) => {
+  print(...args);
+  if (args[0] instanceof Error) noteFailure(`${suite} berhenti`, args[0]);
+};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const answers = { open: [], save: [], message: [] }; // jawaban dialog berikutnya; kosong berarti pengguna menekan Batal
@@ -198,6 +206,7 @@ async function start({ settings = null, fork = null } = {}) {
     } catch (err) {
       failed++;
       console.log(`  [FAIL] ${name}\n${String(err.stack || err).replace(/^/gm, '         ')}`);
+      noteFailure(`${suite}: ${name}`, err);
     }
   };
   const stop = (code) => {
